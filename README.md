@@ -6,7 +6,7 @@ Lucy replaces the superpowers plugin. Its skills are merged from superpowers 6.3
 
 ## How it is organised
 
-- The constitution (skills/using-lucy) is injected into every session by a SessionStart hook: the skills-first rule, the gates, the mode map.
+- The constitution (skills/using-lucy) is injected into every session by a SessionStart hook: the skills-first rule, the gates, the mode map. When the project's .lucy/ area has open work, a short <LUCY-STATE> block follows it: unmet gates, the latest execute run, and a recent handoff.
 - Sixteen model-invoked skills are the only ones in the model's listing: tdd, diagnose, verify, writing-for-agents, review-feedback, grilling, domain-modeling, codebase-design, review-changes, worktree, finish, resolve-conflicts, unslop, unlazy, craft, inspect.
 - craft holds playbooks for implementation areas where agents cut corners: forms, data tables, and details pages. A playbook ends by invoking inspect.
 - inspect holds reviewers that judge an implementation against quality factors for forms, data tables, and details pages, on the current diff by default or a named scope such as all forms, all tables, or all details pages. Its scan, skills/inspect/scripts/scan.mjs, exits non-zero on error findings, and every finding names the craft section that fixes it.
@@ -31,7 +31,7 @@ A git pull keeps skills current. New skills start in drafts/ (linked locally, no
 /plugin install lucy@lucy
 ```
 
-Skills arrive namespaced, for example /lucy:brainstorm, and the hooks come with the plugin. The unlazy checker and the Stop hook need Node 16 or newer.
+Skills arrive namespaced, for example /lucy:brainstorm, and the hooks come with the plugin. Lucy's hooks (SessionStart and Stop) and the unlazy checker need Node 16 or newer; without Node no constitution loads.
 
 ## Codex installation
 
@@ -86,7 +86,7 @@ The unlazy Stop hook has no OpenCode equivalent. OpenCode V2 has no hook at the 
 - .codex-plugin/: Codex plugin manifest
 - .opencode-plugin/: OpenCode plugin package, which injects the constitution
 - .agents/plugins/marketplace.json: Codex marketplace manifest
-- hooks/: hooks.json, session-start
+- hooks/: hooks.json, session-start.mjs (constitution plus the <LUCY-STATE> block), lib/ (shared with .opencode-plugin)
 - skills/: shipped skills, flat, one directory each with SKILL.md, agents/openai.yaml, PROVENANCE.md, and LICENSE where vendored
 - drafts/: work in progress, never shipped
 - deprecated/: retired, neither linked nor shipped

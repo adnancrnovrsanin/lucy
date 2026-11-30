@@ -1,7 +1,7 @@
 # 0003: Lucy replaces superpowers with a three-tier skill system
 
 Date: 2026-08-27
-Status: accepted; amended by ADR-0006, ADR-0008, and ADR-0009 (the tier 2 ceiling is now 16) and by ADR-0013 (verify keeps its name over the bundled /verify)
+Status: accepted; amended by ADR-0006, ADR-0008, and ADR-0009 (the tier 2 ceiling is now 16), by ADR-0013 (verify keeps its name over the bundled /verify), and by ADR-0015 (a missing constitution is reported)
 
 ## Context
 

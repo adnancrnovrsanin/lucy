@@ -20,7 +20,7 @@ This file is the single source of instructions for any agent working in this rep
 - Skill names are one word where possible and never collide with a skill Claude Code already exposes (check the listing before naming). Renaming a shipped skill is a structural decision.
 - Every skill directory carries agents/openai.yaml (in sync with disable-model-invocation) and PROVENANCE.md; a vendored or merged skill also carries LICENSE with every applicable notice. scripts/check-skill.sh must pass on a skill before it moves from drafts/ to skills/.
 - .lucy/ is Lucy's working area in every project, this one included. It is git-ignored; nothing under it is committed, and only the promote flow moves material out of it.
-- After touching hooks/, scripts/install-dev-hooks.mjs, or skills/unlazy/scripts/, re-run `node scripts/install-dev-hooks.mjs` so this machine's settings point at the current hooks.
+- Hooks are Node scripts with no dependencies and fail open; ADR-0015 lists every hook and event. After touching hooks/, scripts/install-dev-hooks.mjs, or skills/unlazy/scripts/, re-run `node scripts/install-dev-hooks.mjs` so this machine's settings point at the current hooks.
 - Renaming a craft heading that an inspect fix-by pointer names breaks the inspect tests; rename the pointer with it.
 - The dev machine is Windows. .gitattributes keeps every checkout at LF line endings, and scripts report paths with `/` on every platform.
 - Skill text invokes another skill through the host's skill mechanism, naming one skill per invocation. It never invokes a user-invoked skill that way; it tells the user to invoke it instead.

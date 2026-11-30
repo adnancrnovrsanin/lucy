@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -64,7 +65,11 @@ async function loadPlugin() {
 async function validateConstitutionHook(plugin) {
   let registration;
 
+  // An empty project, so the check sees the constitution part alone whatever
+  // open work this checkout's own .lucy/ area holds.
+  const project = mkdtempSync(join(tmpdir(), "lucy-opencode-validate-"));
   await plugin.setup({
+    location: { directory: project, project: { directory: project } },
     session: {
       hook: async (name, callback) => {
         registration = { name, callback };

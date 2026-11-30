@@ -145,7 +145,7 @@ function validateHooks() {
   if (sessionHandler.async !== false) {
     fail("hooks/hooks.json SessionStart command must remain synchronous");
   }
-  if (!/\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/session-start/.test(sessionHandler.command || "")) {
+  if (!/^node "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/session-start\.mjs"$/.test(sessionHandler.command || "")) {
     fail("hooks/hooks.json SessionStart must use the plugin-root hook command");
   }
 

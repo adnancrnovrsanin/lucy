@@ -1,7 +1,7 @@
 # 0012: OpenCode loads Lucy as a local plugin directory plus a skills source
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted; amended by ADR-0015 (shared constitution loader and the state block)
 
 ## Context
 

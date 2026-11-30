@@ -18,9 +18,9 @@ function copyPluginFixture() {
   for (const path of [".claude-plugin", ".codex-plugin", ".opencode-plugin"]) {
     cpSync(resolve(root, path), resolve(fixture, path), { recursive: true });
   }
-  cpSync(resolve(root, "skills/using-lucy"), resolve(fixture, "skills/using-lucy"), {
-    recursive: true,
-  });
+  for (const path of ["skills/using-lucy", "hooks", "skills/unlazy/scripts/lib"]) {
+    cpSync(resolve(root, path), resolve(fixture, path), { recursive: true });
+  }
   mkdirSync(resolve(fixture, "scripts"), { recursive: true });
   copyFileSync(validatorPath, resolve(fixture, "scripts/validate-opencode-plugin.mjs"));
   copyFileSync(resolve(root, "README.md"), resolve(fixture, "README.md"));
@@ -43,7 +43,7 @@ assert.equal(validator.status, 0, validator.stderr || validator.stdout);
 
 const unwrapped = copyPluginFixture();
 try {
-  tamper(unwrapped, ".opencode-plugin/index.js", (source) =>
+  tamper(unwrapped, "hooks/lib/constitution.mjs", (source) =>
     source.replace(/<LUCY>/g, "<NOT-LUCY>"));
 
   const invalid = runValidator(resolve(unwrapped, "scripts/validate-opencode-plugin.mjs"));
@@ -55,7 +55,7 @@ try {
 
 const frontmatter = copyPluginFixture();
 try {
-  tamper(frontmatter, ".opencode-plugin/index.js", (source) =>
+  tamper(frontmatter, "hooks/lib/constitution.mjs", (source) =>
     source.replace("stripFrontmatter(source).trim()", "source.trim()"));
 
   const invalid = runValidator(resolve(frontmatter, "scripts/validate-opencode-plugin.mjs"));
@@ -68,3 +68,26 @@ try {
 const readme = readFileSync(resolve(root, "README.md"), "utf8");
 assert.match(readme, /\.opencode-plugin/,
   "README must show how the OpenCode plugin is installed");
+
+// The project's open work rides in a second system part, as hooks/session-start.mjs
+// adds it for Claude Code and Codex.
+const stateProject = mkdtempSync(join(tmpdir(), "lucy-opencode-state-"));
+try {
+  mkdirSync(join(stateProject, ".lucy", "gates"), { recursive: true });
+  writeFileSync(join(stateProject, ".lucy", "gates", "GATES.md"),
+    "# Gates: demo\n\n- [ ] G1: it works\n  EVIDENCE: pending\n");
+  let registration;
+  await plugin.setup({
+    location: { directory: stateProject, project: { directory: stateProject } },
+    session: { hook: async (name, callback) => { registration = { name, callback }; } },
+  });
+  const system = [];
+  registration.callback({ system });
+  assert.equal(system.length, 2, "the context hook adds the constitution and the state block");
+  assert.match(system[0].text, /^<LUCY>[\s\S]*<\/LUCY>$/);
+  assert.match(system[1].text, /^<LUCY-STATE>\n- \.lucy\/gates\/GATES\.md: 1 of 1 gates unmet \(G1\)/);
+  registration.callback({ system });
+  assert.equal(system.length, 2, "the context hook must not inject twice");
+} finally {
+  rmSync(stateProject, { recursive: true, force: true });
+}

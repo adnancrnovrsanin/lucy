@@ -56,14 +56,18 @@ function markdownFiles(root) {
 }
 
 function hookSmoke(root) {
-  const start = spawnSync("bash", ["hooks/session-start"], { cwd: root, input: "{}", encoding: "utf8" });
-  let context = "";
+  const start = spawnSync(process.execPath, ["hooks/session-start.mjs"], { cwd: root, input: "{}", encoding: "utf8" });
+  let parsed;
   try {
-    context = JSON.parse(start.stdout).hookSpecificOutput.additionalContext;
+    parsed = JSON.parse(start.stdout);
   } catch {
     return { status: "fail", output: `session-start did not print hook JSON:\n${start.stdout}${start.stderr}` };
   }
-  if (!context.includes("<LUCY>")) return { status: "fail", output: "session-start context has no <LUCY> block" };
+  const context = parsed.hookSpecificOutput?.additionalContext ?? "";
+  // The missing-constitution fallback is also a <LUCY> block, so check for the real one.
+  if (!context.startsWith("<LUCY>\nThis machine runs Lucy.") || parsed.systemMessage) {
+    return { status: "fail", output: `session-start did not load the constitution:\n${start.stdout}` };
+  }
   const stop = spawnSync(process.execPath, ["skills/unlazy/scripts/stop-hook.mjs"], {
     cwd: root,
     input: '{"session_id":"abcdefabcdefabcdefabcdef"}',

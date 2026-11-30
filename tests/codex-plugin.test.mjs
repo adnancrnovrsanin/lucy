@@ -48,7 +48,7 @@ function assertHookContract(value, label) {
   assert.ok(sessionHandler, `${label} SessionStart must define a command handler`);
   assert.equal(sessionHandler.async, false,
     `${label} SessionStart command must remain synchronous`);
-  assert.match(sessionHandler.command, /\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/session-start/,
+  assert.match(sessionHandler.command, /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/session-start\.mjs"$/,
     `${label} SessionStart must use the plugin-root hook command`);
 
   const stop = value.hooks.Stop?.[0];

@@ -1,7 +1,7 @@
 # 0006: unlazy is vendored as Lucy's proof layer
 
 Date: 2026-09-02
-Status: accepted
+Status: accepted; amended by ADR-0015 (the SessionStart hook needs Node too)
 
 ## Context
 
