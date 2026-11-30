@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+
+import { budgetFindings, evalFindings, linkFindings } from "../scripts/lib/checks.mjs";
+
+const LIMITS = { modelInvokedSkills: 2, descriptionChars: 20, constitutionBytes: 200, skillChars: 400 };
+
+function repo(files) {
+  const root = mkdtempSync(join(tmpdir(), "lucy-check-all-test-"));
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  return root;
+}
+
+function skill(name, description, { userInvoked = false, body = "Body.\n" } = {}) {
+  const flag = userInvoked ? "disable-model-invocation: true\n" : "";
+  return { [`skills/${name}/SKILL.md`]: `---\nname: ${name}\ndescription: ${description}\n${flag}---\n\n${body}` };
+}
+
+const constitution = skill("using-lucy", "Constitution.", { userInvoked: true });
+
+test("model-invoked descriptions over the character budget fail", () => {
+  const root = repo({ ...constitution, ...skill("tdd", "Use when coding."), ...skill("verify", "Use before done.") });
+
+  const findings = budgetFindings(root, LIMITS);
+
+  assert.deepEqual(findings, [
+    { level: "fail", message: "model-invoked descriptions total 32 characters, budget 20" },
+  ]);
+});
+
+test("more model-invoked skills than the ceiling fail", () => {
+  const root = repo({ ...constitution, ...skill("a", "A."), ...skill("b", "B."), ...skill("c", "C.") });
+
+  const findings = budgetFindings(root, LIMITS);
+
+  assert.deepEqual(findings, [{ level: "fail", message: "3 model-invoked skills, ceiling 2" }]);
+});
+
+test("a constitution over its byte budget fails", () => {
+  const root = repo(skill("using-lucy", "Constitution.", { userInvoked: true, body: "x".repeat(200) }));
+
+  const findings = budgetFindings(root, LIMITS);
+
+  assert.deepEqual(findings, [
+    { level: "fail", message: "constitution skills/using-lucy/SKILL.md is 284 bytes, budget 200" },
+  ]);
+});
+
+test("a SKILL.md over the size limit warns", () => {
+  const root = repo({ ...constitution, ...skill("big", "Big.", { body: "x".repeat(400) }) });
+
+  const findings = budgetFindings(root, LIMITS);
+
+  assert.deepEqual(findings, [
+    { level: "warn", message: "skills/big/SKILL.md is 437 characters, limit 400" },
+  ]);
+});
+
+test("a repo within every budget has no findings", () => {
+  const root = repo({ ...constitution, ...skill("tdd", "Use when coding.") });
+
+  assert.deepEqual(budgetFindings(root, LIMITS), []);
+});
+
+test("a relative Markdown link to a missing file fails", () => {
+  const root = repo({
+    "docs/guide.md": "See [the spec](spec.md#scope), [home](../README.md) and [site](https://example.com).\n",
+    "docs/spec.md": "# Spec\n",
+    "README.md": "Read [the guide](docs/guide.md) and [old notes](docs/old.md).\n",
+  });
+
+  const findings = linkFindings(root, ["README.md", "docs/guide.md", "docs/spec.md"]);
+
+  assert.deepEqual(findings, [{ level: "fail", message: "README.md links to missing docs/old.md" }]);
+});
+
+test("links in frontmatter and fenced code blocks are examples, not links", () => {
+  const root = repo({
+    "grader.md": "---\npattern: '](date|time)'\n---\n\nText.\n",
+    "format.md": "Example:\n\n```md\n- [Ordering](./src/ordering/CONTEXT.md)\n```\n",
+  });
+
+  assert.deepEqual(linkFindings(root, ["grader.md", "format.md"]), []);
+});
+
+test("model-invoked skills without an eval suite are a warning", () => {
+  const root = repo({
+    ...constitution,
+    ...skill("craft", "C."),
+    ...skill("inspect", "I."),
+    ...skill("tdd", "T."),
+    ...skill("plan", "P.", { userInvoked: true }),
+    "evals/craft-forms/case-one/case.yaml": "name: case-one\n",
+    "evals/inspect/case-two/case.yaml": "name: case-two\n",
+  });
+
+  assert.deepEqual(evalFindings(root), [
+    { level: "warn", message: "1 of 3 model-invoked skills have no eval suite: tdd" },
+  ]);
+});
+
+const checkAll = resolve(fileURLToPath(new URL("..", import.meta.url)), "scripts/check-all.mjs");
+
+function runCheckAll(...args) {
+  return spawnSync(process.execPath, [checkAll, ...args], { encoding: "utf8" });
+}
+
+test("check-all exits 1 and names the failing step when a budget is exceeded", () => {
+  const descriptions = Array.from({ length: 17 }, (_, i) => skill(`s${i}`, "S."));
+  const root = repo(Object.assign({}, constitution, ...descriptions));
+
+  const result = runCheckAll("--root", root, "--only", "budgets");
+
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /FAIL\s+budgets/);
+  assert.match(result.stdout, /17 model-invoked skills, ceiling 16/);
+});
+
+test("check-all exits 0 when the selected steps only warn", () => {
+  const root = repo({ ...constitution, ...skill("tdd", "Use when coding.") });
+
+  const result = runCheckAll("--root", root, "--only", "budgets,evals");
+
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /PASS\s+budgets/);
+  assert.match(result.stdout, /WARN\s+evals/);
+});
+
+test("check-all rejects an unknown step name", () => {
+  const result = runCheckAll("--only", "nope");
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /unknown step: nope/);
+});

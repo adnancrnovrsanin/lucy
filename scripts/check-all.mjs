@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+// Runs every repo check that AGENTS.md requires, in one command.
+// Usage: node scripts/check-all.mjs [--only a,b] [--skip a,b] [--root DIR]
+// Exit 0 when no step fails (warnings allowed), 1 when one fails, 2 on usage error.
+
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { budgetFindings, evalFindings, linkFindings } from "./lib/checks.mjs";
+
+// Budgets and their reasons live in docs/adr/0014-quality-pipeline.md.
+const LIMITS = { modelInvokedSkills: 16, descriptionChars: 3600, constitutionBytes: 2600, skillChars: 20000 };
+
+function parseArgs(argv) {
+  const options = { only: null, skip: [], root: resolve(fileURLToPath(new URL("..", import.meta.url))) };
+  for (let i = 0; i < argv.length; i++) {
+    const value = argv[i + 1];
+    if (argv[i] === "--only") options.only = value.split(","), i++;
+    else if (argv[i] === "--skip") options.skip = value.split(","), i++;
+    else if (argv[i] === "--root") options.root = resolve(value), i++;
+    else usage(`unknown argument: ${argv[i]}`);
+  }
+  return options;
+}
+
+function usage(message) {
+  process.stderr.write(`${message}\nusage: node scripts/check-all.mjs [--only a,b] [--skip a,b] [--root DIR]\n`);
+  process.exit(2);
+}
+
+function exec(root, command, args, opts = {}) {
+  const result = spawnSync(command, args, { cwd: root, encoding: "utf8", ...opts });
+  if (result.error) return { status: "fail", output: String(result.error.message) };
+  return { status: result.status === 0 ? "pass" : "fail", output: `${result.stdout}${result.stderr}` };
+}
+
+function fromFindings(findings) {
+  const status = findings.some((f) => f.level === "fail") ? "fail" : findings.length ? "warn" : "pass";
+  return { status, output: findings.map((f) => `${f.level}: ${f.message}`).join("\n") };
+}
+
+function hasCommand(name) {
+  const probe = process.platform === "win32" ? "where" : "which";
+  return spawnSync(probe, [name], { encoding: "utf8" }).status === 0;
+}
+
+function list(root, dir, filter) {
+  return readdirSync(join(root, dir)).filter(filter).sort().map((name) => `${dir}/${name}`);
+}
+
+function markdownFiles(root) {
+  const out = spawnSync("git", ["ls-files", "*.md"], { cwd: root, encoding: "utf8" }).stdout;
+  return out.split("\n").filter(Boolean);
+}
+
+function hookSmoke(root) {
+  const start = spawnSync("bash", ["hooks/session-start"], { cwd: root, input: "{}", encoding: "utf8" });
+  let context = "";
+  try {
+    context = JSON.parse(start.stdout).hookSpecificOutput.additionalContext;
+  } catch {
+    return { status: "fail", output: `session-start did not print hook JSON:\n${start.stdout}${start.stderr}` };
+  }
+  if (!context.includes("<LUCY>")) return { status: "fail", output: "session-start context has no <LUCY> block" };
+  const stop = spawnSync(process.execPath, ["skills/unlazy/scripts/stop-hook.mjs"], {
+    cwd: root,
+    input: '{"session_id":"abcdefabcdefabcdefabcdef"}',
+    encoding: "utf8",
+  });
+  if (stop.status !== 0 || stop.stdout.trim() !== "") {
+    return { status: "fail", output: `stop-hook should print nothing here:\n${stop.stdout}${stop.stderr}` };
+  }
+  return { status: "pass", output: "" };
+}
+
+function pluginValidate(root) {
+  if (!hasCommand("claude")) return { status: "skip", output: "claude CLI not found" };
+  for (const target of [".", ".claude-plugin/plugin.json"]) {
+    const result = exec(root, "claude", ["plugin", "validate", target, "--strict"], { shell: process.platform === "win32" });
+    if (result.status === "fail") return result;
+  }
+  return { status: "pass", output: "" };
+}
+
+const STEPS = {
+  skills: (root) => exec(root, "bash", ["scripts/check-skill.sh", ...list(root, "skills", (n) => !n.startsWith("."))]),
+  prose: (root) =>
+    exec(root, "bash", [
+      "scripts/check-prose.sh",
+      "README.md",
+      "AGENTS.md",
+      "CONTEXT.md",
+      ...list(root, "docs/adr", (n) => n.endsWith(".md")),
+      ...list(root, "docs/superpowers/specs", (n) => n.endsWith(".md")),
+    ]),
+  budgets: (root) => fromFindings(budgetFindings(root, LIMITS)),
+  links: (root) => fromFindings(linkFindings(root, markdownFiles(root))),
+  evals: (root) => fromFindings(evalFindings(root)),
+  codex: (root) => exec(root, process.execPath, ["scripts/validate-codex-plugin.mjs"]),
+  opencode: (root) => exec(root, process.execPath, ["scripts/validate-opencode-plugin.mjs"]),
+  tests: (root) => exec(root, process.execPath, ["--test", "tests/"]),
+  inspect: (root) => exec(root, process.execPath, ["--test", "skills/inspect/tests/*.test.mjs"]),
+  "inspect-scan": (root) => exec(root, process.execPath, ["skills/inspect/scripts/scan.mjs", "--self-test"]),
+  unlazy: (root) => {
+    const script = JSON.parse(readFileSync(join(root, "skills/unlazy/package.json"), "utf8")).scripts.test;
+    return exec(join(root, "skills/unlazy"), script, [], { shell: true });
+  },
+  hooks: hookSmoke,
+  "plugin-validate": pluginValidate,
+};
+
+const options = parseArgs(process.argv.slice(2));
+for (const name of [...(options.only ?? []), ...options.skip]) {
+  if (!(name in STEPS)) usage(`unknown step: ${name}`);
+}
+const selected = Object.keys(STEPS).filter(
+  (name) => (!options.only || options.only.includes(name)) && !options.skip.includes(name),
+);
+
+let failed = 0;
+for (const name of selected) {
+  const started = Date.now();
+  const { status, output } = STEPS[name](options.root);
+  const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  console.log(`${status.toUpperCase().padEnd(5)} ${name.padEnd(16)} ${seconds}s`);
+  if (status !== "pass" && output.trim()) {
+    const lines = output.trim().split("\n");
+    const tail = status === "fail" ? lines.slice(-25) : lines;
+    console.log(tail.map((line) => `      ${line}`).join("\n"));
+  }
+  if (status === "fail") failed++;
+}
+console.log(failed ? `\n${failed} of ${selected.length} steps failed` : `\nall ${selected.length} steps passed`);
+process.exit(failed ? 1 : 0);

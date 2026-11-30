@@ -1,0 +1,37 @@
+# 0014: One command runs every repo check
+
+Date: 2026-11-30
+Status: accepted
+
+## Context
+
+AGENTS.md carried seven rules of the form "after touching X, run Y". Each depended on the agent remembering it, and some checks had no rule at all: the unlazy test suite ran only by hand. Nothing measured the standing context cost that ADR-0003 caps, so the cap held only as long as someone counted.
+
+Running every check on 2026-11-30 also found a real failure: 13 of 683 inspect tests failed on the Windows dev machine. Git's core.autocrlf checked files out with CRLF line endings, which broke the fix-by checklist parser, and scan.mjs reported paths with backslashes, which broke the CLI and inventory tests and the path matching behind them.
+
+The P4 baseline from the same day, measured with /skill-doctor and /context on Claude Code 2.1.332 with a 1M context window: the skill listing uses 10k tokens, exactly its 1% budget, and plugin skills from other plugins are already cut to their names. Lucy's 16 model-invoked descriptions use about 1,100 tokens and all keep their full text. On a 200k window the budget would be about 2k tokens, and the least-used skills lose their descriptions first.
+
+## Decision
+
+- scripts/check-all.mjs runs every repo check in one command and exits 1 when any step fails. Its steps: skills (check-skill.sh over skills/), prose, budgets, links, evals, codex, opencode, tests, inspect, inspect-scan, unlazy, hooks, and plugin-validate (both `claude plugin validate --strict` runs, skipped when the claude CLI is missing). `--only` and `--skip` pick steps.
+- AGENTS.md replaces the per-area rules with one: run check-all before every commit.
+- Budgets, checked without a model. Numbers in brackets are the 2026-11-30 values.
+
+  | Check | Limit | Level |
+  |---|---|---|
+  | Model-invoked skills | 16 [16] | fail |
+  | Model-invoked description text | 3,600 characters [2,888] | fail |
+  | Constitution, skills/using-lucy/SKILL.md | 2,600 bytes [2,253] | fail |
+  | Any SKILL.md | 20,000 characters [execute 28,539] | warn |
+  | Relative Markdown links outside frontmatter and code blocks | must resolve [0 broken] | fail |
+  | Model-invoked skills without an eval suite | none [14 of 16] | warn |
+
+  The SKILL.md limit sits under the 5,000 tokens per skill that Claude Code keeps after compaction. It warns until execute is shortened, then becomes a failure. The eval check warns until every model-invoked skill has a trigger suite.
+- .gitattributes sets `* text=auto eol=lf`, and scan.mjs reports paths with `/` on every platform.
+
+## Consequences
+
+- A forgotten check no longer slips through, as long as check-all itself runs. CI that runs it on Linux and Windows is the next step.
+- A full run takes about 90 seconds, 70 of them in the unlazy suite. `--only` keeps the inner loop fast.
+- Raising a budget is an edit to this ADR and to the limits in check-all.mjs, in the same commit.
+- The P4 numbers above are the baseline; re-measure with /skill-doctor when a plugin is added or the default model's context window changes.
