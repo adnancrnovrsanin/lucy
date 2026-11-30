@@ -91,7 +91,9 @@ test("links in frontmatter and fenced code blocks are examples, not links", () =
   assert.deepEqual(linkFindings(root, ["grader.md", "format.md"]), []);
 });
 
-test("model-invoked skills without an eval suite are a warning", () => {
+const triggerCase = (tags) => `---\ndescription: A trigger case.\ntags: [${tags}]\nruns: 3\n---\nDo the thing.\n`;
+
+test("model-invoked skills without evals fail", () => {
   const root = repo({
     ...constitution,
     ...skill("craft", "C."),
@@ -103,7 +105,22 @@ test("model-invoked skills without an eval suite are a warning", () => {
   });
 
   assert.deepEqual(evalFindings(root), [
-    { level: "warn", message: "1 of 3 model-invoked skills have no eval suite: tdd" },
+    { level: "fail", message: "1 of 3 model-invoked skills lack an eval suite or a fires and a silent trigger case: tdd" },
+  ]);
+});
+
+test("a fires case and a silent case in the trigger suite cover a skill", () => {
+  const root = repo({
+    ...constitution,
+    ...skill("tdd", "T."),
+    ...skill("verify", "V."),
+    "evals/trigger/tdd-fires/prompt.md": triggerCase("trigger, fires:tdd"),
+    "evals/trigger/tdd-near-miss/prompt.md": triggerCase("trigger, fires:diagnose, silent:tdd"),
+    "evals/trigger/verify-fires/prompt.md": triggerCase("trigger, fires:verify"),
+  });
+
+  assert.deepEqual(evalFindings(root), [
+    { level: "fail", message: "1 of 2 model-invoked skills lack an eval suite or a fires and a silent trigger case: verify" },
   ]);
 });
 
@@ -124,14 +141,13 @@ test("check-all exits 1 and names the failing step when a budget is exceeded", (
   assert.match(result.stdout, /17 model-invoked skills, ceiling 16/);
 });
 
-test("check-all exits 0 when the selected steps only warn", () => {
+test("check-all exits 0 when the selected steps pass", () => {
   const root = repo({ ...constitution, ...skill("tdd", "Use when coding.") });
 
-  const result = runCheckAll("--root", root, "--only", "budgets,evals");
+  const result = runCheckAll("--root", root, "--only", "budgets");
 
   assert.equal(result.status, 0);
   assert.match(result.stdout, /PASS\s+budgets/);
-  assert.match(result.stdout, /WARN\s+evals/);
 });
 
 test("check-all rejects an unknown step name", () => {

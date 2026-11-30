@@ -82,18 +82,36 @@ export function linkFindings(root, files) {
   return findings;
 }
 
+// Tags of every case in the trigger suite, read from each prompt.md's frontmatter
+// line `tags: [trigger, fires:tdd, silent:verify]`.
+function triggerTags(root) {
+  const dir = join(root, "evals", "trigger");
+  const tags = new Set();
+  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+    const prompt = join(dir, name, "prompt.md");
+    if (!existsSync(prompt)) continue;
+    const match = /^tags:\s*\[([^\]]*)\]/m.exec(readFileSync(prompt, "utf8"));
+    for (const tag of match ? match[1].split(",") : []) tags.add(tag.trim());
+  }
+  return tags;
+}
+
+// A model-invoked skill is covered by a suite of its own (craft-forms covers craft)
+// or by a trigger case where it must fire plus one where it must stay silent.
 export function evalFindings(root) {
   const evalsDir = join(root, "evals");
   const suites = existsSync(evalsDir) ? readdirSync(evalsDir) : [];
+  const tags = triggerTags(root);
   const modelInvoked = readSkills(root).filter((skill) => skill.modelInvoked);
   const uncovered = modelInvoked
     .filter(({ name }) => !suites.some((suite) => suite === name || suite.startsWith(`${name}-`)))
+    .filter(({ name }) => !(tags.has(`fires:${name}`) && tags.has(`silent:${name}`)))
     .map(({ name }) => name);
   if (uncovered.length === 0) return [];
   return [
     {
-      level: "warn",
-      message: `${uncovered.length} of ${modelInvoked.length} model-invoked skills have no eval suite: ${uncovered.join(", ")}`,
+      level: "fail",
+      message: `${uncovered.length} of ${modelInvoked.length} model-invoked skills lack an eval suite or a fires and a silent trigger case: ${uncovered.join(", ")}`,
     },
   ];
 }
