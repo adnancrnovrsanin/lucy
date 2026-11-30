@@ -65,8 +65,11 @@ function changedFiles(root, base) {
     ...git(top, ['diff', '--name-only', '--diff-filter=ACMR', mergeBase]).split('\n'),
     ...git(top, ['ls-files', '--others', '--exclude-standard']).split('\n'),
   ].filter(Boolean);
-  const inside = realpathSync(resolve(root)) + sep;
-  return [...new Set(listed.map((f) => resolve(top, f)))]
+  // The native realpath expands Windows 8.3 short names (C:\Users\RUNNER~1), which
+  // the JS one keeps; git prints the long form, so both sides must be canonical.
+  const inside = realpathSync.native(resolve(root)) + sep;
+  const gitTop = realpathSync.native(top);
+  return [...new Set(listed.map((f) => resolve(gitTop, f)))]
     .filter((f) => f.startsWith(inside) && wanted(f) && existsSync(f))
     .filter((f) => !f.slice(inside.length).split(sep).some((part) => SKIP.has(part) || part.startsWith('.')))
     .sort();
