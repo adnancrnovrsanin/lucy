@@ -1,6 +1,6 @@
 # Lucy
 
-Lucy is Adnan's personal plugin system of skills, hooks, and agents for Claude Code and Codex. This glossary covers terms that are specific to Lucy.
+Lucy is Adnan's personal plugin system of skills, hooks, and agents for Claude Code, Codex, and OpenCode. This glossary covers terms that are specific to Lucy.
 
 ## Craft
 

@@ -1,6 +1,6 @@
 # Lucy
 
-Lucy is my personal plugin system: the home of my own skills, hooks, and agents. It supports Claude Code and Codex. An OpenCode version is planned and will use that host's native capabilities.
+Lucy is my personal plugin system: the home of my own skills, hooks, and agents. It supports Claude Code, Codex, and OpenCode.
 
 Lucy replaces the superpowers plugin. Its skills are merged from superpowers 6.3.0, mattpocock/skills, and Leonxlnx/unlazy (all MIT, provenance in every skill directory) and adapted to my workflow. The design is in docs/superpowers/specs/2026-08-27-lucy-skill-system-design.md and docs/adr/.
 
@@ -61,16 +61,34 @@ For a local checkout, rerun the remove and add commands after changing the plugi
 
 Invoke a Lucy skill in Codex with its plugin-qualified selector, for example `$lucy:brainstorm`.
 
+## OpenCode installation
+
+OpenCode needs two entries in `~/.config/opencode/opencode.jsonc`. The skills entry makes every Lucy skill resolve from this checkout, in every project on the machine. The plugin entry loads `.opencode-plugin`, which puts the constitution in front of every session, the job the SessionStart hook does for Claude Code.
+
+```jsonc
+{
+  "skills": ["/absolute/path/to/lucy/skills"],
+  "plugins": ["/absolute/path/to/lucy/.opencode-plugin"],
+}
+```
+
+Invoke a skill by its ID, for example `@brainstorm`, or ask the agent to load one. Skills marked user-invoked stay out of the model's listing, as they do in the other hosts. Change a skill or the constitution and OpenCode picks it up on the next request; run `opencode reload` after changing the plugin code.
+
+`opencode plugin add` installs npm and Git packages only, so a local checkout is wired through `plugins`. Do not copy Lucy's skills into `~/.config/opencode/skills` as well, because two sources would need to stay in sync.
+
+The unlazy Stop hook has no OpenCode equivalent. OpenCode V2 has no hook at the end of a session, so a session there is not held back by an unmet gate ledger; the ledger and the checks in verify are what enforce the gates.
+
 ## Layout
 
 - AGENTS.md: the rules for working in this repo, for any agent. .claude/CLAUDE.md only imports it.
 - LICENSE and NOTICE: Lucy is Apache-2.0; vendored or adapted skills keep the licence in their own LICENSE file.
 - .claude-plugin/: Claude Code plugin and marketplace manifests
 - .codex-plugin/: Codex plugin manifest
+- .opencode-plugin/: OpenCode plugin package, which injects the constitution
 - .agents/plugins/marketplace.json: Codex marketplace manifest
 - hooks/: hooks.json, session-start
 - skills/: shipped skills, flat, one directory each with SKILL.md, agents/openai.yaml, PROVENANCE.md, and LICENSE where vendored
 - drafts/: work in progress, never shipped
 - deprecated/: retired, neither linked nor shipped
-- scripts/: link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, validate-codex-plugin.mjs
+- scripts/: link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs
 - docs/: ADRs and design specs
