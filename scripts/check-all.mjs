@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { budgetFindings, evalFindings, linkFindings } from "./lib/checks.mjs";
+import { budgetFindings, evalFindings, failureExcerpt, linkFindings } from "./lib/checks.mjs";
 
 // Budgets and their reasons live in docs/adr/0014-quality-pipeline.md.
 const LIMITS = { modelInvokedSkills: 16, descriptionChars: 3600, constitutionBytes: 2600, skillChars: 20000 };
@@ -100,7 +100,8 @@ const STEPS = {
   evals: (root) => fromFindings(evalFindings(root)),
   codex: (root) => exec(root, process.execPath, ["scripts/validate-codex-plugin.mjs"]),
   opencode: (root) => exec(root, process.execPath, ["scripts/validate-opencode-plugin.mjs"]),
-  tests: (root) => exec(root, process.execPath, ["--test", "tests/"]),
+  // A glob, not a directory: Node 22 treats a directory argument as a file.
+  tests: (root) => exec(root, process.execPath, ["--test", "tests/*.test.mjs"]),
   inspect: (root) => exec(root, process.execPath, ["--test", "skills/inspect/tests/*.test.mjs"]),
   "inspect-scan": (root) => exec(root, process.execPath, ["skills/inspect/scripts/scan.mjs", "--self-test"]),
   unlazy: (root) => {
@@ -130,9 +131,8 @@ for (const name of selected) {
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   console.log(`${status.toUpperCase().padEnd(5)} ${name.padEnd(16)} ${seconds}s`);
   if (status !== "pass" && output.trim()) {
-    const lines = output.trim().split("\n");
-    const tail = status === "fail" ? lines.slice(-25) : lines;
-    console.log(tail.map((line) => `      ${line}`).join("\n"));
+    const shown = status === "fail" ? failureExcerpt(output, 25) : output.trim();
+    console.log(shown.split("\n").map((line) => `      ${line}`).join("\n"));
   }
   if (status === "fail") failed++;
 }

@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-import { budgetFindings, evalFindings, linkFindings } from "../scripts/lib/checks.mjs";
+import { budgetFindings, evalFindings, failureExcerpt, linkFindings } from "../scripts/lib/checks.mjs";
 
 const LIMITS = { modelInvokedSkills: 2, descriptionChars: 20, constitutionBytes: 200, skillChars: 400 };
 
@@ -159,4 +159,23 @@ test("a skipped step fails in CI, where every check must run", () => {
   assert.equal(result.status, 1);
   assert.match(result.stdout, /FAIL\s+plugin-validate/);
   assert.match(result.stdout, /claude CLI not found/);
+});
+
+test("a failure excerpt keeps every not ok block, not just the tail", () => {
+  const passing = Array.from({ length: 40 }, (_, i) => `ok ${i + 2} - passes ${i}`);
+  const output = [
+    "# Subtest: reads the checklist",
+    "not ok 1 - reads the checklist",
+    "  ---",
+    "  error: 'Expected values to be strictly deep-equal'",
+    "  ...",
+    ...passing,
+    "# fail 1",
+  ].join("\n");
+
+  const excerpt = failureExcerpt(output, 5);
+
+  assert.match(excerpt, /not ok 1 - reads the checklist\n  ---\n  error: 'Expected values to be strictly deep-equal'\n  \.\.\./);
+  assert.match(excerpt, /ok 41 - passes 39\n# fail 1$/);
+  assert.doesNotMatch(excerpt, /ok 2 - passes 0/);
 });
