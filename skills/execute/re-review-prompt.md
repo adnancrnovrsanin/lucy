@@ -10,7 +10,7 @@ that the fix itself broke nothing.
 ```
 Subagent (general-purpose):
   description: "Re-review Task N fix round R"
-  model: [MODEL, required: choose per SKILL.md model selection; an omitted
+  model: [MODEL, required: choose per model-selection.md; an omitted
          model silently inherits the session's most expensive one]
   prompt: |
     You are re-reviewing one task's fix round. A previous review produced
@@ -101,7 +101,7 @@ Subagent (general-purpose):
 ```
 
 **Placeholders:**
-- `[MODEL]`: required, the reviewer model per SKILL.md model selection; scoped
+- `[MODEL]`: required, the reviewer model per model-selection.md; scoped
   re-reviews of small fix diffs take a cheap-to-mid tier
 - `[BRIEF_FILE]`: the task brief file (same file the implementer worked from)
 - `[FINDINGS]`: the Critical/Important findings and spec gaps from the

@@ -22,11 +22,11 @@ The P4 baseline from the same day, measured with /skill-doctor and /context on C
   | Model-invoked skills | 16 [16] | fail |
   | Model-invoked description text | 3,600 characters [2,888] | fail |
   | Constitution, skills/using-lucy/SKILL.md | 2,600 bytes [2,253] | fail |
-  | Any SKILL.md | 20,000 characters [execute 28,539] | warn |
+  | Any SKILL.md | 20,000 characters [largest: execute 19,688 after P3; was 28,539] | fail |
   | Relative Markdown links outside frontmatter and code blocks | must resolve [0 broken] | fail |
   | Model-invoked skills without an eval suite | none [14 of 16] | warn |
 
-  The SKILL.md limit sits under the 5,000 tokens per skill that Claude Code keeps after compaction. It warns until execute is shortened, then becomes a failure. The eval check warns until every model-invoked skill has a trigger suite.
+  The SKILL.md limit sits under the 5,000 tokens per skill that Claude Code keeps after compaction. It warned until execute was shortened on 2026-11-30 and has failed since. The eval check warns until every model-invoked skill has a trigger suite.
 - .gitattributes sets `* text=auto eol=lf`, and scan.mjs reports paths with `/` on every platform.
 
 ## Consequences

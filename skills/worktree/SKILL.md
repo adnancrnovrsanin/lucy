@@ -75,7 +75,7 @@ Follow this priority order. Explicit user preference always beats observed files
 
 #### Safety verification (project-local directories only)
 
-**MUST verify directory is ignored before creating worktree:**
+**Verify the directory is ignored before creating the worktree:**
 
 ```bash
 git check-ignore -q .worktrees 2>/dev/null || git check-ignore -q worktrees 2>/dev/null

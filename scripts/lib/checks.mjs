@@ -58,7 +58,7 @@ export function budgetFindings(root, limits) {
   }
   for (const skill of skills.filter((skill) => skill.chars > limits.skillChars)) {
     findings.push({
-      level: "warn",
+      level: "fail",
       message: `skills/${skill.name}/SKILL.md is ${skill.chars} characters, limit ${limits.skillChars}`,
     });
   }

@@ -54,13 +54,13 @@ test("a constitution over its byte budget fails", () => {
   ]);
 });
 
-test("a SKILL.md over the size limit warns", () => {
+test("a SKILL.md over the size limit fails, because compaction would cut it", () => {
   const root = repo({ ...constitution, ...skill("big", "Big.", { body: "x".repeat(400) }) });
 
   const findings = budgetFindings(root, LIMITS);
 
   assert.deepEqual(findings, [
-    { level: "warn", message: "skills/big/SKILL.md is 437 characters, limit 400" },
+    { level: "fail", message: "skills/big/SKILL.md is 437 characters, limit 400" },
   ]);
 });
 

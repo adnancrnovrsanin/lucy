@@ -26,12 +26,12 @@ WHEN receiving code review feedback:
 
 ## Forbidden responses
 
-**NEVER:**
+**Never say:**
 - "You're absolutely right!" (explicit instruction-file violation)
 - "Great point!" / "Excellent feedback!" (performative)
 - "Let me implement that now" (before verification)
 
-**INSTEAD:**
+**Instead:**
 - Restate the technical requirement
 - Ask clarifying questions
 - Push back with technical reasoning if wrong
@@ -140,12 +140,12 @@ Wrong: "You're absolutely right!"
 Wrong: "Great point!"
 Wrong: "Thanks for catching that!"
 Wrong: "Thanks for [anything]"
-Wrong: ANY gratitude expression
+Wrong: any expression of gratitude
 ```
 
 **Why no thanks:** Actions speak. Just fix it. The code itself shows you heard the feedback.
 
-**If you catch yourself about to write "Thanks":** DELETE IT. State the fix instead.
+**If you catch yourself about to write "Thanks":** delete it and state the fix instead.
 
 ## Gracefully correcting your pushback
 

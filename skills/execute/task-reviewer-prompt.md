@@ -10,7 +10,7 @@ more, nothing less) and is well-built (clean, tested, maintainable)
 ```
 Subagent (general-purpose):
   description: "Review Task N (spec + quality)"
-  model: [MODEL, required: choose per SKILL.md model selection; an omitted
+  model: [MODEL, required: choose per model-selection.md; an omitted
          model silently inherits the session's most expensive one]
   prompt: |
     You are reviewing one task's implementation: first whether it matches its
@@ -188,7 +188,7 @@ Subagent (general-purpose):
 ```
 
 **Placeholders:**
-- `[MODEL]`: required, the reviewer model per SKILL.md model selection
+- `[MODEL]`: required, the reviewer model per model-selection.md
 - `[BRIEF_FILE]`: required, the task brief file (`scripts/task-brief PLAN N`
   prints the path; same file the implementer worked from)
 - `[GLOBAL_CONSTRAINTS]`: the binding requirements copied verbatim from

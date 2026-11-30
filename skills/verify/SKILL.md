@@ -14,7 +14,7 @@ description: "Use before claiming that work is complete, fixed, passing, or read
 ## The iron law
 
 ```
-NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE
+No completion claim without fresh verification evidence.
 ```
 
 If you haven't run the verification command in this message, you cannot claim it passes.
@@ -25,12 +25,12 @@ If you haven't run the verification command in this message, you cannot claim it
 BEFORE claiming any status or expressing satisfaction:
 
 1. IDENTIFY: What command proves this claim?
-2. RUN: Execute the FULL command (fresh, complete)
+2. RUN: Execute the full command (fresh, complete)
 3. READ: Full output, check exit code, count failures
 4. VERIFY: Does output confirm the claim?
    - If NO: State actual status with evidence
-   - If YES: State claim WITH evidence
-5. ONLY THEN: Make the claim
+   - If YES: State the claim with its evidence
+5. Only then: make the claim
 
 Skip any step = lying, not verifying
 ```
@@ -59,7 +59,7 @@ Skip any step = lying, not verifying
 - Relying on partial verification
 - Thinking "just this once"
 - Tired and wanting work over
-- **ANY wording implying success without having run verification**
+- **Any wording implying success without having run verification**
 
 ## Rationalization prevention
 
@@ -84,7 +84,7 @@ Wrong: "Should pass now" / "Looks correct"
 
 **Regression tests (TDD red-green):**
 ```
-Right: Write → Run (pass) → Revert fix → Run (MUST FAIL) → Restore → Run (pass)
+Right: Write → Run (pass) → Revert fix → Run (must fail) → Restore → Run (pass)
 Wrong: "I've written a regression test" (without red-green verification)
 ```
 
@@ -112,10 +112,10 @@ When the work has more than a handful of independently required outcomes, or it 
 
 ## When to apply
 
-**ALWAYS before:**
-- ANY variation of success/completion claims
-- ANY expression of satisfaction
-- ANY positive statement about work state
+**Always before:**
+- any variation of success or completion claims
+- any expression of satisfaction
+- any positive statement about work state
 - Committing, PR creation, task completion
 - Moving to next task
 - Delegating to agents
@@ -124,4 +124,4 @@ When the work has more than a handful of independently required outcomes, or it 
 - Exact phrases
 - Paraphrases and synonyms
 - Implications of success
-- ANY communication suggesting completion/correctness
+- any communication suggesting completion or correctness
