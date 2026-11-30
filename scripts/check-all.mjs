@@ -122,7 +122,11 @@ const selected = Object.keys(STEPS).filter(
 let failed = 0;
 for (const name of selected) {
   const started = Date.now();
-  const { status, output } = STEPS[name](options.root);
+  let { status, output } = STEPS[name](options.root);
+  if (status === "skip" && process.env.CI === "true") {
+    status = "fail";
+    output = `${output}\nCI must run every step, so a skip fails here`;
+  }
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   console.log(`${status.toUpperCase().padEnd(5)} ${name.padEnd(16)} ${seconds}s`);
   if (status !== "pass" && output.trim()) {

@@ -1,0 +1,38 @@
+name: check
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-all:
+    name: check-all (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        # Git Bash on Windows, so check-all finds bash, perl, awk, and find.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      # Unpinned on purpose: plugin-validate should match the Claude Code that loads the plugin.
+      - name: Install Claude Code for plugin-validate
+        run: npm install -g @anthropic-ai/claude-code
+      - name: Run every repo check
+        run: node scripts/check-all.mjs

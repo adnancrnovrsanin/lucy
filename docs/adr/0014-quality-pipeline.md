@@ -31,7 +31,7 @@ The P4 baseline from the same day, measured with /skill-doctor and /context on C
 
 ## Consequences
 
-- A forgotten check no longer slips through, as long as check-all itself runs. CI that runs it on Linux and Windows is the next step.
+- A forgotten check no longer slips through. .github/workflows/check.yml runs check-all on every push to master and every pull request, on ubuntu-latest and windows-latest, with no secrets and no model. It installs the current Claude Code from npm, unpinned, so plugin-validate matches the Claude Code that loads the plugin; a new release can turn CI red with no change in the repo. With CI=true a skipped step fails, so a broken install cannot hide behind a skip.
 - A full run takes about 90 seconds, 70 of them in the unlazy suite. `--only` keeps the inner loop fast.
 - Raising a budget is an edit to this ADR and to the limits in check-all.mjs, in the same commit.
 - The P4 numbers above are the baseline; re-measure with /skill-doctor when a plugin is added or the default model's context window changes.

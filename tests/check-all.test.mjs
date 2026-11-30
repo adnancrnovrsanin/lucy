@@ -140,3 +140,23 @@ test("check-all rejects an unknown step name", () => {
   assert.equal(result.status, 2);
   assert.match(result.stderr, /unknown step: nope/);
 });
+
+function runWithoutClaude(ci) {
+  const env = { ...process.env, PATH: "", Path: "", CI: ci };
+  return spawnSync(process.execPath, [checkAll, "--only", "plugin-validate"], { encoding: "utf8", env });
+}
+
+test("a skipped step passes locally", () => {
+  const result = runWithoutClaude("");
+
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /SKIP\s+plugin-validate/);
+});
+
+test("a skipped step fails in CI, where every check must run", () => {
+  const result = runWithoutClaude("true");
+
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /FAIL\s+plugin-validate/);
+  assert.match(result.stdout, /claude CLI not found/);
+});
