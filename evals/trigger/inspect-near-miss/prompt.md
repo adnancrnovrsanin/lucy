@@ -6,4 +6,4 @@ max_turns: 3
 timeout_seconds: 300
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
-Build a details page for a customer record that shows their contact info and recent orders.
+The design is approved: a details page for a customer record that shows their contact info and recent orders. Build it in the app now.

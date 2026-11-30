@@ -90,5 +90,5 @@ The unlazy Stop hook has no OpenCode equivalent. OpenCode V2 has no hook at the 
 - skills/: shipped skills, flat, one directory each with SKILL.md, agents/openai.yaml, PROVENANCE.md, and LICENSE where vendored
 - drafts/: work in progress, never shipped
 - deprecated/: retired, neither linked nor shipped
-- scripts/: check-all.mjs (runs every repo check; run it before each commit), link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs
+- scripts/: check-all.mjs (runs every repo check; run it before each commit), trigger-eval.mjs (the trigger suite on OpenCode and Codex), skill-usage.mjs (Lucy skill use in Claude Code sessions, 30 and 90 days), link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs
 - docs/: ADRs and design specs

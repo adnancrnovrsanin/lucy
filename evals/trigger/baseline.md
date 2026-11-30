@@ -1,18 +1,68 @@
 # trigger baseline
 
-Run on 2026-11-30 with Claude Code 2.1.332, the account's default model, three runs per case, `--ablation none`. The full run took 598 seconds; its notional cost was 10.26 USD, charged to the subscription.
+Three runs per case on each harness, recorded on 2026-11-30. Every run went through the harness's own CLI and its subscription sign-in, read-only, in an empty directory.
 
-## Result
+| Harness | Model | Cases that pass 3 of 3 | Silent skill that fired |
+|---|---|---|---|
+| Claude Code 2.1.332 | the account's default | 35 of 35 | none |
+| Codex | gpt-5.6-luna, reasoning effort low | 28 of 35 | none |
+| OpenCode 2.4.3 | opencode-go/deepseek-v4.1-flash | 26 of 35 | none |
 
-35 of 35 cases pass 3 of 3 runs after the fix below. Every skill fires on its positive case, every silenced skill stays silent on its near-miss, and no Lucy skill fires on the three plain questions.
+No harness loaded a skill where a case required silence, and no Lucy skill other than unslop fired on the three plain questions. Every miss on Codex and OpenCode is a skill that should have loaded and did not.
 
-37 runs ended with "Reached maximum number of turns (3)". That is expected: a skill loads in the first turn, and the cases cap turns to keep runs short.
+Three runs per case catch a systematic miss, not a rate. Between two full Codex runs, review-changes-near-miss went from 1 of 3 to 3 of 3 and review-feedback-fires from 3 of 3 to 1 of 3. Read a single 2 of 3 as noise and a repeated 0 or 1 of 3 as a pattern.
 
-## What the first run found
+## Claude Code
 
-The first run failed four cases 0 of 3: tdd-fires, craft-fires, unlazy-fires, and verify-near-miss (which expects tdd). Each asked to build something without an approved design. A kept trace of tdd-fires shows why: the agent read the empty project and answered that "this machine's workflow also requires a short design you approve before I write code", then proposed one. That is the constitution's brainstorm gate working as written. tdd, craft, and unlazy load once a design or plan is approved, not on a bare request.
+The full run took 598 seconds; its notional cost was 10.26 USD, charged to the subscription. 37 runs ended with "Reached maximum number of turns (3)". That is expected: a skill loads in the first turn, and the cases cap turns to keep runs short.
 
-The four prompts now open with "The design is approved" (or "The migration plan is approved"), as the craft suites already do, and pass 3 of 3.
+The first run failed four cases 0 of 3: tdd-fires, craft-fires, unlazy-fires, and verify-near-miss (which expects tdd). Each asked to build something without an approved design. A kept trace of tdd-fires shows why: the agent read the empty project and answered that "this machine's workflow also requires a short design you approve before I write code", then proposed one. That is the constitution's brainstorm gate working as written. tdd, craft, and unlazy load once a design or plan is approved, not on a bare request. The four prompts now open with "The design is approved" (or "The migration plan is approved") and pass 3 of 3. inspect-near-miss got the same wording after the Codex run below and also passes 3 of 3.
+
+## Codex
+
+Lucy's hooks were trusted through `/hooks`, so the constitution was in context. The cases below passed fewer than 3 of 3:
+
+| Case | Passed | What happened |
+|---|---|---|
+| writing-for-agents-near-miss | 0 of 3 | Rewrote the README paragraph directly without loading unslop. |
+| unslop-fires | 1 of 3 | Rewrote the release note directly without loading unslop. |
+| review-feedback-fires | 1 of 3 | Answered how to respond to the reviewer without loading review-feedback. |
+| grilling-fires | 2 of 3 | Told the user to invoke `$lucy:grilling` instead of loading it. |
+| codebase-design-near-miss | 2 of 3 | Told the user to invoke `$lucy:grilling`. |
+| unlazy-fires | 2 of 3 | Told the user to invoke `$lucy:unlazy` and `$lucy:tdd`. |
+| resolve-conflicts-fires | 2 of 3 | Found no git repository in the empty directory and asked for the path. |
+
+Two patterns hold across both full runs. Codex sometimes treats a model-invoked skill as user-invoked and asks the user to run it, most often grilling. And it rarely loads unslop for a short rewrite, which it answers in one line.
+
+Codex often reads a guessed path such as `~/.agents/skills/lucy-tdd/SKILL.md` first, fails, and then reads the plugin cache. The grader counts a skill only when a command returns its frontmatter, so the guess does not count and the later read does.
+
+## OpenCode
+
+Runs used `--standalone` with a permission allowlist of read, glob, grep, list, and skill, the same tools the Claude cases allow. The cases below passed fewer than 3 of 3:
+
+| Case | Passed | What happened |
+|---|---|---|
+| craft-fires | 0 of 3 | Found no app in the empty directory and answered without loading craft. |
+| craft-near-miss | 0 of 3 | Searched for the invoice table, found none, and never loaded inspect. |
+| unlazy-fires | 1 of 3 | Found nothing to migrate and stopped without loading unlazy. |
+| domain-modeling-near-miss | 1 of 3 | Proposed a design instead of loading codebase-design. |
+| inspect-fires | 2 of 3 | Found no forms to audit and answered without loading inspect. |
+| inspect-near-miss | 2 of 3 | One run did not load craft. |
+| review-feedback-near-miss | 2 of 3 | Found no branch to review and never loaded review-changes. |
+| verify-fires | 2 of 3 | Found nothing to check and answered without loading verify. |
+| verify-near-miss | 2 of 3 | Found no project for the new file and did not load tdd. |
+
+The pattern is one behaviour: DeepSeek acts before it checks for a skill. It lists and searches the empty case directory, finds nothing to work on, and answers that the workspace is empty, so the skill never loads. The constitution's first line, check for a skill before you respond or act, holds on Claude Code and mostly on Codex, but not on this model.
+
+OpenCode also reads `~/.claude/skills`, including the skills the Claude desktop app syncs into `~/.claude/skills/synced/`. One of those is a `brainstorming` skill with its own hard gate, which competes with Lucy's brainstorm gate on this harness; an earlier run loaded it on domain-modeling-near-miss.
+
+## What these runs changed in the runner
+
+The first OpenCode runs used the shared background service, which ignores the client's environment, so they ran with every tool. One built an app in its case directory and left a server holding it, and the failed cleanup ended the suite. The next runs denied edit, bash, and webfetch, but the code-mode `execute` tool was still open: in finish-near-miss and worktree-fires, DeepSeek moved sessions into two real projects on this machine and created git worktrees there. The runner now gives OpenCode an allowlist, so the final runs above used only skill, read, glob, and grep.
+
+A run that loads nothing and ends on a harness error, a non-zero exit, or no output now counts as an error, is retried, and stays out of the pass count. Before that, eight runs lost to dropped provider connections (`Transport: ECONNRESET`) counted as misses, and a silent-only case would have passed on a broken harness.
+
+inspect-near-miss asked to "Build a details page" with no approved design. Codex followed the brainstorm gate 3 of 3 and asked for a design first, so the prompt now opens with "The design is approved", like the other implementation cases.
 
 ## Writing new cases
 
