@@ -2,7 +2,7 @@
 // The inspect scan: checks code against the reviewers' rule tables.
 
 import { readFileSync, realpathSync } from 'node:fs';
-import { relative } from 'node:path';
+import { relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectStack, describeStack, packageRootOf, serializeStack } from './lib/stack.mjs';
 import { selectFiles, UsageError } from './lib/files.mjs';
@@ -104,7 +104,7 @@ export function main(argv, cwd = realpathSync(process.cwd())) {
     return stacks.get(root);
   };
   const results = files.map((file) => scanSource({
-    path: relative(cwd, file) || file,
+    path: reportPath(cwd, file),
     text: readFileSync(file, 'utf8'),
     stack: stackFor(file),
     rules: RULES,
@@ -114,11 +114,14 @@ export function main(argv, cwd = realpathSync(process.cwd())) {
   return exitCode(report);
 }
 
+// Report paths use / on every platform; rules and inventories match on them.
+const reportPath = (cwd, file) => (relative(cwd, file) || file).split(sep).join('/');
+
 function inventory(options, files, cwd) {
   const matches = [];
   const unreadable = [];
   for (const file of files) {
-    const path = relative(cwd, file) || file;
+    const path = reportPath(cwd, file);
     if (inLibraryDir(path)) continue;
     try {
       const source = readSource(readFileSync(file, 'utf8'), { jsx: !/\.ts$/.test(path) });
