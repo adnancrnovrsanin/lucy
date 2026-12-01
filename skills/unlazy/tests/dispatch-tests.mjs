@@ -71,23 +71,38 @@ function assertCommittedWarning(result) {
   assert(!/\bretry\b/i.test(warning), "warning invites a blind retry: " + warning);
 }
 
-function launchTimedWorker(directory, name, durationMs = 600) {
+// A worker marks that it started, then holds until the test writes the release
+// file, so it cannot finish early however slowly the machine spawns processes.
+// It gives up on its own after a minute so a failed test leaves no orphan.
+function launchHeldWorker(directory, name, release) {
   const output = join(directory, name + ".json");
+  const started = join(directory, name + ".started");
   const source = [
     "const fs = require('fs')",
-    "const output = process.argv[1]",
-    "const duration = Number(process.argv[2])",
+    "const [output, started, release] = process.argv.slice(1)",
     "const start = Date.now()",
-    "setTimeout(() => fs.writeFileSync(output, JSON.stringify({ start, end: Date.now() })), duration)",
-  ].join(";");
+    "fs.writeFileSync(started, '')",
+    "const poll = setInterval(() => {",
+    "  if (fs.existsSync(release)) { clearInterval(poll); fs.writeFileSync(output, JSON.stringify({ start, end: Date.now() })) }",
+    "  else if (Date.now() - start > 60000) process.exit(3)",
+    "}, 20)",
+  ].join("\n");
   let child;
   const done = new Promise((resolveResult, reject) => {
-    child = execFile(process.execPath, ["-e", source, output, String(durationMs)], { cwd: directory }, (error) => {
+    child = execFile(process.execPath, ["-e", source, output, started, release], { cwd: directory }, (error) => {
       if (error) reject(error);
       else resolveResult(JSON.parse(readFileSync(output, "utf8")));
     });
   });
-  return { handle: "pid:" + child.pid, done };
+  return { handle: "pid:" + child.pid, started, output, done };
+}
+
+async function waitFor(condition, timeoutMs, message) {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    assert(Date.now() < deadline, message);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  }
 }
 
 const base = (command, wave = "ready-1") => [command, "--scope", "api", "--wave", wave];
@@ -670,11 +685,22 @@ test("overlap: native starts precede waits and workers run simultaneously", asyn
   try {
     await run([...base("open"), "--leaf", "leaf-a", "--leaf", "leaf-b"], { cwd: s.dir });
 
-    const a = launchTimedWorker(s.dir, "leaf-a", 2000);
-    await run([...base("start"), "--leaf", "leaf-a", "--handle", a.handle], { cwd: s.dir });
-    const b = launchTimedWorker(s.dir, "leaf-b", 2000);
-    await run([...base("start"), "--leaf", "leaf-b", "--handle", b.handle], { cwd: s.dir });
-    await run(base("seal"), { cwd: s.dir });
+    // The workers hold until released, so a dispatch command that waited on a
+    // worker would never return: the timeout turns that into a failure, not a hang.
+    const release = join(s.dir, "release");
+    const live = { cwd: s.dir, timeoutMs: 30000 };
+    const a = launchHeldWorker(s.dir, "leaf-a", release);
+    const startA = await run([...base("start"), "--leaf", "leaf-a", "--handle", a.handle], live);
+    assert(startA.code === 0, "start leaf-a waited on its worker or failed\n" + startA.out);
+    const b = launchHeldWorker(s.dir, "leaf-b", release);
+    const startB = await run([...base("start"), "--leaf", "leaf-b", "--handle", b.handle], live);
+    assert(startB.code === 0, "start leaf-b waited on its worker or failed\n" + startB.out);
+    const seal = await run(base("seal"), live);
+    assert(seal.code === 0, "seal waited on the workers or failed\n" + seal.out);
+
+    await waitFor(() => existsSync(a.started) && existsSync(b.started), 30000, "workers did not both start within 30s");
+    assert(!existsSync(a.output) && !existsSync(b.output), "a worker finished before the release");
+    writeFileSync(release, "");
 
     const [aTiming, bTiming] = await Promise.all([a.done, b.done]);
     const overlap = Math.min(aTiming.end, bTiming.end) - Math.max(aTiming.start, bTiming.start);
