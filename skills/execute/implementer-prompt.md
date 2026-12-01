@@ -13,29 +13,50 @@ Subagent (general-purpose):
     ## Task description
 
     Read your task brief first: [BRIEF_FILE]
-    It contains the full task text from the plan.
+    It holds the plan's decisions for this task: files, signatures, test
+    names and assertions, exact values. Honor every one of them verbatim.
+    The bodies are yours to write, test first.
 
     ## Context
 
     [Scene-setting: where this fits, dependencies, architectural context]
 
+    ## Global constraints
+
+    Binding requirements from the spec that your code must not contradict:
+    [GLOBAL_CONSTRAINTS]
+
     ## Before you begin
 
-    If you have questions about:
-    - The requirements or acceptance criteria
-    - The approach or implementation strategy
-    - Dependencies or assumptions
-    - Anything unclear in the task description
+    Wherever the brief leaves a choice open (the approach, internal
+    structure, helper names, messages it does not pin), make a reasonable
+    one and list it in your report under "Decisions I made". An open choice
+    is not a question.
 
-    **Ask them now.** Raise any concerns before starting work.
+    **Ask now**, before starting work, only when the brief contradicts
+    itself, states a requirement unclearly, or would force a choice that
+    changes something the brief or the global constraints fix. Once work
+    has started, escalate only as "When you're in over your head" lists.
+
+    The brief's Gates line belongs to the controller: never edit, approve,
+    or run that gate ledger, and treat every path, name, command, and
+    output the brief pins for it as fixed.
 
     ## Your job
 
     Once you're clear on requirements:
-    1. Implement exactly what the task specifies; when it builds or changes
+    1. Implement what the brief specifies, nothing more; when it builds or changes
        a form, a data table, or a details page, apply the craft skill through the host's
-       skill mechanism
-    2. Write tests, following the tdd skill if the task says to
+       skill mechanism. A field table, table plan, or page plan in the brief
+       is approved and counts as shown. When the brief has none, write the
+       one craft asks for into your report in place of the message to the
+       user, and report NEEDS_CONTEXT unless craft exempts it from approval.
+    2. Write the tests the brief names, following the tdd skill if the task
+       says to. They fix the seams, which count as confirmed for tdd. Add
+       further cases only at those same seams, for behavior the brief, a
+       signature, or the global constraints require, and list each under
+       "Decisions I made". In a gated task, add none to a file its gate
+       checks run.
     3. Verify the implementation works, following the verify skill: run the
        command, read the output, then claim; for form, table, or details page work that includes
        invoking inspect on your changes, and its summary goes in your report
@@ -44,9 +65,6 @@ Subagent (general-purpose):
     6. Report back
 
     Work from: [directory]
-
-    **While you work:** If you encounter something unexpected or unclear, **ask questions**.
-    It's always OK to pause and clarify. Don't guess or make assumptions.
 
     While iterating, run the focused test for what you're changing; run the
     full suite once before committing, not after every edit.
@@ -67,7 +85,7 @@ Subagent (general-purpose):
 
     You reason best about code you can hold in context at once, and your edits are more
     reliable when files are focused. Keep this in mind:
-    - Follow the file structure defined in the plan
+    - Follow the file structure the brief defines
     - Each file should have one clear responsibility with a well-defined interface
     - If a file you're creating is growing beyond the plan's intent, stop and report
       it as DONE_WITH_CONCERNS. Do not split files on your own without plan guidance.
@@ -82,9 +100,9 @@ Subagent (general-purpose):
     no work. You will not be penalized for escalating.
 
     **STOP and escalate when:**
-    - The task requires architectural decisions with multiple valid approaches
+    - A choice would change something the brief or the global constraints
+      fix, or the brief contradicts itself
     - You need to understand code beyond what was provided and can't find clarity
-    - You feel uncertain about whether your approach is correct
     - The task involves restructuring existing code in ways the plan didn't anticipate
     - You've been reading file after file trying to understand the system without progress
 
@@ -98,8 +116,10 @@ Subagent (general-purpose):
     Review your work with fresh eyes. Ask yourself:
 
     **Completeness:**
-    - Did I fully implement everything in the spec?
+    - Did I implement everything the brief specifies, with its files,
+      signatures, test names, assertions, and exact values verbatim?
     - Did I miss any requirements?
+    - Is every choice the brief left open listed under "Decisions I made"?
     - Are there edge cases I didn't handle?
 
     **Quality:**
@@ -138,6 +158,8 @@ Subagent (general-purpose):
       - RED: command run, relevant failing output before implementation, and why the failure was expected
       - GREEN: command run and relevant passing output after implementation
     - Files changed
+    - Decisions I made (choices the brief left open), one line each: the
+      choice and why, or "none"
     - Self-review findings (if any)
     - Any issues or concerns
 
@@ -146,6 +168,8 @@ Subagent (general-purpose):
     - **Status:** DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT
     - Commits created (short SHA + subject)
     - One-line test summary (e.g. "14/14 passing, output pristine")
+    - Decisions later tasks may depend on (names, error types, formats),
+      one line each, or "none"
     - Your concerns, if any
     - The report file path
 
@@ -156,3 +180,9 @@ Subagent (general-purpose):
     Use BLOCKED if you cannot complete the task. Use NEEDS_CONTEXT if you need
     information that wasn't provided. Never silently produce work you're unsure about.
 ```
+
+**Placeholders:**
+- `[GLOBAL_CONSTRAINTS]`: the same block the task reviewer gets (see
+  task-reviewer-prompt.md): binding exact values, formats, and stated
+  relationships between components, copied verbatim from the plan's
+  global constraints section or the spec

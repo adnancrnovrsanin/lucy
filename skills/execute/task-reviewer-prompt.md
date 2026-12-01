@@ -21,6 +21,8 @@ Subagent (general-purpose):
     ## What was requested
 
     Read the task brief: [BRIEF_FILE]
+    It holds the plan's decisions for this task: files, signatures, test
+    names and assertions, exact values. The implementer wrote the bodies.
 
     Global constraints from the spec/design that bind this task:
     [GLOBAL_CONSTRAINTS]
@@ -102,6 +104,13 @@ Subagent (general-purpose):
     - **Misunderstood:** right feature built the wrong way, wrong problem
       solved
 
+    Check the brief's decisions one by one: every test it names exists and
+    asserts what the brief says, and every signature, path, and exact value
+    matches it verbatim. A named test that is absent, renamed, or asserts
+    less is Missing; a signature or value that differs is Misunderstood.
+    Then read the report's "Decisions I made" and report as Misunderstood
+    any decision that contradicts the brief or the global constraints.
+
     If the brief lists several files each with its own change (a batched
     dispatch), check the diff against that list file by file: every listed
     file must have its corresponding hunk. A listed file the diff never
@@ -151,8 +160,8 @@ Subagent (general-purpose):
     swallowed errors, or tests that assert nothing. "Coverage could be broader"
     and polish suggestions are Minor.
     If the plan or brief explicitly mandates something this rubric calls a
-    defect (a test that asserts nothing, verbatim duplication of a logic
-    block), that IS a finding. Report it as Important, labeled
+    defect (a mandated assertion that checks nothing, a mandated signature
+    that duplicates another), that IS a finding. Report it as Important, labeled
     plan-mandated. The plan's authorship does not grade its own work; the
     user decides.
     Acknowledge what was done well before listing issues; accurate praise

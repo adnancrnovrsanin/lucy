@@ -1,6 +1,6 @@
 Vendored from https://github.com/obra/superpowers
 version 6.3.0 (Claude Code plugin cache copy, claude-plugins-official), path skills/subagent-driven-development and skills/executing-plans.
-Adapted for Lucy: renamed to execute, the workspace re-pathed from .superpowers/sdd/ to .lucy/runs/, upstream skill names replaced by Lucy names and Skill tool calls, a writing-for-agents pointer and the unlazy gates rule added, executing-plans folded in as the inline mode, the example transcript dropped, and the prose brought to Lucy's rules.
+Adapted for Lucy: renamed to execute, the workspace re-pathed from .superpowers/sdd/ to .lucy/runs/, upstream skill names replaced by Lucy names and Skill tool calls, a writing-for-agents pointer and the unlazy gates rule added, executing-plans folded in as the inline mode, the example transcript dropped, the prompts, model selection, pre-flight scan, and inline mode adapted to plans that record decisions instead of code bodies, and the prose brought to Lucy's rules.
 The license below is LICENSE from that version, verbatim.
 
 MIT License
