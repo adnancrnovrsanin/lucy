@@ -9,8 +9,10 @@
 //            "function" (a helper). line and end are 1-based and inclusive;
 //            parent is an index into decls or -1. qname is the group path and
 //            name ("TestCart > test_empty"), null for a nameless declaration.
-//            calls (tests and hooks only) lists the names of this image's
-//            helper functions that the body mentions.
+//            calls (tests and hooks) lists the names of this image's helper
+//            functions that the body mentions or, for tests and groups,
+//            that pytest's usefixtures requests.
+//   moduleCalls: the helper functions a module-level pytestmark requests.
 //   markers: { kind, form, line, owner, via, conditional, condition, text, key }.
 //            kind is "skip", "focus", or "todo". form is "call", "annotation",
 //            "statement", "module", "data", or "reference". owner is a decl
@@ -201,6 +203,7 @@ const RUBY_BASES = "it|specify|example|scenario|describe|context|feature|test|xi
 const RUBY_HOOKS = "before|after|around|let!?|subject|prepend_before|append_before|prepend_after|append_after";
 const JS_CALL = new RegExp(String.raw`(?<![\w$.\\>:])(${JS_BASES}|${JS_HOOKS})((?:\.[A-Za-z_$][\w$]*)*)(?=\s*\(|"")`, "g");
 const RUBY_CALL = new RegExp(String.raw`^(RSpec\.)?(${RUBY_BASES}|${RUBY_HOOKS})(?=\s*\(|\s+(?:""|:|[A-Z]|do\b)|\s*\{|\s*$)`);
+const TEST_CALL_WORD = new RegExp(String.raw`^(?:${JS_BASES}|${JS_HOOKS})$`);
 const COFFEE_CALL = new RegExp(String.raw`^(${JS_BASES}|${JS_HOOKS})(?=\s*\(|\s+"")`);
 const CALL_LANGS = new Set(["js", "php", "kotlin", "groovy", "scala", "swift", "c", "coffee", null]);
 
@@ -210,6 +213,8 @@ const SKIP_MEMBERS = new Set(["skip", "fixme", "fails", "failing", "expectFailur
 const PLAIN_MEMBERS = new Set(["each", "for", "concurrent", "sequential", "serial", "parallel", "shuffle", "describe", "test", "it"]);
 const HOOK_MEMBERS = new Set(["beforeEach", "beforeAll", "afterEach", "afterAll", "before", "after", "step", "use", "extend", "configure"]);
 const PLAYWRIGHT_STATEMENTS = new Set(["skip", "fixme", "fail"]);
+// The calls a Pest marker chain may start from.
+const PEST_ROOTS = new Set(["it", "test", "describe", "todo", "beforeEach", "afterEach", "beforeAll", "afterAll"]);
 
 // Statement markers, matched on code lines that pass the keyword prefilter.
 const PREFILTER = /skip|Skip|only|todo|fail|pending|Ignore|Inconclusive|assume|markTest|pytestmark/;
@@ -217,6 +222,7 @@ const STATEMENTS = [
   { langs: "js null coffee", re: /(?<![\w$.])this\.skip\(\s*\)/g, kind: "skip" },
   { langs: "js null coffee", re: /(?<![\w$.])t\.skip\(/g, kind: "skip" },
   { langs: "js null coffee", re: /(?<![\w$.])t\.todo\(/g, kind: "todo" },
+  { langs: "js null", re: /(?<![\w$.])pending\s*\(/g, kind: "skip", jasmine: true },
   { langs: "js null coffee php kotlin", re: /(?<![\w$.])(?:it|test|describe|context|suite|specify)\.(skip|only)\b(?!\s*(?:\(|""|\.))/g, reference: true },
   { langs: "python", re: /(?<![\w.])pytest\.(?:skip|xfail)\(/g, kind: "skip", moduleLevel: true },
   { langs: "python", re: /(?<![\w$])\w+\.skipTest\(/g, kind: "skip" },
@@ -451,13 +457,22 @@ const isString = (code) => /^""(?:\$\{[^]*\})?$/.test(code);
 
 export function model(image, path) {
   const img = new Image(image, String(path));
-  const m = new Model(img);
+  let m = new Model(img);
   m.run();
+  // A function that passes its first parameter to a test call as the title
+  // is a wrapper: a call to it with a title is a test with the markers of the
+  // calls inside it. Finding one takes the first pass's declarations, so the
+  // image is read again with the wrappers known.
+  const wrappers = m.wrappers();
+  if (wrappers.length) {
+    m = new Model(img, wrappers);
+    m.run();
+  }
   return m.result();
 }
 
 class Model {
-  constructor(img) {
+  constructor(img, wrappers = EMPTY) {
     this.img = img;
     this.lang = img.language;
     this.decls = [];
@@ -470,6 +485,14 @@ class Model {
     this.annotationSpans = []; // [a, b) ranges of annotations
     this.playwright = []; // Playwright statement forms found among call heads
     this.pyImports = this.lang === "python" ? pythonImports(img) : null;
+    this.pyAliases = this.lang === "python" ? pythonAliases(img, this.pyImports) : new Map();
+    this.moduleUses = [];
+    // Names that stand for a test call: `const itDb = DB ? it : it.skip`,
+    // and wrapper functions found by a first pass (model()).
+    this.aliases = this.lang === "js" || this.lang === null ? new Map([...jsAliases(img), ...wrappers]) : new Map();
+    for (const name of this.aliases.keys()) if (TEST_CALL_WORD.test(name)) this.aliases.delete(name);
+    // Any called name, looked up in the map.
+    this.aliasRe = this.aliases.size ? /(?<![\w$.\\>:])([A-Za-z_$][\w$]*)(?=\s*\()/g : null;
   }
 
   // -------------------------------------------------------- pass over lines
@@ -641,6 +664,11 @@ class Model {
     for (const raw of run.items) {
       for (const item of this.attributeItems(raw)) {
         for (const found of this.annotationVocabulary(item)) {
+          if (found.uses) {
+            // usefixtures: the target requests the fixtures as if by parameter.
+            if (target !== null) (this.decls[target].uses ||= []).push(...found.uses);
+            continue;
+          }
           const at = found.at !== undefined ? found.at : item.at;
           this.addMarker({
             kind: found.kind, form: "annotation", line: img.lineOf(at), owner: target, condition: found.condition || null,
@@ -659,26 +687,29 @@ class Model {
     const out = [];
     const name = item.name;
     if (lang === "python") {
-      const path = item.path;
-      const imported = this.pyImports;
-      const pytest = (mark) => path === "pytest.mark." + mark || (imported.mark && path === "mark." + mark);
-      const unit = (word) => path === "unittest." + word || (imported.unittest.has(word) && path === word);
-      if (pytest("skip") || unit("skip") || unit("expectedFailure")) out.push({ kind: "skip" });
-      else if (pytest("skipif") || pytest("xfail")) {
-        const cond = this.positionalOrKeyword(args, "condition");
-        out.push({ kind: "skip", condition: cond });
-      } else if (unit("skipIf")) out.push({ kind: "skip", condition: args.length ? img.condition(...args[0]) : null });
-      else if (unit("skipUnless")) out.push({ kind: "skip", condition: args.length ? negate(img.condition(...args[0])) : null });
-      else if (item.args !== null) {
-        // Marks inside a decorator's arguments: pytest.param(..., marks=pytest.mark.skip).
-        const re = /(?<![\w.])pytest\.mark\.(skip|skipif|xfail)\b/g;
-        const base = item.args;
-        // Each is a row marker at its own row: it skips that row's case, not
-        // the test, so one skipped row does not hide another (status.mjs).
-        for (let mm = re.exec(argText); mm; mm = re.exec(argText)) {
-          const open = base + mm.index + mm[0].length;
+      // A module-level alias applies as the mark it names (`@broken` after
+      // `broken = pytest.mark.skip(...)`), with the alias's arguments when it
+      // holds a call, else the decorator's own.
+      const alias = this.pyAliases.get(item.path);
+      const found = alias ? this.pyMarkers(alias.path, alias.args !== null ? alias.args : item.args) : this.pyMarkers(item.path, item.args);
+      if (found.length || item.args === null) return found;
+      // Marks inside a decorator's arguments: pytest.param(..., marks=pytest.mark.skip),
+      // or marks=broken through an alias. Each is a row marker at its own
+      // row: it skips that row's case, not the test, so one skipped row does
+      // not hide another (status.mjs).
+      const re = this.pyRowMark();
+      const base = item.args;
+      for (let mm = re.exec(argText); mm; mm = re.exec(argText)) {
+        const at = base + mm.index;
+        if (mm[1] !== undefined) {
+          const open = at + mm[0].length;
           const condition = mm[1] !== "skip" && img.flat[open] === "(" ? this.positionalOrKeyword(img.args(open), "condition") : null;
-          out.push({ kind: "skip", condition, at: base + mm.index, row: true });
+          out.push({ kind: "skip", condition, at, row: true });
+        } else {
+          const a = this.pyAliases.get(mm[2]);
+          const open = img.skipSpace(at + mm[0].length);
+          const own = img.flat[open] === "(" ? open : null;
+          for (const mk of this.pyMarkers(a.path, a.args !== null ? a.args : own)) if (mk.kind) out.push({ ...mk, at, row: true });
         }
       }
       return out;
@@ -705,6 +736,42 @@ class Model {
       return out;
     }
     return out;
+  }
+
+  // The markers a Python decorator path makes with the call at `open` (or
+  // none): [{ kind, condition }], or [{ uses }] for usefixtures, which names
+  // fixtures the target requests as if it took them as parameters.
+  pyMarkers(path, open) {
+    const { img } = this;
+    const imported = this.pyImports;
+    const args = open !== null && open !== undefined ? img.args(open) : [];
+    const mark = pytestMark(path, imported);
+    const word = unittestWord(path, imported);
+    if (mark === "skip" || word === "skip" || word === "expectedFailure") return [{ kind: "skip" }];
+    if (mark === "skipif" || mark === "xfail") return [{ kind: "skip", condition: this.positionalOrKeyword(args, "condition") }];
+    if (word === "skipIf") return [{ kind: "skip", condition: args.length ? img.condition(...args[0]) : null }];
+    if (word === "skipUnless") return [{ kind: "skip", condition: args.length ? negate(img.condition(...args[0])) : null }];
+    if (mark === "usefixtures") {
+      const uses = args.filter((r) => img.slice(r) === "\"\"").map((r) => img.stringAt(r[0]));
+      return uses.length ? [{ uses }] : [];
+    }
+    return [];
+  }
+
+  // The pattern of a skip mark inside a decorator's arguments: a mark path
+  // (group 1, the mark) or an alias of a skip mark (group 2).
+  pyRowMark() {
+    if (!this.rowMarkRe) {
+      const imported = this.pyImports;
+      const owners = [...imported.pytestNames].map((p) => p + String.raw`\.mark`);
+      if (imported.mark) owners.push("mark");
+      const names = [...this.pyAliases].filter(([, a]) => pytestMark(a.path, imported) !== "usefixtures").map(([name]) => name);
+      let source = String.raw`(?<![\w.])(?:${owners.join("|")})\.(skip|skipif|xfail)\b`;
+      if (names.length) source += String.raw`|(?<![\w.])(${names.join("|")})(?![\w.])`;
+      this.rowMarkRe = new RegExp(source, "g");
+    }
+    this.rowMarkRe.lastIndex = 0;
+    return this.rowMarkRe;
   }
 
   // pytest's condition argument: the first positional one, or condition=. A
@@ -878,12 +945,124 @@ class Model {
       const head = this.jsHead(n, at + m.index, m[1], m[2]);
       if (head) out.push(head);
     }
+    if (this.aliasRe) {
+      const re = this.aliasRe;
+      re.lastIndex = 0;
+      for (let m = re.exec(rest); m; m = re.exec(rest)) {
+        if (!this.aliases.has(m[1])) continue;
+        const head = this.aliasHead(n, at + m.index, m[1]);
+        if (head) out.push(head);
+      }
+      if (out.length > 1) out.sort((x, y) => x.at - y.at);
+    }
     return out.filter(Boolean);
+  }
+
+  // A call through a test-call alias or wrapper with a title: a test or
+  // group with the alias's markers.
+  aliasHead(n, at, name) {
+    const { img } = this;
+    const alias = this.aliases.get(name);
+    const open = img.skipSpace(at + name.length);
+    if (img.flat[open] !== "(") return null;
+    const args = img.args(open);
+    if (!args.length || !isString(img.slice(args[0]))) return null;
+    const close = img.partner[open];
+    return {
+      kind: alias.kind, name: img.stringAt(args[0][0]), at, n, bodyOpen: open, bodyClose: close,
+      open: this.opensPast(n, at) || close < 0 || img.lineOf(close) > n,
+      markers: alias.markers.map((mk, k) => ({ kind: mk.kind, condition: mk.condition, dup: k })),
+      ctx: alias.kind === "test" ? this.callbackContext(args, close) : null,
+    };
+  }
+
+  // Wrapper functions: a named function whose first parameter is the title
+  // of a test or group call inside it. [[name, { kind, markers }]], the
+  // markers being those of the calls inside it and of its own statements.
+  wrappers() {
+    const { img, decls } = this;
+    if (this.lang !== "js" && this.lang !== null) return EMPTY;
+    // The function each declaration sits in, nearest first, found once in
+    // declaration order (a parent always comes first). A one-line arrow
+    // with no braced body holds the calls after it on its line.
+    const within = new Int32Array(decls.length).fill(-1);
+    for (let d = 0; d < decls.length; d++) {
+      const p = decls[d].parent;
+      within[d] = p < 0 ? -1 : decls[p].kind === "function" ? p : within[p];
+    }
+    for (let f = 0; f < decls.length; f++) {
+      const F = decls[f];
+      if (F.kind !== "function" || F.bodyOpen >= 0) continue;
+      for (const t of this.headsOn.get(F.line) || EMPTY) if (t > f && decls[t].at > F.at) within[t] = f;
+    }
+    const param = new Map();
+    const firstParam = (f) => {
+      if (!param.has(f)) {
+        const F = decls[f];
+        const m = F.name && F.params >= 0 && !TEST_CALL_WORD.test(F.name) ? /^\(\s*([A-Za-z_$][\w$]*)/.exec(img.flat.slice(F.params, F.params + 200)) : null;
+        param.set(f, m ? m[1] : null);
+      }
+      return param.get(f);
+    };
+    const kinds = new Map();
+    for (let t = 0; t < decls.length; t++) {
+      const d = decls[t];
+      const f = within[t];
+      if ((d.kind !== "test" && d.kind !== "group") || !d.titleArg || f < 0 || firstParam(f) !== d.titleArg) continue;
+      if (!kinds.has(f)) kinds.set(f, new Set());
+      kinds.get(f).add(d.kind);
+    }
+    const found = new Map();
+    for (const [f, set] of kinds) if (set.size === 1) found.set(f, { kind: [...set][0], markers: [] });
+    if (!found.size) return EMPTY;
+    for (const mk of this.markers) {
+      if (mk.row || typeof mk.owner !== "number") continue;
+      const f = decls[mk.owner].kind === "function" ? mk.owner : within[mk.owner];
+      if (found.has(f)) found.get(f).markers.push({ kind: mk.kind, condition: mk.condition });
+    }
+    return [...found].map(([f, alias]) => [decls[f].name, alias]);
+  }
+
+  // The test context a test or hook callback takes: `(ctx) => ctx.skip()`,
+  // `({ skip }) => skip()`, `(t) => t.todo()`. { object, skip, todo, from, to }:
+  // the parameter's name or null, the names bound to skip and todo when it is
+  // destructured, and the callback's [from, to) range. Null without one.
+  callbackContext(args, close) {
+    const { img } = this;
+    for (const r of args) {
+      const text = img.flat.slice(r[0], Math.min(r[1], r[0] + 400));
+      const m = /^(?:async\s*)?(?:function\b\s*\*?\s*[A-Za-z_$]*\s*)?(\(|[A-Za-z_$][\w$]*\s*=>)/.exec(text);
+      if (!m) continue;
+      const to = close >= 0 ? close : img.lineEnd(img.lineOf(r[1]));
+      if (m[1] !== "(") return { object: m[1].replace(/\s*=>$/, ""), skip: EMPTY, todo: EMPTY, from: r[0], to };
+      const open = r[0] + m[0].length - 1;
+      if (img.partner[open] < 0) return null;
+      const after = img.flat.slice(img.partner[open] + 1, img.partner[open] + 40);
+      if (!/^\s*(?::[^=]*)?=>/.test(after) && !/^\s*\{/.test(after)) continue;
+      const params = img.flat.slice(open + 1, img.partner[open]).trim();
+      const first = /^[A-Za-z_$][\w$]*/.exec(params);
+      if (first) return { object: first[0], skip: EMPTY, todo: EMPTY, from: r[0], to };
+      if (params[0] !== "{") return null;
+      const skip = [];
+      const todo = [];
+      const inner = params.slice(1, params.indexOf("}") < 0 ? params.length : params.indexOf("}"));
+      for (const part of inner.split(",")) {
+        const p = /^\s*(skip|todo)\s*(?::\s*([A-Za-z_$][\w$]*))?\s*(?:=.*)?$/.exec(part);
+        if (p) (p[1] === "skip" ? skip : todo).push(p[2] || p[1]);
+      }
+      return { object: null, skip, todo, from: r[0], to };
+    }
+    return null;
   }
 
   // A JS-like test, group, or hook call at offset `at`.
   jsHead(n, at, base, chainText) {
     const { img, lang } = this;
+    // A test's context parameter named like a call (`(context) =>
+    // context.skip()`) is the context, not a group call.
+    const container = this.containerAt(n, at);
+    const ctx = container >= 0 ? this.decls[container].ctx : null;
+    if (ctx && (ctx.object === base || ctx.skip.includes(base) || ctx.todo.includes(base))) return null;
     const chain = chainText ? chainText.slice(1).split(".") : [];
     let core = base;
     const markers = [];
@@ -943,7 +1122,11 @@ class Model {
     const firstIsString = isString(first);
     // x and f prefixes need a string title, as the line rules always required.
     if (prefix && !firstIsString) return null;
-    if (kind === "hook") return { kind: "hook", name: null, at, n, bodyOpen: last, bodyClose: img.partner[last], open: this.opensPast(n, at), markers };
+    const js = lang === "js" || lang === null;
+    if (kind === "hook") {
+      return { kind: "hook", name: null, at, n, bodyOpen: last, bodyClose: img.partner[last], open: this.opensPast(n, at), markers,
+        ctx: js ? this.callbackContext(args, img.partner[last]) : null };
+    }
     // Playwright statement forms: test.skip(), test.skip(cond, "reason").
     if (core === "test" && !curried && chain.length === 1 && PLAYWRIGHT_STATEMENTS.has(chain[0]) && !firstIsString &&
       (args.length <= 1 || isString(img.slice(args[args.length - 1])))) {
@@ -989,10 +1172,15 @@ class Model {
     const close = img.partner[last];
     const tail = this.chainMarkers(close);
     markers.push(...tail);
+    // A titled test call with no function (Mocha's and Jasmine's pending
+    // test, Vitest's todo) runs nothing: a todo.
+    if (js && kind === "test" && !curried && args.length === 1 && firstIsString && !markers.length) markers.push({ kind: "todo" });
     const ident = markers.find((mk) => mk.pendingIdent);
     const head = {
       kind, name, at, n, bodyOpen: last, bodyClose: close, open: this.opensPast(n, at) || close < 0 || img.lineOf(close) > n,
       markers: markers.filter((mk) => !mk.pendingIdent), optionIdent: ident ? ident.pendingIdent : null,
+      titleArg: !firstIsString && /^[A-Za-z_$][\w$]*$/.test(first) ? first : null,
+      ctx: js && kind === "test" ? this.callbackContext(args, close) : null,
     };
     return head;
   }
@@ -1108,6 +1296,14 @@ class Model {
       else markers.push({ kind: kindOf, condition: img.condition(r[0] + kv[0].length, r[1]) });
     }
     if (args.length) this.optionSpans.push([args[0][0], argsEnd]);
+    // A titled RSpec example or CoffeeScript Mocha test with no block is
+    // pending: a todo, as a bare it("x") in JS.
+    if (kind === "test" && !prefix && name !== null && !markers.length && (this.lang === "ruby" ? /^(?:it|specify|example|scenario)$/ : /^(?:it|specify|test)$/).test(core)) {
+      const lineEnd = img.lineEnd(n);
+      const after = paren ? img.skipSpace(argsEnd + 1, lineEnd) : argsEnd;
+      const code = img.flat.slice(img.starts[n], lineEnd).trimEnd();
+      if (after >= lineEnd && img.lineOf(argsEnd) === n && !/[,\\]$/.test(code)) markers.push({ kind: "todo" });
+    }
     return { kind, name, at, n, bodyOpen: argsEnd, bodyClose: img.flat[argsEnd] === "{" ? img.partner[argsEnd] : -1, open: true, markers };
   }
 
@@ -1167,7 +1363,7 @@ class Model {
     const decl = {
       kind, name: head.name === undefined ? null : head.name, line: n, end: n, at: head.at, indent: img.lines[n].column,
       parent, bodyOpen: head.bodyOpen, bodyClose: head.bodyClose, open: head.open, params: head.params === undefined ? -1 : head.params,
-      receiver: head.receiver || null,
+      receiver: head.receiver || null, titleArg: head.titleArg || null, ctx: head.ctx || null,
     };
     this.decls.push(decl);
     if (!this.headsOn.has(n)) this.headsOn.set(n, []);
@@ -1228,7 +1424,7 @@ class Model {
     this.markers.push({
       kind: marker.kind, form: marker.form, line, owner: marker.owner === undefined ? null : marker.owner, via: marker.via || null,
       condition: marker.condition === undefined ? null : marker.condition, at, target: marker.target === undefined ? -1 : marker.target,
-      row: Boolean(marker.row),
+      row: Boolean(marker.row), dup: marker.dup === undefined ? null : marker.dup,
     });
   }
 
@@ -1240,9 +1436,17 @@ class Model {
   statementMarkers() {
     const { img, lang } = this;
     for (const head of this.playwright) this.statement({ kind: "skip", line: head.n, at: head.at, condition: head.condition });
-    const rules = STATEMENTS.filter((s) => s.langs.has(lang));
+    this.contextMarkers();
+    let rules = STATEMENTS.filter((s) => s.langs.has(lang));
     if (!rules.length) return;
+    if (lang === "python" && this.pyImports.pytestNames.size > 1) {
+      // `import pytest as pt`: pt.skip(), pt.mark.skip, pt.importorskip().
+      const names = "(?:" + [...this.pyImports.pytestNames].join("|") + ")";
+      rules = rules.map((s) => (/pytest\\\./.test(s.re.source) ? { ...s, re: new RegExp(s.re.source.replace(/pytest\\\./g, names + "\\."), "g") } : s));
+    }
     const pytestmark = lang === "python" ? this.pytestmarkSpans() : [];
+    if (pytestmark.length) this.pytestmarkAliases(pytestmark);
+    const ownPending = rules.some((s) => s.jasmine) && /(?:function\s*\*?\s*|(?:const|let|var)\s+)pending\b|[{,]\s*pending\s*[,}]|\bimport\b[^;\n]*\bpending\b/.test(img.flat);
     for (let n = 0; n < img.N; n++) {
       const code = img.lines[n].code;
       if (img.lines[n].column < 0 || !PREFILTER.test(code)) continue;
@@ -1260,10 +1464,23 @@ class Model {
           const args = hasArgs ? img.args(open) : [];
           let kind = rule.kind;
           let own = null;
+          if (rule.jasmine) {
+            // Jasmine's pending() at the start of a statement, in a file
+            // that does not define a pending of its own.
+            if (ownPending) continue;
+            let j = at - 1;
+            while (j >= 0 && (img.flat[j] === " " || img.flat[j] === "\t")) j--;
+            if (j >= 0 && !/[\n{;})]/.test(img.flat[j]) && !(img.flat[j] === ">" && img.flat[j - 1] === "=")) continue;
+          }
           if (rule.pest) {
             const arrow = img.starts[n] + m.index;
             const close = img.flat.lastIndexOf(")", arrow);
             if (close >= 0 && /^\s*$/.test(img.flat.slice(close + 1, arrow)) && this.chainedToHead(close)) continue;
+            // Only a chain on a test call is Pest's: a collection's
+            // ->skip(...) inside an expression is not a marker, and a chain
+            // on a declaration's call is read with that call.
+            const root = this.chainRoot(arrow);
+            if (!root || !PEST_ROOTS.has(root.name) || (root.open >= 0 && this.chainedToHead(img.partner[root.open]))) continue;
             const found = this.pestMember(m[1], open);
             if (!found) continue;
             kind = found.kind;
@@ -1293,6 +1510,109 @@ class Model {
           let moduleLevel = false;
           if (rule.moduleLevel && hasArgs && args.some((r) => /^allow_module_level\s*=\s*True$/.test(img.slice(r)))) moduleLevel = true;
           this.statement({ kind, line: n, at, condition: own, moduleLevel });
+        }
+      }
+    }
+  }
+
+  // The identifier a member chain ending before `arrow` starts from, and
+  // the "(" of its call or -1: `it('x', f)->with(...)` gives "it",
+  // `collect([1])->map(f)` gives "collect", `$items` gives "$items"; null
+  // when it starts elsewhere.
+  chainRoot(arrow) {
+    const { img } = this;
+    const f = img.flat;
+    let j = arrow - 1;
+    for (let step = 0; step < 64; step++) {
+      while (j >= 0 && /\s/.test(f[j])) j--;
+      let open = -1;
+      if (f[j] === ")" || f[j] === "]") {
+        open = img.partner[j];
+        if (open < 0 || open > j) return null;
+        j = open - 1;
+        while (j >= 0 && /\s/.test(f[j])) j--;
+      }
+      let k = j;
+      while (k >= 0 && /[\w$]/.test(f[k])) k--;
+      if (k === j) return null;
+      const name = f.slice(k + 1, j + 1);
+      j = k;
+      while (j >= 0 && /\s/.test(f[j])) j--;
+      if (f[j] === ">" && f[j - 1] === "-") { j -= 2; continue; }
+      if (f[j] === ":" && f[j - 1] === ":") { j -= 2; continue; }
+      return { name, open: f[open] === "(" ? open : -1 };
+    }
+    return null;
+  }
+
+  // Test context skips: `ctx.skip()`, `ctx.skip(cond, "why")`, `t.todo()`,
+  // and a destructured `skip()`, in the callback of the test or hook that
+  // passes the context. A string or no argument is unconditional.
+  // A callback nested in another is read once, by its own context: the outer
+  // one skips it, so nesting costs linear time.
+  contextMarkers() {
+    const { img } = this;
+    const cache = new Map();
+    const items = this.decls.filter((d) => d.ctx).map((d) => ({ ctx: d.ctx, holes: [] })).sort((a, b) => a.ctx.from - b.ctx.from);
+    const stack = [];
+    for (const item of items) {
+      while (stack.length && stack[stack.length - 1].ctx.to <= item.ctx.from) stack.pop();
+      if (stack.length) stack[stack.length - 1].holes.push(item.ctx);
+      stack.push(item);
+    }
+    for (const { ctx, holes } of items) {
+      const words = [];
+      if (ctx.object && ctx.object !== "this") words.push(ctx.object.replace(/\$/g, "\\$") + String.raw`\s*\.\s*(skip|todo)`);
+      for (const name of ctx.skip) words.push("(" + name.replace(/\$/g, "\\$") + ")");
+      for (const name of ctx.todo) words.push("(" + name.replace(/\$/g, "\\$") + ")");
+      if (!words.length) continue;
+      const source = String.raw`(?<![\w$.])(?:${words.join("|")})\s*\(`;
+      if (!cache.has(source)) cache.set(source, new RegExp(source, "g"));
+      const re = cache.get(source);
+      const segments = [];
+      let from = ctx.from;
+      for (const hole of holes) { if (hole.from > from) segments.push([from, hole.from]); from = Math.max(from, hole.to); }
+      if (ctx.to > from) segments.push([from, ctx.to]);
+      for (const [a, b] of segments) {
+        const text = img.flat.slice(a, b);
+        re.lastIndex = 0;
+        for (let m = re.exec(text); m; m = re.exec(text)) {
+          const word = m.slice(1).find((g) => g !== undefined);
+          const kind = word === "todo" || ctx.todo.includes(word) ? "todo" : "skip";
+          const at = a + m.index;
+          const open = at + m[0].length - 1;
+          const args = img.args(open);
+          const first = args.length ? img.slice(args[0]) : "";
+          const condition = !args.length || isString(first) ? null : img.condition(...args[0]);
+          this.statement({ kind, line: img.lineOf(at), at, condition });
+        }
+      }
+    }
+  }
+
+  // pytestmark entries through an alias: `pytestmark = broken`,
+  // `pytestmark = [requires_net, pytest.mark.usefixtures("db")]`.
+  pytestmarkAliases(spans) {
+    const { img } = this;
+    for (const [a, b] of spans) {
+      const n = img.lineOf(a);
+      const container = this.innermost[n] >= 0 ? this.groupOf(this.innermost[n]) : null;
+      const text = img.flat.slice(a, b);
+      const re = /(?<![\w.])([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/g;
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        const at = a + m.index;
+        const open = img.skipSpace(at + m[0].length, b);
+        const own = img.flat[open] === "(" ? open : null;
+        const alias = this.pyAliases.get(m[1]);
+        const found = alias ? this.pyMarkers(alias.path, alias.args !== null ? alias.args : own)
+          : pytestMark(m[1], this.pyImports) === "usefixtures" ? this.pyMarkers(m[1], own) : [];
+        for (const mk of found) {
+          if (mk.uses) {
+            if (container === null) this.moduleUses.push(...mk.uses);
+            else (this.decls[container].uses ||= []).push(...mk.uses);
+          } else {
+            this.addMarker({ kind: mk.kind, form: "module", line: img.lineOf(at), owner: container === null ? "module" : container, at, condition: mk.condition || null });
+          }
         }
       }
     }
@@ -1606,8 +1926,9 @@ class Model {
       const c = branch ? this.guardCondition(branch) : null;
       if (c !== null) out.push(c);
     }
-    const stmt = img.flat.slice(start, at).replace(/^\s*(?:return|yield|await|void|else)\b/, (w) => " ".repeat(w.length));
-    const base = start;
+    // A leading return, yield, await, void, or else is not part of a guard.
+    const base = start + /^\s*(?:(?:return|yield|await|void|else)\b)?/.exec(img.flat.slice(start, at))[0].length;
+    const stmt = img.flat.slice(base, at);
     const ifm = /(?:^|[^\w$.])(if|unless)\b/.exec(stmt);
     if (ifm) {
       const c = this.guardExpression(base + ifm.index + ifm[0].length);
@@ -1804,12 +2125,16 @@ class Model {
   calls() {
     const { img } = this;
     const helpers = new Set(this.decls.filter((d) => d.kind === "function" && d.name).map((d) => d.name));
+    this.moduleCalls = this.moduleUses.filter((name) => helpers.has(name));
     for (const d of this.decls) {
       d.calls = EMPTY;
+      // Fixtures named by usefixtures on a test or a class.
+      const uses = (d.uses || EMPTY).filter((name) => helpers.has(name) && name !== d.name);
+      if (d.kind === "group") { if (uses.length) d.calls = [...new Set(uses)]; continue; }
       if (!helpers.size || (d.kind !== "test" && d.kind !== "hook")) continue;
       const from = d.params >= 0 ? d.params : d.at;
       const to = img.lineEnd(d.end);
-      const found = new Set();
+      const found = new Set(uses);
       const re = /[A-Za-z_$][\w$]*/g;
       const text = img.flat.slice(from, to);
       // A Go method test reaches its suite's helpers through its receiver.
@@ -1817,6 +2142,7 @@ class Model {
       for (let m = re.exec(text); m; m = re.exec(text)) {
         const name = m[0];
         if (!helpers.has(name) || name === d.name || found.has(name)) continue;
+        if (m.index === 0 && from === d.at && this.aliases.has(name)) continue; // the wrapper the test is called through
         const object = memberObject(text, m.index);
         if (object !== null && !SELF_OBJECTS.has(object) && object !== goReceiver) continue;
         found.add(name);
@@ -1844,7 +2170,8 @@ class Model {
         if (c === "never") continue;
         if (c === "conditional") { conditional = true; condition = mk.condition; }
       }
-      const id = mk.kind + "|" + mk.form + "|" + mk.at + "|" + mk.owner;
+      // An alias's markers share their call's offset; dup tells them apart.
+      const id = mk.kind + "|" + mk.form + "|" + mk.at + "|" + mk.owner + (mk.dup === null ? "" : "|" + mk.dup);
       if (seen.has(id)) continue;
       seen.add(id);
       const ownerLine = typeof mk.owner === "number" ? this.decls[mk.owner].line : -1;
@@ -1864,6 +2191,7 @@ class Model {
     markers.sort((a, b) => a.line - b.line);
     return {
       language: img.language, family: img.family, decls, markers, constraints: this.constraints, bindings: bindings(img, this),
+      moduleCalls: this.moduleCalls,
       rows: this.unmarkedRows(rowLines),
     };
   }
@@ -2058,18 +2386,171 @@ function inSpans(spans, at) {
   return false;
 }
 
-// Names Python imports straight from unittest, and whether pytest's mark is.
+// Names Python imports straight from unittest, whether pytest's mark is, and
+// the names the pytest and unittest modules go by (`import pytest as pt`).
 function pythonImports(img) {
   const unittest = new Set();
+  const pytestNames = new Set(["pytest"]);
+  const unittestNames = new Set(["unittest"]);
   let mark = false;
   for (const line of img.lines) {
     const code = line.code;
     const u = /^\s*from\s+unittest\s+import\s+(.+)$/.exec(code);
     if (u) for (const w of u[1].replace(/[()]/g, "").split(",")) unittest.add(w.trim().split(/\s+as\s+/)[0]);
     if (/^\s*from\s+pytest\s+import\s+.*\bmark\b/.test(code)) mark = true;
+    const i = /^\s*import\s+(.+)$/.exec(code);
+    if (i) {
+      for (const part of i[1].split(",")) {
+        const as = /^\s*(pytest|unittest)\s+as\s+([A-Za-z_]\w*)\s*$/.exec(part);
+        if (as) (as[1] === "pytest" ? pytestNames : unittestNames).add(as[2]);
+      }
+    }
   }
   if (unittest.has("*")) for (const w of ["skip", "skipIf", "skipUnless", "expectedFailure"]) unittest.add(w);
-  return { unittest, mark };
+  return { unittest, mark, pytestNames, unittestNames };
+}
+
+// The pytest mark a decorator path names (`pytest.mark.skip`, `pt.mark.skip`,
+// `mark.skip` after `from pytest import mark`), or null.
+function pytestMark(path, imported) {
+  const parts = path.split(".");
+  if (parts.length === 3 && parts[1] === "mark" && imported.pytestNames.has(parts[0])) return parts[2];
+  if (parts.length === 2 && parts[0] === "mark" && imported.mark) return parts[1];
+  return null;
+}
+
+// The unittest decorator a path names (`unittest.skip`, `ut.skipIf`, or a
+// name imported from unittest), or null.
+function unittestWord(path, imported) {
+  const parts = path.split(".");
+  if (parts.length === 2 && imported.unittestNames.has(parts[0])) return parts[1];
+  if (parts.length === 1 && imported.unittest.has(parts[0])) return parts[0];
+  return null;
+}
+
+// JS bindings that name a test call: `const itDb = process.env.DB ? it :
+// it.skip;`, `const xtest = it.skip`, `const itPg = it.skipIf(!PG)`. The value
+// must be a reference to a test or group call, or a ternary whose branches
+// all are. Name to { kind, markers: [{ kind, condition }] }, each branch's
+// markers conditional on the ternary conditions that choose it.
+function jsAliases(img) {
+  const out = new Map();
+  for (let n = 0; n < img.N; n++) {
+    const code = img.lines[n].code;
+    if (img.lines[n].column < 0 || !/^\s*(?:export\s+)?(?:const|let|var)\s/.test(code)) continue;
+    const m = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=(?![=>])\s*/.exec(code);
+    if (!m) continue;
+    const a = img.starts[n] + m[0].length;
+    const b = valueEnd(img, a);
+    if (!ALIAS_HINT.test(img.flat.slice(a, b))) continue;
+    const leaves = [];
+    if (!aliasBranches(img, a, b, [], leaves) || !leaves.length) continue;
+    const kinds = new Set(leaves.map((leaf) => leaf.kind));
+    if (kinds.size !== 1) continue;
+    out.set(m[1], { kind: leaves[0].kind, markers: leaves.flatMap((leaf) => leaf.markers) });
+  }
+  return out;
+}
+const ALIAS_HINT = /(?<![\w$.])[xf]?(?:it|test|specify|describe|context|suite)\b/;
+
+// Where a binding's value that starts at `a` ends: a `;` outside brackets,
+// or a line end the expression does not continue past (a ternary or an
+// operator broken over lines continues).
+function valueEnd(img, a) {
+  const { flat } = img;
+  const limit = Math.min(flat.length, a + 2000);
+  for (let i = a; i < limit; i++) {
+    const c = flat[i];
+    if ((c === "(" || c === "[" || c === "{") && img.partner[i] > i) { i = img.partner[i]; continue; }
+    if (c === ";" || c === "," || c === ")" || c === "]" || c === "}") return i;
+    if (c === "\n") {
+      const before = flat.slice(a, i).trimEnd();
+      const after = flat.slice(i + 1, Math.min(flat.length, i + 200)).trimStart();
+      if (/(?:[?:=(]|&&|\|\|)$/.test(before) || /^(?:[?:.]|&&|\|\|)/.test(after)) continue;
+      return i;
+    }
+  }
+  return limit;
+}
+
+// Read [a, b) as a ternary tree of test-call references, pushing each leaf
+// { kind, markers } with `conds` (the conditions that choose it). False when
+// some branch is not such a reference.
+function aliasBranches(img, a, b, conds, leaves) {
+  const { flat } = img;
+  let [x, y] = img.trim(a, b);
+  while (flat[x] === "(" && img.partner[x] === y - 1) [x, y] = img.trim(x + 1, y - 1);
+  if (x >= y) return false;
+  let q = -1;
+  for (let i = x; i < y; i++) {
+    const c = flat[i];
+    if ((c === "(" || c === "[" || c === "{") && img.partner[i] > i) { i = img.partner[i]; continue; }
+    if (c === "?" && flat[i - 1] !== "?" && !/[.?]/.test(flat[i + 1] || "")) { q = i; break; }
+  }
+  if (q >= 0) {
+    let depth = 0;
+    let colon = -1;
+    for (let i = q + 1; i < y; i++) {
+      const c = flat[i];
+      if ((c === "(" || c === "[" || c === "{") && img.partner[i] > i) { i = img.partner[i]; continue; }
+      if (c === "?" && flat[i - 1] !== "?" && !/[.?]/.test(flat[i + 1] || "")) depth++;
+      else if (c === ":") { if (depth === 0) { colon = i; break; } depth--; }
+    }
+    if (colon < 0) return false;
+    const cond = img.condition(x, q);
+    return aliasBranches(img, q + 1, colon, [...conds, cond], leaves) && aliasBranches(img, colon + 1, y, [...conds, negate(cond)], leaves);
+  }
+  const m = /^([xf]?)(it|test|specify|describe|context|suite)((?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/.exec(flat.slice(x, y).replace(/\s*\([^]*$/, ""));
+  if (!m) return false;
+  if (m[1] && !TEST_CALL_WORD.test(m[1] + m[2])) return false;
+  const chain = m[3] ? m[3].replace(/\s+/g, "").slice(1).split(".") : [];
+  const call = x + flat.slice(x, y).search(/\(|$/);
+  const last = chain[chain.length - 1];
+  if (call < y && !((last === "skipIf" || last === "runIf") && img.partner[call] === y - 1)) return false;
+  let kind = GROUP_CORES.has(m[2]) ? "group" : "test";
+  const markers = [];
+  const base = joinAll(conds);
+  const add = (k, own = null) => markers.push({ kind: k, condition: joinAll([base, own]) });
+  if (m[1] === "x") add("skip");
+  if (m[1] === "f") add("focus");
+  for (const member of chain) {
+    if (member === "describe") kind = "group";
+    else if (SKIP_MEMBERS.has(member)) add("skip");
+    else if (member === "only") add("focus");
+    else if (member === "todo") add("todo");
+    else if (member === "skipIf" || member === "runIf") {
+      const args = call < y ? img.args(call) : [];
+      const c = args.length ? img.condition(...args[0]) : null;
+      add("skip", member === "runIf" ? (c === null ? null : negate(c)) : c);
+    } else if (!PLAIN_MEMBERS.has(member) || member === "each" || member === "for") return false;
+  }
+  leaves.push({ kind, markers });
+  return true;
+}
+
+const PY_MARKS = new Set(["skip", "skipif", "xfail", "usefixtures"]);
+const PY_UNIT = new Set(["skip", "skipIf", "skipUnless", "expectedFailure"]);
+
+// Module-level aliases of a skip mark or decorator: `broken =
+// pytest.mark.skip(...)`, `requires_net = pytest.mark.skipif(...)`, `slow =
+// pytest.mark.skipif`, `skip_ci = unittest.skipIf(...)`, `with_db =
+// pytest.mark.usefixtures("db")`. Name to { path, args }: the aliased path and
+// the offset of its call's "(" (null for an alias of the bare mark, which
+// takes the decorator's own arguments).
+function pythonAliases(img, imported) {
+  const out = new Map();
+  for (let n = 0; n < img.N; n++) {
+    const line = img.lines[n];
+    if (line.column !== 0 || img.contLimit[n] >= 0) continue;
+    const m = /^([A-Za-z_]\w*)\s*(?::[^=]*)?=\s*([A-Za-z_][\w.]*)\s*(\(|$)/.exec(line.code);
+    if (!m || m[1] === "pytestmark") continue;
+    const mark = pytestMark(m[2], imported);
+    const word = unittestWord(m[2], imported);
+    if (!(mark && PY_MARKS.has(mark)) && !(word && PY_UNIT.has(word))) continue;
+    const args = m[3] === "(" ? img.starts[n] + m[0].length - 1 : null;
+    out.set(m[1], { path: m[2], args });
+  }
+  return out;
 }
 
 // Module-level bindings: NAME =, const|let|var NAME =, def NAME, func NAME,

@@ -1214,6 +1214,122 @@ cases("round2", [
   },
 ]);
 
+// ------------------------------------------------------------- fix round, stage 3
+
+// Marker vocabulary of JavaScript and Python: aliases and wrappers of a test
+// call or a skip mark, import aliases, usefixtures, test context skips,
+// Jasmine's pending(), titled calls with no function, and Pest's chain rule.
+cases("round3", [
+  {
+    name: "pytest: a module-level mark alias applies as its mark, with its own or the decorator's arguments",
+    path: "tests/test_alias.py",
+    lines: ["import os", "import pytest", "broken = pytest.mark.skip(reason=\"see #42\")", "requires_net = pytest.mark.skipif(not os.environ.get(\"NET\"), reason=\"offline\")",
+      "slow = pytest.mark.skipif", "@broken", "def test_a(): pass", "@requires_net", "def test_b(): pass", "@slow(IS_WIN, reason=\"w\")", "def test_c(): pass",
+      "@other", "def test_d(): pass"],
+    // The binding lines keep their own markers, as before this stage.
+    markers: ["skip/statement 3 none", "skip/statement 4 none if not os.environ.get(\"NET\")", "skip/statement 5 none", "skip/annotation 6 test_a",
+      "skip/annotation 8 test_b if not os.environ.get(\"NET\")", "skip/annotation 10 test_c if IS_WIN"],
+  },
+  {
+    name: "pytest and unittest imported under another name",
+    path: "tests/test_as.py",
+    lines: ["import pytest as pt, os", "import unittest as ut", "pytestmark = pt.mark.skipif(IS_WIN, reason=\"w\")", "@pt.mark.skip(reason=\"later\")", "def test_a():",
+      "    pt.importorskip(\"numpy\")", "class T(ut.TestCase):", "    @ut.skipIf(CI, \"ci\")", "    def test_b(self):", "        pt.skip(\"x\")"],
+    markers: ["skip/module 3 module if IS_WIN", "skip/annotation 4 test_a", "skip/statement 6 test_a if pt.importorskip(\"numpy\")", "skip/annotation 8 T > test_b if CI",
+      "skip/statement 10 T > test_b"],
+  },
+  {
+    name: "pytest: usefixtures on a test, through an alias, on a class, and in pytestmark requests the fixtures",
+    path: "tests/test_uses.py",
+    lines: ["import pytest", "pytestmark = pytest.mark.usefixtures(\"needs_db\")", "with_cache = pytest.mark.usefixtures(\"cache\", \"other\")", "@pytest.fixture",
+      "def needs_db():", "    pytest.skip(\"no db\")", "@pytest.fixture", "def cache():", "    return {}", "@pytest.mark.usefixtures(\"cache\")", "def test_a(): pass", "@with_cache",
+      "def test_b(): pass", "@pytest.mark.usefixtures(\"needs_db\")", "class TestC:", "    def test_c(self): pass"],
+    markers: ["skip/statement 6 needs_db via helper"],
+    check(result) {
+      assert.deepEqual(result.decls.map((d) => (d.qname || d.name) + ":" + d.calls.join(",")),
+        ["needs_db:", "cache:", "test_a:cache", "test_b:cache", "TestC:needs_db", "TestC > test_c:"]);
+      assert.deepEqual(result.moduleCalls, ["needs_db"]);
+    },
+  },
+  {
+    name: "pytest: pytestmark and a param row's marks through an alias",
+    path: "tests/test_rows.py",
+    lines: ["import pytest", "broken = pytest.mark.skip(reason=\"x\")", "pytestmark = [broken]", "@pytest.mark.parametrize(\"a\", [", "    1,", "    pytest.param(2, marks=broken),",
+      "])", "def test_p(a): pass"],
+    markers: ["skip/statement 2 none", "skip/module 3 module", "skip/annotation 6 test_p"],
+    check(result) { assert.deepEqual(result.markers.map((m) => m.row), [false, false, true]); },
+  },
+  {
+    name: "js: a call through a test-call alias is a test or group with the alias's markers; other bindings are no alias",
+    path: "tests/alias.test.js",
+    lines: ["const itDb = process.env.DB ? it : it.skip;", "const itPg = process.env.PG", "  ? it", "  : it.skip;", "const itWin = it.skipIf(isWin);",
+      "const describeWin = isWin ? describe.skip : describe;", "const xtest = it.skip;", "const result = test(x);", "const tests = [it];", "itDb(\"a\", () => {});",
+      "itPg(\"b\", () => {});", "itWin(\"c\", () => {});", "describeWin(\"d\", () => {", "  it(\"e\", () => {});", "});", "itDb(name, () => {});"],
+    decls: ["test ? 8-8", "test a 10-10", "test b 11-11", "test c 12-12", "group d 13-15", "test d > e 14-14"],
+    markers: ["skip/reference 1 none if !(process.env.DB)", "skip/reference 4 none", "skip/reference 5 none if isWin", "skip/reference 6 none if isWin", "skip/reference 7 none",
+      "skip/call 10 a if !(process.env.DB)", "skip/call 11 b if !(process.env.PG)", "skip/call 12 c if isWin", "skip/call 13 d if isWin"],
+  },
+  {
+    name: "js: a wrapper that passes its first parameter as a title makes a test of each titled call, with the markers inside it",
+    path: "tests/wrap.test.js",
+    lines: ["function itIfDb(name, fn) {", "  return process.env.DB ? it(name, fn) : it.skip(name, fn);", "}", "const itSlow = (title, fn) => it(title, fn, 10000);",
+      "function helper(name) { it(\"fixed \" + name, () => {}); }", "itIfDb(\"a\", () => {});", "itSlow(\"b\", () => {});", "helper(\"c\");"],
+    decls: ["function itIfDb 1-3", "test ? 2-2", "test ? 2-2", "function itSlow 4-4", "test ? 4-4", "function helper 5-5", "test ? 5-5", "test a 6-6", "test b 7-7"],
+    markers: ["skip/call 2 test@2 if !(process.env.DB)", "skip/call 6 a if !(process.env.DB)"],
+    check(result) { assert.deepEqual(result.decls[7].calls, []); },
+  },
+  {
+    name: "js: test context skips in tests and hooks: ctx.skip(), a destructured skip, t.todo(), by argument shape",
+    path: "tests/ctx.test.js",
+    lines: ["describe(\"g\", () => {", "  beforeEach((ctx) => { if (isWin) ctx.skip(); });", "  it(\"a\", (ctx) => {", "    ctx.skip();", "  });",
+      "  it(\"b\", ({ skip }) => { skip(!!process.env.CI, \"ci\"); });", "  it(\"c\", ({ skip: later }) => { later(\"why\"); });", "  test(\"d\", async (t) => { t.todo(\"later\"); });",
+      "  it(\"e\", (ctx) => { expect(ctx.task.skip).toBe(undefined); });", "  it(\"f\", function (done) { done(); });", "});"],
+    markers: ["skip/statement 2 g via hook if isWin", "skip/statement 4 g > a", "skip/statement 6 g > b if !!process.env.CI", "skip/statement 7 g > c", "todo/statement 8 g > d"],
+  },
+  {
+    name: "js: a context parameter named like a call (node:test's context) is the context, not a group",
+    path: "tests/ctx.test.mjs",
+    lines: ["test(\"a\", (context) => {", "  context.skip(\"later\");", "});"],
+    decls: ["test a 1-3"],
+    markers: ["skip/statement 2 a"],
+  },
+  {
+    name: "jasmine: pending() at a statement start skips its spec; in an expression it does not",
+    path: "tests/pend.test.js",
+    lines: ["it(\"a\", () => {", "  pending(\"waiting on fix\");", "});", "it(\"b\", () => { if (isWin) pending(); });", "it(\"c\", () => {", "  const n = pending(1);",
+      "  expect(n).toBe(0);", "});"],
+    markers: ["skip/statement 2 a", "skip/statement 4 b if isWin"],
+  },
+  {
+    name: "jasmine: a pending the file binds itself is not Jasmine's",
+    path: "tests/pend2.test.js",
+    lines: ["const { pending } = require(\"./queue\");", "it(\"a\", () => {", "  pending();", "});"],
+    markers: [],
+  },
+  {
+    name: "a titled test call with no function is a todo in JS, RSpec, and CoffeeScript",
+    path: "tests/bare.test.js",
+    lines: ["it(\"a\");", "test(\"b\");", "it(\"c\", () => {});", "describe(\"d\");", "it.skip(\"e\");", "test(\"f\", { skip: true });"],
+    markers: ["todo/call 1 a", "todo/call 2 b", "skip/call 5 e", "skip/data 6 f"],
+    check() {
+      const rb = build("spec/bare_spec.rb", ["describe Cart do", "  it \"a\"", "  it(\"b\")", "  it \"c\" do", "  end", "  it \"d\",", "     :slow do", "  end", "  specify \"e\"",
+        "  it { is_expected.to be_valid }", "end"]);
+      assert.deepEqual(rb.markers.map((m) => showMarker(rb, m)), ["todo/call 2 Cart > a", "todo/call 3 Cart > b", "todo/call 9 Cart > e"]);
+      const coffee = build("tests/bare.test.coffee", ["describe \"g\", ->", "  it \"a\"", "  it \"b\", ->", "    expect(1).to.equal(1)"]);
+      assert.deepEqual(coffee.markers.map((m) => showMarker(coffee, m)), ["todo/call 2 g > a"]);
+    },
+  },
+  {
+    // ER-4: Pest's ->skip() is chained on a test call; a collection's
+    // ->skip(...) in an expression is not a marker, whatever its argument.
+    name: "Pest: ->skip( inside an expression is not a marker; one at the end of a test call's chain is",
+    path: "tests/ListTest.php",
+    lines: ["<?php", "it('a', function () {", "    expect(collect([0, 1])->skip(!empty($x) ? 1 : 0)->all())->toBe([1]);", "    $page = $users->skip($offset)->take(5);",
+      "});", "it('b', function () {", "    expect(1)->toBe(1);", "})", "    ->with([1])", "    ->skip(!$ok);"],
+    markers: ["skip/call 10 b if !$ok"],
+  },
+]);
+
 // ------------------------------------------------------------- vocabulary
 
 // Every form of today's SKIP_PATTERNS, FOCUS_PATTERNS, and todo patterns, and
@@ -1383,6 +1499,26 @@ test("speed: one line of 40,000 test calls or skip statements models in well und
   }
 });
 
+// Fix round stage 3: 20,000 aliases and their calls, wrappers found from each
+// call's nearest function, and a context callback nested in another read
+// once, so neither of the last two costs the product of two counts.
+test("speed: many aliases, wrappers, and nested context callbacks model in well under two seconds", () => {
+  for (const [path, text, check] of [
+    ["tests/aliases.test.js", Array.from({ length: 20000 }, (_, k) => "const it" + k + " = DB ? it : it.skip;\n").join("") +
+      Array.from({ length: 20000 }, (_, k) => "it" + k + "(\"t" + k + "\", () => {});\n").join(""), (r) => r.decls.length === 20000 && r.markers.length === 40000],
+    ["tests/wrappers.test.js", Array.from({ length: 20000 }, (_, k) => "function w" + k + "(name, fn) { it(name, fn); }\n").join("") +
+      Array.from({ length: 20000 }, (_, k) => "w" + k + "(\"t" + k + "\", () => {});\n").join(""), (r) => r.decls.filter((d) => d.kind === "test" && d.name).length === 20000],
+    ["tests/ctx.test.js", "it(\"a\", (t) => { ".repeat(20000) + "t.skip();" + " });".repeat(20000) + "\n", (r) => r.markers.length === 1],
+  ]) {
+    const image = scan(text, path);
+    const started = Date.now();
+    const result = model(image, path);
+    const elapsed = Date.now() - started;
+    assert.ok(check(result), path);
+    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
+  }
+});
+
 // A test calls a helper by its bare name, or as a method through self, this,
 // cls, $this, or a Go test's receiver. A member of another object that shares
 // the name (json.load beside a local load()) is not a call of it.
@@ -1403,9 +1539,11 @@ test("calls: member access of another object is not a helper call", () => {
 
 // Past 64 heads on a line, containerAt sweeps. Statement rules are read one
 // after another, so a later rule's marker can sit left of an earlier one's:
-// the sweep must start over rather than answer from heads it dropped.
+// the sweep must start over rather than answer from heads it dropped. (The
+// test context skips are read before the rules, so the left marker is
+// Jasmine's pending(), whose rule comes after this.skip()'s.)
 test("owners: a line of many tests owns markers found out of order", () => {
-  const tests = Array.from({ length: 70 }, (_, k) => "it(\"t" + k + "\", (t) => { " + (k === 3 ? "t.skip(); " : k === 60 ? "this.skip(); " : "") + "});");
+  const tests = Array.from({ length: 70 }, (_, k) => "it(\"t" + k + "\", (t) => { " + (k === 3 ? "pending(); " : k === 60 ? "this.skip(); " : "") + "});");
   const result = build("tests/many.test.js", ["describe(\"g\", () => { " + tests.join(" ") + " });"]);
   assert.deepEqual(result.markers.map((m) => showMarker(result, m)), ["skip/statement 1 g > t60", "skip/statement 1 g > t3"]);
 });

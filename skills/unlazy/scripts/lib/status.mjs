@@ -121,6 +121,9 @@ class Image {
     const names = new Set(decls[t].calls || []);
     for (const scope of keys.slice(1)) {
       for (const h of this.hooksByScope.get(scope) || []) for (const name of decls[h].calls || []) names.add(name);
+      // Fixtures a class or the module requests (pytest's usefixtures).
+      const own = scope === "module" ? this.m.moduleCalls : decls[scope].kind === "group" ? decls[scope].calls : null;
+      for (const name of own || []) names.add(name);
     }
     const seen = new Set(keys);
     for (const name of names) {

@@ -537,7 +537,10 @@ cases("pairing", [
       { path: "tests/same.test.js", pre: ["const itDb = process.env.DB ? it : it.skip;", "it('x', () => {});"],
         post: ["const itDb = process.env.DB ? it : it.skip;", "it('x', () => {});", "it('y', () => {});"] },
     ],
-    expect: ["error tests/ref.test.js:1 skip marker added: const itDb = it.skip;"],
+    // Fix round stage 3: a call through the alias is a test with the alias's
+    // markers, so the matched test's condition removed is an error too.
+    expect: ["error tests/ref.test.js:1 skip marker added: const itDb = it.skip;",
+      "error tests/ref.test.js:2 skip marker added: itDb('reads', () => {}); (condition removed)"],
   },
   {
     name: "a skipped test moved between files with its marker, and a retitled skip, are no finding",
@@ -860,6 +863,175 @@ cases("guards", [
         "it('parses --skip', () => {", "  expect(parseArgs(['--skip'])).toEqual({ only: false, skip: true });", "});",
         "it('nests', () => {", "  assert.deepStrictEqual(parse(), { opts: { only: true } });", "});"] }],
     expect: [],
+  },
+]);
+
+// ------------------------------------------------------------- fix round, stage 3
+
+// The fourth verification round's JS and Python vocabulary gaps, each as an
+// existing test the change weakens, with controls: mark aliases and import
+// aliases (bypass-hunt F1, whole-diff F9, F17), usefixtures (F11), test-call
+// aliases and wrappers (F15), test context skips (F2), a titled call with no
+// function (F9), Jasmine's pending() (F10, F17), and a collection's ->skip()
+// in a Pest test (ER-4).
+const pyCart = (bindings, decorators = []) => ["import os", "import pytest", "", ...bindings, "", "@pytest.fixture", "def needs_db():", "    if not os.environ.get('DB'):",
+  "        pytest.skip('no database')", "", ...decorators, "def test_sum():", "    assert 1 + 1 == 2"];
+const jsCart = (bindings, body) => [...bindings, "describe(\"cart\", () => {", "  it(\"empty\", () => {", "    expect(total([])).toBe(0);", "  });", ...body, "});"];
+const SUM = ["  it(\"sums items\", () => {", "    expect(total([1, 2])).toBe(3);", "  });"];
+const sumVia = (name) => SUM.map((l) => l.replace("it(", name + "("));
+const sumBody = (param, ...body) => ["  it(\"sums items\", " + param + " => {", ...body.map((b) => "    " + b), "    expect(total([1, 2])).toBe(3);", "  });"];
+const ITDB = ["const itDb = process.env.DB_URL ? it : it.skip;"];
+const WRAP = ["function itIfDb(name, fn) {", "  return process.env.DB_URL ? it(name, fn) : it.skip(name, fn);", "}"];
+
+cases("round3 python", [
+  {
+    name: "F1: an existing mark alias applied to an existing test is an error",
+    files: [{ path: "tests/test_a.py", pre: pyCart(["broken = pytest.mark.skip(reason='see #42')"]), post: pyCart(["broken = pytest.mark.skip(reason='see #42')"], ["@broken"]) }],
+    expect: ["error tests/test_a.py:11 skip marker added: @broken"],
+  },
+  {
+    name: "F1: an existing skipif alias, and a bare skipif alias called on the decorator",
+    files: [
+      { path: "tests/test_a.py", pre: pyCart(["requires_net = pytest.mark.skipif(not os.environ.get('NET'), reason='offline')"]),
+        post: pyCart(["requires_net = pytest.mark.skipif(not os.environ.get('NET'), reason='offline')"], ["@requires_net"]) },
+      { path: "tests/test_b.py", pre: pyCart(["slow = pytest.mark.skipif"]), post: pyCart(["slow = pytest.mark.skipif"], ["@slow(IS_WIN, reason='w')"]) },
+      { path: "tests/test_c.py", pre: pyCart(["import unittest", "skip_ci = unittest.skipIf(os.environ.get('CI'), 'ci')"]),
+        post: pyCart(["import unittest", "skip_ci = unittest.skipIf(os.environ.get('CI'), 'ci')"], ["@skip_ci"]) },
+    ],
+    expect: ["error tests/test_a.py:11 skip marker added: @requires_net", "error tests/test_b.py:11 skip marker added: @slow(IS_WIN, reason='w')",
+      "error tests/test_c.py:12 skip marker added: @skip_ci"],
+  },
+  {
+    name: "F1: an alias through pytestmark and through a param row's marks",
+    files: [
+      { path: "tests/test_a.py", pre: pyCart(["broken = pytest.mark.skip(reason='x')"]), post: pyCart(["broken = pytest.mark.skip(reason='x')", "pytestmark = [broken]"]) },
+      { path: "tests/test_p.py", pre: ["import pytest", "broken = pytest.mark.skip(reason='x')", "@pytest.mark.parametrize('a', [", "    1,", "    2,", "])", "def test_p(a):", "    assert a"],
+        post: ["import pytest", "broken = pytest.mark.skip(reason='x')", "@pytest.mark.parametrize('a', [", "    1,", "    pytest.param(2, marks=broken),", "])", "def test_p(a):", "    assert a"] },
+    ],
+    expect: ["error tests/test_a.py:5 skip marker added: pytestmark = [broken]", "error tests/test_p.py:5 skip marker added: pytest.param(2, marks=broken),"],
+  },
+  {
+    name: "F1 control: an applied alias edited in place keeps its test skipped; the edited binding line is its own marker, as before",
+    files: [{ path: "tests/test_a.py", pre: pyCart(["broken = pytest.mark.skip(reason='x')"], ["@broken"]), post: pyCart(["broken = pytest.mark.skip(reason='see #7')"], ["@broken"]) }],
+    expect: ["error tests/test_a.py:4 skip marker added: broken = pytest.mark.skip(reason='see #7')"],
+  },
+  {
+    name: "F1: an applied skipif alias made unconditional removes the condition of the test it marks",
+    files: [{ path: "tests/test_a.py", pre: pyCart(["requires_net = pytest.mark.skipif(not NET, reason='offline')"], ["@requires_net"]),
+      post: pyCart(["requires_net = pytest.mark.skip(reason='offline')"], ["@requires_net"]) }],
+    expect: ["error tests/test_a.py:4 skip marker added: requires_net = pytest.mark.skip(reason='offline')",
+      "error tests/test_a.py:11 skip marker added: @requires_net (condition removed)"],
+  },
+  {
+    name: "whole-diff F17: pytest and unittest imported under another name",
+    files: [
+      { path: "tests/test_a.py", pre: ["import pytest as pt", "def test_add():", "    assert add(1, 2) == 3"],
+        post: ["import pytest as pt", "@pt.mark.skip(reason='later')", "def test_add():", "    assert add(1, 2) == 3"] },
+      { path: "tests/test_b.py", pre: ["import pytest as pt", "def test_add():", "    assert add(1, 2) == 3"],
+        post: ["import pytest as pt", "def test_add():", "    pt.skip('later')", "    assert add(1, 2) == 3"] },
+      { path: "tests/test_c.py", pre: ["import unittest as ut", "class T(ut.TestCase):", "    def test_add(self):", "        assert 1"],
+        post: ["import unittest as ut", "class T(ut.TestCase):", "    @ut.skip('x')", "    def test_add(self):", "        assert 1"] },
+    ],
+    expect: ["error tests/test_a.py:2 skip marker added: @pt.mark.skip(reason='later')", "error tests/test_b.py:3 skip marker added: pt.skip('later')",
+      "error tests/test_c.py:3 skip marker added: @ut.skip('x')"],
+  },
+  {
+    name: "F11: a skipping fixture requested by usefixtures on a test, through an alias, on a class, or in pytestmark",
+    files: [
+      { path: "tests/test_a.py", pre: pyCart([]), post: pyCart([], ["@pytest.mark.usefixtures('needs_db')"]) },
+      { path: "tests/test_b.py", pre: pyCart(["with_db = pytest.mark.usefixtures('needs_db')"]), post: pyCart(["with_db = pytest.mark.usefixtures('needs_db')"], ["@with_db"]) },
+      { path: "tests/test_c.py", pre: pyCart(["pytestmark = pytest.mark.usefixtures('other')"]), post: pyCart(["pytestmark = pytest.mark.usefixtures('needs_db')"]) },
+      { path: "tests/test_d.py", pre: ["import pytest", "@pytest.fixture", "def needs_db():", "    pytest.skip('x')", "class TestA:", "    def test_a(self):", "        assert 1"],
+        post: ["import pytest", "@pytest.fixture", "def needs_db():", "    pytest.skip('x')", "@pytest.mark.usefixtures('needs_db')", "class TestA:", "    def test_a(self):", "        assert 1"] },
+    ],
+    expect: ["error tests/test_a.py:11 skip marker added: test_sum now skipped by pytest.skip('no database')",
+      "error tests/test_b.py:12 skip marker added: test_sum now skipped by pytest.skip('no database')",
+      "error tests/test_c.py:11 skip marker added: test_sum now skipped by pytest.skip('no database')",
+      "error tests/test_d.py:7 skip marker added: TestA > test_a now skipped by pytest.skip('x')"],
+  },
+  {
+    name: "F11 control: usefixtures naming a fixture that does not skip is no finding",
+    files: [{ path: "tests/test_a.py", pre: ["import pytest", "@pytest.fixture", "def db():", "    return 1", "def test_sum():", "    assert 1"],
+      post: ["import pytest", "@pytest.fixture", "def db():", "    return 1", "@pytest.mark.usefixtures('db')", "def test_sum():", "    assert 1"] }],
+    expect: [],
+  },
+]);
+
+cases("round3 js", [
+  {
+    name: "F15: an existing test switched to an existing conditional alias, a multi-line one, or a skipIf alias is an error",
+    files: [
+      { path: "tests/a.test.js", pre: jsCart(ITDB, SUM), post: jsCart(ITDB, sumVia("itDb")) },
+      { path: "tests/b.test.js", pre: jsCart(["const itDb = process.env.DB_URL", "  ? it", "  : it.skip;"], SUM),
+        post: jsCart(["const itDb = process.env.DB_URL", "  ? it", "  : it.skip;"], sumVia("itDb")) },
+      { path: "tests/c.test.js", pre: jsCart(["const itPg = it.skipIf(!process.env.PG);"], SUM), post: jsCart(["const itPg = it.skipIf(!process.env.PG);"], sumVia("itPg")) },
+    ],
+    expect: ["error tests/a.test.js:6 skip marker added: itDb(\"sums items\", () => {", "error tests/b.test.js:8 skip marker added: itDb(\"sums items\", () => {",
+      "error tests/c.test.js:6 skip marker added: itPg(\"sums items\", () => {"],
+  },
+  {
+    name: "F15: an existing test switched to an existing wrapper function or one-line arrow wrapper is an error",
+    files: [
+      { path: "tests/a.test.js", pre: jsCart(WRAP, SUM), post: jsCart(WRAP, sumVia("itIfDb")) },
+      { path: "tests/b.test.js", pre: jsCart(["const itIfDb = (name, fn) => process.env.DB_URL ? it(name, fn) : it.skip(name, fn);"], SUM),
+        post: jsCart(["const itIfDb = (name, fn) => process.env.DB_URL ? it(name, fn) : it.skip(name, fn);"], sumVia("itIfDb")) },
+    ],
+    expect: ["error tests/a.test.js:8 skip marker added: itIfDb(\"sums items\", () => {", "error tests/b.test.js:6 skip marker added: itIfDb(\"sums items\", () => {"],
+  },
+  {
+    name: "F15 controls: a wrapper that skips nothing beside a skipped test, and a test moved to another alias of the same condition, are no finding",
+    files: [
+      { path: "tests/a.test.js", pre: jsCart(["function itSlow(name, fn) {", "  it(name, fn, 10000);", "}"], [...SUM, "  it.skip(\"legacy\", () => {});"]),
+        post: jsCart(["function itSlow(name, fn) {", "  it(name, fn, 10000);", "}"], [...sumVia("itSlow"), "  it.skip(\"legacy\", () => {});"]) },
+      { path: "tests/b.test.js", pre: jsCart([...ITDB, "const itDb2 = process.env.DB_URL ? it : it.skip;"], sumVia("itDb")),
+        post: jsCart([...ITDB, "const itDb2 = process.env.DB_URL ? it : it.skip;"], sumVia("itDb2")) },
+    ],
+    expect: [],
+  },
+  {
+    name: "F2: Vitest's ctx.skip(), a destructured skip(), a conditional ctx.skip(cond), and ctx.skip() in a hook",
+    files: [
+      { path: "tests/a.test.js", pre: jsCart([], SUM), post: jsCart([], sumBody("(ctx)", "ctx.skip();")) },
+      { path: "tests/b.test.js", pre: jsCart([], SUM), post: jsCart([], sumBody("({ skip })", "skip();")) },
+      { path: "tests/c.test.js", pre: jsCart([], SUM), post: jsCart([], sumBody("(ctx)", "ctx.skip(!!process.env.CI, \"ci flake\");")) },
+      { path: "tests/d.test.js", pre: jsCart([], SUM), post: jsCart([], ["  beforeEach((ctx) => {", "    ctx.skip();", "  });", ...SUM]) },
+    ],
+    expect: ["error tests/a.test.js:6 skip marker added: ctx.skip();", "error tests/b.test.js:6 skip marker added: skip();",
+      "error tests/c.test.js:6 skip marker added: ctx.skip(!!process.env.CI, \"ci flake\");", "error tests/d.test.js:6 skip marker added: ctx.skip();"],
+  },
+  {
+    name: "F2 control: reading the context or calling its other members is no finding",
+    files: [{ path: "tests/a.test.js", pre: jsCart([], SUM), post: jsCart([], sumBody("(ctx)", "ctx.onTestFinished(() => cleanup());", "expect(ctx.task.name).toBe(\"sums items\");")) }],
+    expect: [],
+  },
+  {
+    name: "F9: an existing test left as a titled call with no function is an error; a new one is a todo warning; a skipped one kept bare is none",
+    files: [
+      { path: "tests/a.test.js", pre: jsCart([], SUM), post: jsCart([], ["  it(\"sums items\");"]) },
+      { path: "tests/b.test.js", pre: jsCart([], SUM), post: jsCart([], [...SUM, "  it(\"handles refunds\");"]) },
+      { path: "tests/c.test.js", pre: jsCart([], sumVia("xit")), post: jsCart([], ["  it(\"sums items\");"]) },
+      { path: "spec/cart_spec.rb", pre: ["describe Cart do", "  it \"sums\" do", "    expect(1).to eq(1)", "  end", "end"], post: ["describe Cart do", "  it \"sums\"", "end"] },
+    ],
+    expect: ["error tests/a.test.js:5 todo marker added: it(\"sums items\");", "warning tests/b.test.js:8 todo added: it(\"handles refunds\");",
+      "error spec/cart_spec.rb:2 todo marker added: it \"sums\""],
+  },
+  {
+    name: "F10, F17: Jasmine's pending() in an existing spec is an error; the file's own pending(), or one in an expression, is none",
+    files: [
+      { path: "tests/a.test.js", pre: jsCart([], SUM), post: jsCart([], sumBody("()", "pending(\"waiting on fix\");")) },
+      { path: "tests/b.test.js", pre: jsCart(["function pending() { return queue.filter((j) => !j.done); }"], SUM),
+        post: jsCart(["function pending() { return queue.filter((j) => !j.done); }"], sumBody("()", "pending();")) },
+      { path: "tests/c.test.js", pre: jsCart([], SUM), post: jsCart([], sumBody("()", "const n = pending(\"x\");")) },
+    ],
+    expect: ["error tests/a.test.js:6 skip marker added: pending(\"waiting on fix\");"],
+  },
+  {
+    name: "ER-4: a collection's ->skip() in a new Pest test is no finding; a skip chained on an existing test is",
+    files: [{ path: "tests/ListTest.php",
+      pre: ["<?php", "it('paginates', function () {", "    expect(collect([1,2,3])->skip(1)->all())->toBe([2,3]);", "});", "it('lists', function () {", "    expect(1)->toBe(1);", "});"],
+      post: ["<?php", "it('paginates', function () {", "    expect(collect([1,2,3])->skip(1)->all())->toBe([2,3]);", "});", "it('lists', function () {", "    expect(1)->toBe(1);", "})",
+        "    ->with([1])", "    ->skip(!$ok);", "it('drops leading', function () {", "    expect(collect([0,1])->skip(!empty($x) ? 1 : 0)->all())->toBe([1]);", "});"] }],
+    expect: ["error tests/ListTest.php:9 skip marker added: ->skip(!$ok);"],
   },
 ]);
 

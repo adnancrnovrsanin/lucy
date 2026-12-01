@@ -57,7 +57,9 @@ that reach a test call indirectly (built by a function, spread, or merged),
 markers built at run time or reached through more than one helper level, a
 helper in another file or called through an object other than self, this,
 cls, $this, or a Go test's receiver, or a fixture in an unchanged
-conftest.py, skip conditions whose inputs are imported from another file,
+conftest.py, a test-call alias, mark alias, or test wrapper defined in
+another file or through another alias, a wrapper whose first parameter is not
+the title, skip conditions whose inputs are imported from another file,
 tests named at run time (.each titles built from data, computed names),
 tag-based deselection (a test gaining a tag a harness setting already
 excludes), a skip carried between two tests retitled together (their bodies

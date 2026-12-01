@@ -1705,6 +1705,9 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /retitled together \(their bodies\s+swapped\)/);
   assert.match(out, /onto a table row the same change edits/);
   assert.match(out, /which tests a changed\s+conftest\.py fixture reaches/);
+  // Fix round stage 3: the reach of aliases and wrappers.
+  assert.match(out, /test-call alias, mark alias, or test wrapper defined in\s+another file or through another alias/);
+  assert.match(out, /a wrapper whose first parameter is not\s+the title/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -2469,7 +2472,10 @@ const CRITIQUE = [
         "tests/opt/same.test.js": [["const itPg = process.env.PG ? it : it.skip;", "it('same x', () => {});"],
           ["const itPg = process.env.PG ? it : it.skip;", "it('same x', () => {});", "it('same y', () => {});"]],
       },
-      errors: ["tests/opt/ref.test.js:1: skip marker added: const itDb = it.skip;"] },
+      // Fix round stage 3: a call through the alias is a test with the
+      // alias's markers, so the matched test losing its condition is an error too.
+      errors: ["tests/opt/ref.test.js:1: skip marker added: const itDb = it.skip;",
+        "tests/opt/ref.test.js:2: skip marker added: itDb('ref reads', () => {}); (condition removed)"] },
   ] },
   { name: "scopes", cases: [
     { name: "one-line bodies: a skip swapped between two one-line defs or calls",
@@ -3212,6 +3218,53 @@ const ROUND2 = [
 ];
 const round2Repo = evidenceRepo("round2", ROUND2);
 imageRuleTests("round2", round2Repo, ROUND2);
+
+// ------------------------------------------------------------- fix round, stage 3
+
+// The fourth verification round's JS and Python vocabulary gaps through the
+// whole pipeline, one case per original repro shape: a test moved onto an
+// alias or wrapper no longer reads as removed, and a titled call left with no
+// function keeps its decrease warning beside the todo error. The vocabulary
+// itself is pinned in model-tests and status-tests.
+const pyCalc = (name, bindings, decorators) => ["import os", "import pytest", "", ...bindings, "", "@pytest.fixture", "def needs_db():", "    if not os.environ.get('DB'):",
+  "        pytest.skip('no database')", "", ...decorators, "def " + name + "():", "    assert 1 + 1 == 2"];
+const jsSpec = (bindings, title, open, body) => [...bindings, "describe(\"" + title + " group\", () => {", "  " + open, ...body.map((b) => "    " + b), "    expect(total([1, 2])).toBe(3);", "  });", "});"];
+const STAGE3 = [
+  { name: "vocab", cases: [
+    { name: "F1 and F11: an existing mark alias, and usefixtures naming a skipping fixture, on existing tests",
+      files: {
+        "tests/st3/test_alias.py": [pyCalc("test_alias_sum", ["broken = pytest.mark.skip(reason='see #42')"], []),
+          pyCalc("test_alias_sum", ["broken = pytest.mark.skip(reason='see #42')"], ["@broken"])],
+        "tests/st3/test_uses.py": [pyCalc("test_uses_sum", [], []), pyCalc("test_uses_sum", [], ["@pytest.mark.usefixtures('needs_db')"])],
+      },
+      errors: ["tests/st3/test_alias.py:11: skip marker added: @broken  [skip-marker]",
+        "tests/st3/test_uses.py:11: skip marker added: test_uses_sum now skipped by pytest.skip('no database')  [skip-marker]"] },
+    { name: "F15 and F2: an existing test moved onto an alias or a wrapper, or skipped through its context",
+      files: {
+        "tests/st3/alias.test.js": [jsSpec(["const itDb = process.env.DB_URL ? it : it.skip;"], "alias", "it(\"alias sums\", () => {", []),
+          jsSpec(["const itDb = process.env.DB_URL ? it : it.skip;"], "alias", "itDb(\"alias sums\", () => {", [])],
+        "tests/st3/wrap.test.js": [jsSpec(["function itIfDb(name, fn) {", "  return process.env.DB_URL ? it(name, fn) : it.skip(name, fn);", "}"], "wrap", "it(\"wrap sums\", () => {", []),
+          jsSpec(["function itIfDb(name, fn) {", "  return process.env.DB_URL ? it(name, fn) : it.skip(name, fn);", "}"], "wrap", "itIfDb(\"wrap sums\", () => {", [])],
+        "tests/st3/ctx.test.js": [jsSpec([], "ctx", "it(\"ctx sums\", () => {", []), jsSpec([], "ctx", "it(\"ctx sums\", (ctx) => {", ["ctx.skip();"])],
+      },
+      errors: ["tests/st3/alias.test.js:3: skip marker added: itDb(\"alias sums\", () => {  [skip-marker]",
+        "tests/st3/wrap.test.js:5: skip marker added: itIfDb(\"wrap sums\", () => {  [skip-marker]",
+        "tests/st3/ctx.test.js:3: skip marker added: ctx.skip();  [skip-marker]"] },
+    { name: "F9, F10, and ER-4: a titled call left with no function, Jasmine's pending(), and a collection's ->skip() in a new Pest test",
+      files: {
+        "tests/st3/bare.test.js": [jsSpec([], "bare", "it(\"bare sums\", () => {", []), ["describe(\"bare group\", () => {", "  it(\"bare sums\");", "});"]],
+        "spec/st3/calc.spec.js": [jsSpec([], "pend", "it(\"pend sums\", () => {", []), jsSpec([], "pend", "it(\"pend sums\", () => {", ["pending(\"flaky on CI\");"])],
+        "tests/st3/ListTest.php": [["<?php", "it('paginates', function () {", "    expect(collect([1,2,3])->skip(1)->all())->toBe([2,3]);", "});"],
+          ["<?php", "it('paginates', function () {", "    expect(collect([1,2,3])->skip(1)->all())->toBe([2,3]);", "});", "it('drops leading', function () {",
+            "    expect(collect([0,1])->skip(!empty($x) ? 1 : 0)->all())->toBe([1]);", "});"]],
+      },
+      errors: ["tests/st3/bare.test.js:2: todo marker added: it(\"bare sums\");  [todo-marker]",
+        "spec/st3/calc.spec.js:3: skip marker added: pending(\"flaky on CI\");  [skip-marker]"],
+      warnings: ["tests/st3/bare.test.js: assertions decreased -1/+0  [assertions-decreased]"] },
+  ] },
+];
+const stage3Repo = evidenceRepo("stage3", STAGE3);
+imageRuleTests("stage3", stage3Repo, STAGE3);
 
 // ------------------------------------------------------------- P8a stage 8
 
