@@ -20,6 +20,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } f
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseRaw, probeImages, readImages } from "./lib/images.mjs";
+import { blankLine } from "./lib/scan.mjs";
 
 const HELP = `usage: test-integrity.mjs [--base <ref>] [--head <ref>] [--strict] [--help]
 
@@ -702,8 +703,9 @@ function fetchHunks(range, targets, notes) {
 
 const normalize = (line) => line.trim().replace(/\s+/g, " ");
 // String literals blanked to "", so option and annotation patterns cannot
-// match text inside a test title or an argument.
-const blankStrings = (text) => text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "\"\"");
+// match text inside a test title or an argument. The same function is the
+// line-local matcher behind the tokenizer's desync floor (lib/scan.mjs).
+const blankStrings = blankLine;
 
 // A marker counts at a statement start or after a boundary that is not part of
 // an identifier or a member access: "exit(", "benefit(", and ".fit(" do not

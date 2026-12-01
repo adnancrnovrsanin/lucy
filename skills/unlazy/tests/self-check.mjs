@@ -27,6 +27,7 @@ const SCRIPTS = [
   "scripts/lib/process-tree.mjs",
   "scripts/lib/regex-worker.mjs",
   "scripts/lib/images.mjs",
+  "scripts/lib/scan.mjs",
   "tests/run-tests.mjs",
   "tests/dispatch-tests.mjs",
   "tests/hardening-tests.mjs",
@@ -34,6 +35,7 @@ const SCRIPTS = [
   "tests/lint-tests.mjs",
   "tests/contract-tests.mjs",
   "tests/images-tests.mjs",
+  "tests/scan-tests.mjs",
   "tests/integrity-tests.mjs",
   "tests/self-check.mjs",
 ];
