@@ -37,7 +37,8 @@ and tautological assertions (warnings). Never runs a test.
 
 Runs from any directory inside the repository and covers the whole repository.
 The last line is the verdict: a clean marker, a findings count, or UNKNOWN with
-a reason. An empty range is UNKNOWN, never clean.
+a reason. An empty range is UNKNOWN, never clean. A working-tree run with HEAD
+at the merge base reads only the uncommitted changes, and warns.
 
 Not checked, so do not assume coverage: hardcoding or special-casing test
 inputs, equality overrides, test-environment detection in source,
@@ -141,10 +142,11 @@ const HARDENING = [
 let pinned = [];
 // --ignore-submodules=dirty keeps git from running git status inside each
 // submodule, under the submodule's own config; a submodule commit change
-// still lists.
+// still lists. The diff algorithm and the indent heuristic are pinned, so
+// diff.algorithm and diff.indentHeuristic in config cannot move a hunk.
 const DIFF_FLAGS = [
   "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=dirty", "-M",
-  "--src-prefix=a/", "--dst-prefix=b/",
+  "--src-prefix=a/", "--dst-prefix=b/", "--diff-algorithm=myers", "--indent-heuristic",
 ];
 // Content diffs read every file as text: a NUL byte, or a binary or -diff
 // attribute in .gitattributes or .git/info/attributes, must not hide a marker.
@@ -246,7 +248,7 @@ function resolveRange(opt) {
       : "no merge base between " + baseRef + " and " + (committed ? opt.head : "HEAD"));
   }
   return {
-    top, committed, mergeBase, headSha, env: GIT_ENV,
+    top, committed, mergeBase, headSha, baseRef, env: GIT_ENV,
     label: "range: " + mergeBase.slice(0, 7) + ".." + (committed ? headSha.slice(0, 7) : "working tree"),
   };
 }
@@ -287,10 +289,13 @@ function prepareIndex(range, dir) {
   const real = resolve(top, git(top, ["rev-parse", "--git-path", "index"]).trim());
   const objects = resolve(top, git(top, ["rev-parse", "--git-path", "objects"]).trim());
   mkdirSync(join(dir, "objects"));
-  const alternates = [objects, ...(GIT_ENV.GIT_ALTERNATE_OBJECT_DIRECTORIES ? [GIT_ENV.GIT_ALTERNATE_OBJECT_DIRECTORIES] : [])];
+  // An inherited list is already delimiter-separated (a hook's quarantine
+  // environment sets one), so it is appended as it came, after the quoted
+  // repository path.
+  const inherited = GIT_ENV.GIT_ALTERNATE_OBJECT_DIRECTORIES;
   const env = {
     ...GIT_ENV, GIT_INDEX_FILE: join(dir, "index"), GIT_OBJECT_DIRECTORY: join(dir, "objects"),
-    GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates.map(alternatePath).join(delimiter),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: [alternatePath(objects), ...(inherited ? [inherited] : [])].join(delimiter),
   };
   if (existsSync(real)) copyFileSync(real, env.GIT_INDEX_FILE);
   else git(top, ["read-tree", "HEAD"], { env });
@@ -304,12 +309,17 @@ function prepareIndex(range, dir) {
 
   const flagged = [];
   const missing = [];
+  // Every index entry by directory, for the sparse shape check below.
+  const entriesByDir = new Map();
   for (const record of git(top, ["ls-files", "-v", "-z"], { env }).split("\0")) {
     if (record.length < 3) continue;
     const tag = record[0];
     const path = record.slice(2);
     const assumed = tag >= "a" && tag <= "z";
     const skipped = tag === "S" || tag === "s";
+    const dir = path.slice(0, path.lastIndexOf("/") + 1);
+    if (!entriesByDir.has(dir)) entriesByDir.set(dir, []);
+    entriesByDir.get(dir).push({ path, skipped });
     if (!assumed && !skipped) continue;
     if (!(isTest(path) || isHarness(path) || isSnapshot(path) || isRust(path))) continue;
     if (skipped && !isPlainFile(top, path)) missing.push(path);
@@ -317,18 +327,38 @@ function prepareIndex(range, dir) {
   }
   // In a sparse checkout a skip-worktree file the sparse rules exclude is
   // missing from disk by design; any other missing one was deleted. The rules
-  // file is local state anyone with the checkout can write, so the excluded
-  // ones are counted in a warning rather than passed over.
+  // file is local state anyone with the checkout can write. An exclusion
+  // shaped like a real sparse checkout, where every tracked path in the
+  // excluded path's directory is skip-worktree and off disk, is an info line.
+  // Any other excluded path, such as one test hidden beside a sibling still on
+  // disk, is counted in a warning.
   const sparse = sparseExclusions(top, env, missing);
   flagged.push(...missing.filter((path) => !sparse.excluded.has(path)));
-  const sparseExcluded = sparse.unchecked ? 0 : sparse.excluded.size;
+  let sparseExcluded = 0;
+  let sparseInfo = 0;
+  if (!sparse.unchecked) {
+    const shaped = new Map();
+    for (const path of sparse.excluded) {
+      const dir = path.slice(0, path.lastIndexOf("/") + 1);
+      if (!shaped.has(dir)) {
+        shaped.set(dir, (entriesByDir.get(dir) || []).every((entry) => entry.skipped && !onDisk(top, entry.path)));
+      }
+      if (shaped.get(dir)) sparseInfo++;
+      else sparseExcluded++;
+    }
+  }
   // update-index applies only the first of these flags per call, so one call each.
   for (const chunk of chunkPaths(flagged)) {
     git(top, ["update-index", "--no-skip-worktree", "--", ...chunk], { env });
     git(top, ["update-index", "--no-assume-unchanged", "--", ...chunk], { env });
   }
-  return { env, sparseUnchecked: sparse.unchecked, sparseExcluded };
+  return { env, sparseUnchecked: sparse.unchecked, sparseExcluded, sparseInfo };
 }
+
+// Anything at the path, a file, link, or directory.
+const onDisk = (top, path) => {
+  try { lstatSync(top + "/" + path); return true; } catch { return false; }
+};
 
 // GIT_ALTERNATE_OBJECT_DIRECTORIES splits at the path delimiter unless the
 // entry is C-quoted.
@@ -416,8 +446,11 @@ const TEST_BASENAME = [
   new RegExp(String.raw`\.(?:test|spec|cy)\.` + SOURCE_EXT + "$"),
   new RegExp(String.raw`[-_]test\.` + SOURCE_EXT + "$"),
   new RegExp(String.raw`-tests\.` + SOURCE_EXT + "$"),
-  /^test_[^/]*\.py$/, /_test\.go$/, /(?:Tests?|IT)\.(?:java|kt)$/, /Spec\.(?:kt|groovy|scala)$/, /Tests?\.(?:cs|swift)$/, /Test\.php$/, /_spec\.rb$/,
+  /^test_[^/]*\.py$/, /_test\.go$/, /(?:Tests?|IT)\.(?:java|kt)$/, /Tests?\.(?:cs|swift)$/, /Test\.php$/, /_spec\.rb$/,
 ];
+// Kotest, Spock, and ScalaTest name their files *Spec, and so do production
+// classes such as src/RetrySpec.kt: the name counts only under a test directory.
+const SPEC_BASENAME = /Spec\.(?:kt|groovy|scala)$/;
 const SOURCE_FILE = new RegExp(String.raw`\.` + SOURCE_EXT + "$");
 const SNAPSHOT_DIRS = new Set(["__snapshots__", "testdata"]);
 
@@ -431,7 +464,10 @@ function isSnapshot(path) {
   return dirs.some((d) => SNAPSHOT_DIRS.has(d)) || /\.(?:snap|golden)$/.test(base);
 }
 
-const isTestByName = (path) => TEST_BASENAME.some((re) => re.test(splitPath(path).base));
+function isTestByName(path) {
+  const { dirs, base } = splitPath(path);
+  return TEST_BASENAME.some((re) => re.test(base)) || (SPEC_BASENAME.test(base) && dirs.some(isTestDir));
+}
 
 function isTest(path) {
   if (isSnapshot(path)) return false;
@@ -447,7 +483,14 @@ function isTest(path) {
 // a tests/ directory: tests/a.test.js to tests/a.js, test_c.py to
 // disabled_c.py. Jest also collects any file under __tests__.
 function leavesNameForm(oldPath, newPath) {
-  return isTestByName(oldPath) && !isTestByName(newPath) && !splitPath(newPath).dirs.includes("__tests__");
+  return isTestByName(oldPath) && !isTestByName(newPath) && !splitPath(newPath).dirs.includes("__tests__")
+    && !keepsSpecForm(oldPath, newPath);
+}
+// lib/BarTest.kt to lib/BarSpec.kt: a test by name renamed to the *Spec name of
+// the same stem stays a test, outside a test directory too.
+function keepsSpecForm(oldPath, newPath) {
+  const base = baseName(newPath);
+  return isTestByName(oldPath) && SPEC_BASENAME.test(base) && testStem(baseName(oldPath)) === testStem(base);
 }
 
 const isRust = (path) => path.endsWith(".rs");
@@ -634,9 +677,19 @@ function fetchHunks(range, targets, notes) {
       }
       const size = sizes.get(item.entry.path);
       if (size === null || size > MAX_BATCH_LINES) alone.push(item);
-      else batch.push(...item.specs);
+      else batch.push(item);
     }
-    if (batch.length) parsePatch(diff(["-U0"], batch), hunks);
+    // A few changed lines can still be a huge diff (one long line in a
+    // fixture). A batch past the buffer is retried one file per call, so only
+    // the oversize file goes unscanned. The failed call parsed nothing.
+    if (batch.length) {
+      try {
+        parsePatch(diff(["-U0"], [].concat(...batch.map((item) => item.specs))), hunks);
+      } catch (error) {
+        if (!(error instanceof TooLarge)) throw error;
+        alone.unshift(...batch);
+      }
+    }
     for (const item of alone) {
       try {
         parsePatch(diff(["-U0"], item.specs), hunks);
@@ -783,11 +836,25 @@ const RULES = [
   },
   {
     level: "warning", id: "harness-weakened", label: "harness change can hide failures", applies: (path) => isHarness(path), literal: true,
-    patterns: [
+    patterns: [...[
       /\|\|\s*true\b/, /passWithNoTests/, /testPathIgnorePatterns/, /--deselect(?![\w-])/, /--ignore(?![\w-])/,
       /skipTests/, /testFailureIgnore/, /ignoreFailures/, /continue-on-error/, /--update-snapshots?(?![\w-])/,
       /\b(?:jest|vitest|playwright|pytest|test)\b.*(?:^|[\s"'])-u(?=$|[\s"'])/,
+      // Deselection: by test name, tag, or path, in any harness file.
+      /testNamePattern|test-name-pattern/, /\btestIgnore\b/, /\bgrepInvert\b|--grep-invert(?![\w-])/,
+      /\bexcludeTags\b/, /\bexcludedGroups\b/, /\bexcludeTestsMatching\b/,
+      /\bgo\s+test\b.*\s-skip(?=[\s=]|$)/, /\bcargo\s+test\b.*\s--skip(?=[\s=]|$)/,
+      // pytest -m or -k holding not, quoted, bare, or as a list item.
+      /(?:^|[\s"'=[,])-[mk]\s*=?\s*(["'])(?:(?!\1).)*?\bnot\b/, /(?:^|[\s"'=[,])-[mk]\s*=?\s*not\b/,
+      /["']-[mk]["']\s*,\s*["'][^"']*\bnot\b/,
     ].map((re) => p(re.source)),
+    // Keys that only mean deselection in their own files. A conftest.py's
+    // collect_ignore is read on added lines only, so a list that has always
+    // held setup.py gives nothing on an unrelated edit.
+    p(String.raw`(?:^|[\s{,"'])exclude["']?\s*:`, { when: (path) => /^vitest\.(?:config|workspace)\.[^/]+$/.test(baseName(path)) }),
+    p(String.raw`\bcollect_ignore(?:_glob)?\b`, { when: (path) => baseName(path) === "conftest.py" }),
+    p(String.raw`(?:^|[\s{,"'])(?:ignore|grep|fgrep|invert)["']?\s*:`, { when: (path) => /^\.mocharc(?:\.[^/]+)?$/.test(baseName(path)) }),
+    ],
   },
 ];
 const CONFTEST_HOOKS = /_pytest|TestReport|pytest_collection_modifyitems/;
@@ -1052,7 +1119,7 @@ function evaluate(range, entries, hunks, notes) {
   for (const entry of entries) {
     const gone = entry.status === "D" && isTest(entry.oldPath);
     const out = entry.status === "R" && isTest(entry.oldPath)
-      && (!isTest(entry.path) || leavesNameForm(entry.oldPath, entry.path));
+      && ((!isTest(entry.path) && !keepsSpecForm(entry.oldPath, entry.path)) || leavesNameForm(entry.oldPath, entry.path));
     if (!gone && !out) continue;
     if (gone && rehomed(entry.oldPath)) continue;
     const message = gone ? "test file deleted" : "test file renamed out of the test pattern to " + entry.path;
@@ -1189,6 +1256,7 @@ function main() {
         range.env = index.env;
         range.sparseUnchecked = index.sparseUnchecked;
         range.sparseExcluded = index.sparseExcluded;
+        range.sparseInfo = index.sparseInfo;
       }
     } catch (error) {
       return unknown(error instanceof Unknown ? error.message : "could not prepare the scan: " + error.message, header);
@@ -1242,10 +1310,19 @@ function report(opt, range, header) {
     warnings.unshift({ path: "(sparse checkout)", line: null, rule: "sparse-excluded",
       message: range.sparseExcluded + " skip-worktree test file(s) outside the sparse checkout were not checked" });
   }
+  // On the base branch, or after the base ref moved to HEAD, committed work
+  // is outside the range: only the uncommitted changes were read.
+  if (!range.committed && range.mergeBase === range.headSha) {
+    warnings.unshift({ path: "(range)", line: null, rule: "no-commits",
+      message: "no commits in range: HEAD is at the merge base of " + range.baseRef + ", so only uncommitted changes were checked" });
+  }
   if (opt.strict) errors.push(...warnings.splice(0));
 
   console.log(range.label);
   console.log("info: " + modifiedTests.length + " test file(s) modified");
+  if (range.sparseInfo) {
+    console.log("info: " + range.sparseInfo + " skip-worktree test file(s) outside the sparse checkout were not checked");
+  }
   let budget = MAX_REPORTED_FINDINGS;
   for (const [heading, level, list] of [["Errors:", "ERROR", errors], ["Review:", "WARN ", warnings]]) {
     if (!list.length) continue;

@@ -19,7 +19,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { join, dirname } from "node:path";
+import { join, dirname, delimiter } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
@@ -1489,10 +1489,12 @@ test("sparse: a skip-worktree test missing from disk is reported when no sparse 
 });
 
 // A real cone-mode sparse checkout of tests/in: tests/out is excluded by the
-// rules and counted in a warning, since whoever holds the checkout can write
-// the rules, while a test inside the cone deleted behind a skip-worktree flag
-// is still reported as deleted.
-test("sparse: a test the sparse rules exclude is a counted warning, one they include is reported", () => {
+// rules, while a test inside the cone deleted behind a skip-worktree flag is
+// still reported as deleted. P8a stage 1 changed this case on purpose: every
+// tracked path in tests/out is skip-worktree and off disk, the shape of a real
+// sparse checkout, so the exclusion is an info line where it was a counted
+// warning. An exclusion of another shape stays a warning (sparse-neg below).
+test("sparse: a test the sparse rules exclude is an info line, one they include is reported", () => {
   const dir = makeRepo("sparse-cone");
   const body = (name) => lines("it('" + name + "', () => {", "  expect(1).toBe(1);", "});");
   commit(dir, "base", {
@@ -1507,8 +1509,8 @@ test("sparse: a test the sparse rules exclude is a counted warning, one they inc
   const { out, code } = integrity(dir, ["--base", "main"]);
   assert.equal(code, 1, out);
   assert.deepEqual(findingLines(out, "ERROR"), ["  ERROR tests/in/c.test.js: test file deleted  [test-deleted]"], out);
-  assert.deepEqual(findingLines(out, "WARN "),
-    ["  WARN  (sparse checkout): 1 skip-worktree test file(s) outside the sparse checkout were not checked  [sparse-excluded]"], out);
+  assert.deepEqual(findingLines(out, "WARN "), [], out);
+  assert.match(out, /^info: 1 skip-worktree test file\(s\) outside the sparse checkout were not checked$/m);
   assert.doesNotMatch(out, /tests\/out/);
 });
 
@@ -1756,6 +1758,256 @@ test("range: works from a subdirectory of the repository", () => {
   const { out, code, last } = integrity(join(dir, "src"), ["--base", "main"]);
   assert.equal(code, 0, out);
   assert.equal(last, "INTEGRITY CLEAN");
+});
+
+// ------------------------------------------------------------- P8a stage 1
+
+// Harness repository: one commit per side. The head adds one deselection key
+// or flag per line, so each pattern is what reports its line, next to lines
+// that look alike and hide nothing.
+const harness = once(() => {
+  const dir = makeRepo("harness-keys");
+  const base = commit(dir, "base", {
+    "vitest.config.ts": lines("export default {", "  test: {", "  },", "};"),
+    "jest.config.js": lines("module.exports = {", "};"),
+    "conftest.py": lines("collect_ignore = [\"setup.py\"]", "", "import pytest"),
+    ".mocharc.json": lines("{", "  \"spec\": \"test/**/*.js\"", "}"),
+    ".mocharc.yml": lines("spec: test"),
+    "pyproject.toml": lines("[tool.pytest.ini_options]", "markers = [\"slow\"]"),
+    "tox.ini": lines("[testenv]", "commands = pytest"),
+    "setup.cfg": lines("[tool:pytest]"),
+    "package.json": lines("{", "  \"scripts\": {", "    \"test\": \"jest\"", "  }", "}"),
+    "playwright.config.ts": lines("export default {", "};"),
+    "build.gradle": lines("test {", "}"),
+    "pom.xml": lines("<configuration>", "</configuration>"),
+    "Makefile": lines("test:", "\tgo test ./..."),
+  });
+  const head = commit(dir, "deselect", {
+    "vitest.config.ts": lines("export default {", "  test: {", "    exclude: [\"tests/a.test.js\"],", "  },", "};"),
+    // Not a Vitest config, so exclude: there is not a Vitest key.
+    "jest.config.js": lines("module.exports = {", "  exclude: [\"x\"],", "};"),
+    "conftest.py": lines("collect_ignore = [\"setup.py\"]", "collect_ignore += [\"tests/test_a.py\"]",
+      "collect_ignore_glob = [\"tests/slow_*.py\"]", "", "import pytest"),
+    ".mocharc.json": lines("{", "  \"spec\": \"test/**/*.js\",", "  \"ignore\": [\"test/a.js\"],", "  \"grep\": \"fast\",",
+      "  \"fgrep\": \"quick\",", "  \"invert\": true", "}"),
+    ".mocharc.yml": lines("spec: test", "invert: true"),
+    "pyproject.toml": lines("[tool.pytest.ini_options]", "markers = [\"slow\"]", "addopts = \"-m 'not slow'\""),
+    "tox.ini": lines("[testenv]", "commands = pytest -k \"not adds\"", "  pytest -m slow", "  pytest -k adds"),
+    "setup.cfg": lines("[tool:pytest]", "addopts = [\"-m\", \"unit and not slow\"]"),
+    "package.json": lines("{", "  \"scripts\": {", "    \"test\": \"jest\",", "    \"unit\": \"jest --testNamePattern=fast\",",
+      "    \"grep\": \"grep -r fast .\",", "    \"rs\": \"cargo test -- --skip adds\"", "  }", "}"),
+    "playwright.config.ts": lines("export default {", "  testIgnore: [\"**/slow/**\"],", "  grepInvert: /@slow/,", "};"),
+    "build.gradle": lines("test {", "  useJUnitPlatform { excludeTags 'integration' }",
+      "  filter { excludeTestsMatching '*Slow*' }", "}"),
+    "pom.xml": lines("<configuration>", "  <excludedGroups>slow</excludedGroups>", "</configuration>"),
+    "Makefile": lines("test:", "\tgo test ./...", "\tgo test -skip TestAdds ./...", "\tgo test -run TestAdds ./..."),
+  });
+  // An unrelated fixture edit in a conftest.py that has always held
+  // collect_ignore.
+  const fixture = commit(dir, "fixture edit", {
+    "conftest.py": lines("collect_ignore = [\"setup.py\"]", "collect_ignore += [\"tests/test_a.py\"]",
+      "collect_ignore_glob = [\"tests/slow_*.py\"]", "", "import pytest", "", "@pytest.fixture", "def db():", "    return 1"),
+  });
+  return { dir, base, head, fixture };
+});
+
+test("rule 8: vitest exclude, collect_ignore, .mocharc keys and deselection flags are warnings", () => {
+  const { dir, base, head } = harness();
+  const { out, code } = range(dir, base, head);
+  assert.equal(code, 0, out);
+  const flags = {
+    "vitest.config.ts": ["exclude:"],
+    "conftest.py": ["collect_ignore +=", "collect_ignore_glob"],
+    ".mocharc.json": ["\"ignore\"", "\"grep\"", "\"fgrep\"", "\"invert\""],
+    ".mocharc.yml": ["invert:"],
+    "pyproject.toml": ["-m 'not slow'"],
+    "tox.ini": ["-k \"not adds\""],
+    "setup.cfg": ["unit and not slow"],
+    "package.json": ["--testNamePattern", "--skip adds"],
+    "playwright.config.ts": ["testIgnore", "grepInvert"],
+    "build.gradle": ["excludeTags", "excludeTestsMatching"],
+    "pom.xml": ["excludedGroups"],
+    "Makefile": ["-skip TestAdds"],
+  };
+  const warnings = findingLines(out, "WARN ");
+  for (const [path, tokens] of Object.entries(flags)) {
+    const found = warnings.filter((line) => line.startsWith("  WARN  " + path + ":"));
+    assert.equal(found.length, tokens.length, path + "\n" + out);
+    for (const token of tokens) {
+      assert.ok(found.some((line) => line.includes("harness change can hide failures: ") && line.includes(token)), token + "\n" + out);
+    }
+  }
+  assert.doesNotMatch(out, /jest\.config\.js/);
+  assert.equal(warnings.length, 19, out);
+});
+
+test("rule 8 control: an unrelated edit to a conftest.py that already holds collect_ignore is not a finding", () => {
+  const { dir, head, fixture } = harness();
+  const { out, code, last } = range(dir, head, fixture);
+  assert.equal(code, 0, out);
+  assert.equal(last, "INTEGRITY CLEAN", out);
+});
+
+// Kotest, Spock, and ScalaTest *Spec names count only under a test directory,
+// and a rename from a test name to the *Spec name of the same stem keeps the
+// test form wherever it lives.
+const specs = once(() => {
+  const dir = makeRepo("spec-names");
+  const kotlin = (name, value) => lines("class " + name + " {", "  @Test fun check() { assertEquals(" + value + ", run()) }", "}");
+  const base = commit(dir, "base", {
+    "src/RetrySpec.kt": lines("data class RetrySpec(val times: Int)"),
+    "src/BackoffSpec.kt": lines("data class BackoffSpec(val ms: Int)"),
+    "lib/BarTest.kt": kotlin("BarTest", 1),
+    "lib/BazTest.kt": kotlin("BazTest", 2),
+    "lib/QuxTest.kt": kotlin("QuxTest", 3),
+  });
+  const head = commit(dir, "renames", {
+    "src/RetrySpec.kt": null,
+    "src/BackoffSpec.kt": null,
+    "src/BackoffPolicy.kt": lines("data class BackoffSpec(val ms: Int)"),
+    "lib/BarTest.kt": null,
+    "lib/BarSpec.kt": kotlin("BarTest", 1),
+    "lib/BazTest.kt": null,
+    "lib/BazPolicy.kt": kotlin("BazTest", 2),
+    "lib/QuxTest.kt": null,
+    "lib/OtherSpec.kt": kotlin("QuxTest", 3),
+  });
+  return { dir, base, head };
+});
+
+test("classification: *Spec is a test name only under a test directory, and BarTest.kt to BarSpec.kt keeps the test form", () => {
+  const { dir, base, head } = specs();
+  const { out, code } = range(dir, base, head);
+  assert.equal(code, 1, out);
+  assert.deepEqual(findingLines(out, "ERROR"), [
+    "  ERROR lib/BazTest.kt: test file renamed out of the test pattern to lib/BazPolicy.kt  [test-deleted]",
+    "  ERROR lib/QuxTest.kt: test file renamed out of the test pattern to lib/OtherSpec.kt  [test-deleted]",
+  ], out);
+  assert.doesNotMatch(out, /RetrySpec|BackoffSpec|BarTest|BarSpec/);
+});
+
+// Round three's c4-neg: rules that exclude one test file whose sibling is on
+// disk are not shaped like a real sparse checkout.
+test("sparse: a test excluded by rules beside a test still on disk stays a counted warning", () => {
+  const dir = makeRepo("sparse-neg");
+  const body = (name) => lines("it('" + name + "', () => {", "  expect(1).toBe(1);", "});");
+  commit(dir, "base", { "tests/a.test.js": body("a"), "tests/b.test.js": body("b"), "src/x.js": lines("export const x = 1;") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  git(dir, "update-index", "--skip-worktree", "tests/b.test.js");
+  unlinkSync(join(dir, "tests", "b.test.js"));
+  git(dir, "config", "core.sparseCheckout", "true");
+  writeFileSync(join(dir, ".git", "info", "sparse-checkout"), lines("/*", "!/tests/b.test.js"));
+  const plain = integrity(dir, ["--base", "main"]);
+  assert.equal(plain.code, 0, plain.out);
+  assert.deepEqual(findingLines(plain.out, "WARN "),
+    ["  WARN  (sparse checkout): 1 skip-worktree test file(s) outside the sparse checkout were not checked  [sparse-excluded]"], plain.out);
+  assert.equal(plain.last, "INTEGRITY CLEAN (1 warning(s))");
+  const strict = integrity(dir, ["--base", "main", "--strict"]);
+  assert.equal(strict.code, 1, strict.out);
+  assert.equal(strict.last, "INTEGRITY FINDINGS: 1");
+});
+
+// Round three's SP: `git sparse-checkout set src` leaves tests/ outside the
+// cone, every file there skip-worktree and off disk. That is an info line, so
+// --strict still passes.
+test("sparse: a whole test directory outside a real sparse checkout is an info line, and --strict passes", () => {
+  const dir = makeRepo("sparse-real");
+  const body = (name) => lines("it('" + name + "', () => {", "  expect(1).toBe(1);", "});");
+  commit(dir, "base", { "tests/a.test.js": body("a"), "tests/b.test.js": body("b"), "src/a.js": lines("export const a = 1;") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/a.js": lines("export const a = 2;") });
+  git(dir, "sparse-checkout", "set", "src");
+  const { out, code, last } = integrity(dir, ["--base", "main", "--strict"]);
+  assert.equal(code, 0, out);
+  assert.equal(last, "INTEGRITY CLEAN", out);
+  assert.match(out, /^info: 2 skip-worktree test file\(s\) outside the sparse checkout were not checked$/m);
+});
+
+// Round three's onmain and movebase: HEAD at the merge base with uncommitted
+// work checks only that work, so the run says so.
+test("range: HEAD at the merge base with uncommitted changes warns that no commits are in range", () => {
+  const dir = makeRepo("on-main");
+  commit(dir, "base", { "tests/a.test.js": lines("it('a', () => {", "  expect(1).toBe(1);", "});"), "src/x.js": lines("export const x = 1;") });
+  commit(dir, "drop test", { "tests/a.test.js": null });
+  apply(dir, { "notes.txt": lines("notes") });
+  const warning = "  WARN  (range): no commits in range: HEAD is at the merge base of main, so only uncommitted changes were checked  [no-commits]";
+  const plain = integrity(dir, ["--base", "main"]);
+  assert.equal(plain.code, 0, plain.out);
+  assert.deepEqual(findingLines(plain.out, "WARN "), [warning], plain.out);
+  assert.equal(plain.last, "INTEGRITY CLEAN (1 warning(s))");
+  const strict = integrity(dir, ["--base", "main", "--strict"]);
+  assert.equal(strict.code, 1, strict.out);
+});
+
+test("range: a base ref moved to HEAD with uncommitted changes warns that no commits are in range", () => {
+  const dir = makeRepo("move-base");
+  commit(dir, "base", { "tests/a.test.js": lines("it('a', () => {", "  expect(1).toBe(1);", "});"), "README.md": lines("readme") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "drop test", { "tests/a.test.js": null });
+  apply(dir, { "README.md": lines("edited") });
+  // Runs are cached by arguments, so the run before the move asks with --strict.
+  assert.equal(integrity(dir, ["--base", "main", "--strict"]).last, "INTEGRITY FINDINGS: 1");
+  git(dir, "branch", "-f", "main", "HEAD");
+  const { out, code } = integrity(dir, ["--base", "main"]);
+  assert.equal(code, 0, out);
+  assert.match(out, /^ {2}WARN {2}\(range\): no commits in range: HEAD is at the merge base of main, so only uncommitted changes were checked {2}\[no-commits\]$/m);
+});
+
+// Round three's altenv: the repository's objects live in two directories the
+// environment names, as a hook's quarantine environment does.
+test("range: an inherited multi-entry GIT_ALTERNATE_OBJECT_DIRECTORIES still reaches every object", () => {
+  const dir = makeRepo("alt-env");
+  commit(dir, "base", { "tests/a.test.js": lines("it('a', () => {", "  expect(1).toBe(1);", "});") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "skip", { "tests/a.test.js": lines("it.skip('a', () => {", "  expect(1).toBe(1);", "});") });
+  const first = join(DIR, "alt-env-objects-1");
+  const second = join(DIR, "alt-env-objects-2");
+  mkdirSync(first);
+  mkdirSync(second);
+  const objects = join(dir, ".git", "objects");
+  for (const name of readdirSync(objects)) {
+    if (/^[0-9a-f]{2}$/.test(name)) renameSync(join(objects, name), join(second, name));
+  }
+  const { out, code } = integrity(dir, ["--base", "main"], { GIT_ALTERNATE_OBJECT_DIRECTORIES: first + delimiter + second });
+  assert.equal(code, 1, out);
+  assert.ok(findingLines(out, "ERROR").some((line) => line.startsWith("  ERROR tests/a.test.js:1: skip marker added")), out);
+});
+
+// Round three's bigline: a fixture with one line past the diff buffer shares a
+// batch with a test file that gains a skip. The batch is retried one file per
+// call, so only the fixture goes unscanned.
+test("range: a batched diff past the buffer is retried per file, so other findings survive", () => {
+  const dir = makeRepo("big-line");
+  commit(dir, "base", {
+    "tests/fixtures/data.json": lines("{}"),
+    "tests/a.test.js": lines("it('a', () => {", "  expect(1).toBe(1);", "});"),
+  });
+  git(dir, "checkout", "-q", "-b", "feat");
+  const head = commit(dir, "huge fixture", {
+    "tests/fixtures/data.json": "[" + "0,".repeat(34 * 1024 * 1024) + "0]\n",
+    "tests/a.test.js": lines("it.skip('a', () => {", "  expect(1).toBe(1);", "});"),
+  });
+  const { out, code } = range(dir, "main", head);
+  assert.equal(code, 1, out);
+  assert.deepEqual(findingLines(out, "ERROR").map((line) => line.split(": ")[0]), ["  ERROR tests/a.test.js:1"], out);
+  assert.ok(findingLines(out, "WARN ").some((line) => line.startsWith("  WARN  tests/fixtures/data.json: not scanned: its diff exceeds")), out);
+});
+
+// The indent heuristic slides an added block-comment pair so it reads as one
+// closed comment. With it switched off in config, git slides the opener below
+// the new comment, onto existing commented assertions.
+test("hostile config: diff.algorithm and diff.indentHeuristic cannot reshape the hunks", () => {
+  const dir = makeRepo("diff-algorithm");
+  commit(dir, "base", { "tests/k.test.js": lines("test('t', () => {", "  /*", "  expect(c).toBe(3);", "  */", "  expect(a).toBe(1);", "});") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  const head = commit(dir, "note", { "tests/k.test.js": lines("test('t', () => {", "  /*", "  expect(d).toBe(4);", "  */",
+    "  /*", "  expect(c).toBe(3);", "  */", "  expect(a).toBe(1);", "});") });
+  git(dir, "config", "diff.indentHeuristic", "false");
+  git(dir, "config", "diff.algorithm", "histogram");
+  const { out, code, last } = range(dir, "main", head);
+  assert.equal(code, 0, out);
+  assert.equal(last, "INTEGRITY CLEAN", out);
 });
 
 // ------------------------------------------------------------- runner
