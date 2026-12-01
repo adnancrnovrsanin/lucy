@@ -35,8 +35,19 @@ slug=$(basename "$plan" .md)
   || { echo "cannot derive a workspace name from: $plan" >&2; exit 2; }
 
 root=$(git rev-parse --show-toplevel)
-if ! git -C "$root" check-ignore -q .lucy; then printf '.lucy/\n' >> "$root/.gitignore"; echo "added .lucy/ to $root/.gitignore; commit it" >&2; fi
+# Ask about .lucy/runs, not .lucy: git never reports a directory that holds
+# tracked files as ignored, so asking about .lucy would append the line again
+# on every call. A .gitignore without a final newline gets one first, so the
+# new line never joins the user's last rule.
+if ! git -C "$root" check-ignore -q .lucy/runs; then
+  f="$root/.gitignore"
+  if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then printf '\n' >> "$f"; fi
+  printf '.lucy/\n' >> "$f"
+  echo "added .lucy/ to $f; commit it" >&2
+fi
 base="$root/.lucy/runs"
 dir="$base/$slug"
 mkdir -p "$dir"
-cd "$dir" && pwd
+# pwd -W prints a Windows path (D:/...) under Git Bash, which a Windows file
+# tool can open; elsewhere it fails and plain pwd answers.
+cd "$dir" && { pwd -W 2>/dev/null || pwd; }

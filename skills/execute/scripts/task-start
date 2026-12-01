@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Begin one task of a native-lane run in a single call: write the task's
+# brief into the plan's workspace (through this directory's task-brief) and
+# record BASE, the commit the task's range starts from. One call instead of
+# two, because every call in a native session re-reads the whole context.
+#
+# BASE is ledgered as `Task <N>: started (base <sha>)`. A task that already has
+# that line keeps its recorded BASE, so a task resumed after compaction still
+# cuts its range from where it began, not from its last commit.
+#
+# Usage: task-start PLAN_FILE TASK_NUMBER
+# Prints:
+#   brief: <path to the task's brief file>
+#   base: <full SHA of BASE>
+set -euo pipefail
+
+if [ $# -ne 2 ]; then
+  echo "usage: task-start PLAN_FILE TASK_NUMBER" >&2
+  exit 2
+fi
+
+plan=$1
+n=$2
+[ -f "$plan" ] || { echo "no such plan file: $plan" >&2; exit 2; }
+case "$n" in ''|*[!0-9]*) echo "TASK_NUMBER must be a number: $n" >&2; exit 2 ;; esac
+
+# BASE comes from the repository the workspace lives in, the same root
+# sdd-workspace resolves, and that repository needs a commit to start from.
+root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not inside a git repository" >&2; exit 2; }
+base=$(git -C "$root" rev-parse --verify --quiet HEAD) || { echo "no commit yet in $root" >&2; exit 2; }
+
+here="$(cd "$(dirname "$0")" && pwd)"
+dir=$("$here/sdd-workspace" "$plan")
+brief="$dir/task-${n}-brief.md"
+"$here/task-brief" "$plan" "$n" "$brief" >/dev/null
+
+ledger="$dir/progress.md"
+recorded=""
+if [ -f "$ledger" ]; then
+  recorded=$(sed -n "s/^Task $n: started (base \([0-9a-f]\{7,40\}\)).*/\1/p" "$ledger" | tail -n 1)
+fi
+if [ -n "$recorded" ]; then
+  base=$recorded
+  echo "task-start: Task $n was already started; BASE is the one its ledger line records" >&2
+else
+  [ -f "$ledger" ] || printf '# execute ledger, plan: %s\n' "$plan" > "$ledger"
+  printf 'Task %s: started (base %s)\n' "$n" "$base" >> "$ledger"
+fi
+
+echo "brief: $brief"
+echo "base: $base"

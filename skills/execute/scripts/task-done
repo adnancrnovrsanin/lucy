@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Close one task of a native-lane run in a single call: run the task's test
+# command, keep its full output in the plan's workspace, print the tail, and
+# append the completion line to the ledger only when the command succeeded.
+# A failing command records nothing: the task is not complete.
+#
+# Usage: task-done PLAN_FILE TASK_NUMBER BASE -- TEST_COMMAND [ARGS...]
+#   BASE is the SHA task-start printed; the completion line records BASE..HEAD.
+# Exit: the test command's exit status; 2 on bad usage or a BASE that is
+# not a commit HEAD descends from.
+set -euo pipefail
+
+if [ $# -lt 5 ] || [ "$4" != "--" ]; then
+  echo "usage: task-done PLAN_FILE TASK_NUMBER BASE -- TEST_COMMAND [ARGS...]" >&2
+  exit 2
+fi
+
+plan=$1
+n=$2
+base=$3
+shift 4
+[ -f "$plan" ] || { echo "no such plan file: $plan" >&2; exit 2; }
+case "$n" in ''|*[!0-9]*) echo "TASK_NUMBER must be a number: $n" >&2; exit 2 ;; esac
+
+# BASE and HEAD are read in the repository the workspace lives in, the same
+# root sdd-workspace resolves.
+root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not inside a git repository" >&2; exit 2; }
+git -C "$root" rev-parse --verify --quiet "${base}^{commit}" >/dev/null || { echo "bad BASE: $base" >&2; exit 2; }
+git -C "$root" merge-base --is-ancestor "$base" HEAD || { echo "bad BASE: $base is not an ancestor of HEAD" >&2; exit 2; }
+if [ "$(git -C "$root" rev-parse "${base}^{commit}")" = "$(git -C "$root" rev-parse HEAD)" ]; then
+  echo "task-done: BASE is HEAD, so the range holds no commits; a resumed task takes BASE from its 'Task $n: started' ledger line" >&2
+fi
+
+dir=$("$(cd "$(dirname "$0")" && pwd)/sdd-workspace" "$plan")
+log="$dir/task-${n}-tests.log"
+ledger="$dir/progress.md"
+
+# Render the command so a shell can run it again, for the ledger line: an
+# argument with any character outside a safe set is single-quoted, with each
+# embedded single quote written as '\''.
+cmd=""
+for a in "$@"; do
+  case "$a" in
+    ''|*[!A-Za-z0-9_./:=,+@%-]*) cmd="$cmd '$(printf '%s' "$a" | sed "s/'/'\\\\''/g")'" ;;
+    *) cmd="$cmd $a" ;;
+  esac
+done
+cmd=${cmd# }
+
+rc=0
+"$@" > "$log" 2>&1 || rc=$?
+
+tail -n 5 "$log"
+if [ "$rc" -ne 0 ]; then
+  echo "task-done: test command exited $rc; Task $n NOT recorded (full output: $log)" >&2
+  exit "$rc"
+fi
+
+# The ledger is ASCII only: drop any other byte (test runners print symbols)
+# and the leading blanks they leave behind. The log is filtered before the
+# last line is picked, so a NUL or a non-UTF-8 byte cannot make grep call it
+# binary, and a line of symbols alone does not hide the line before it.
+ascii() { LC_ALL=C tr -cd '\11\40-\176' | sed 's/^[[:space:]]*//'; }
+last=$(LC_ALL=C tr -cd '\11\12\40-\176' < "$log" | grep -v '^[[:space:]]*$' | tail -n 1 | sed 's/^[[:space:]]*//') || true
+[ -n "$last" ] || last="(no output)"
+cmd=$(printf '%s' "$cmd" | ascii)
+
+[ -f "$ledger" ] || printf '# execute ledger, plan: %s\n' "$plan" > "$ledger"
+line="Task $n: complete (commits $(git -C "$root" rev-parse --short=7 "$base")..$(git -C "$root" rev-parse --short=7 HEAD), tests: $cmd: $last)"
+printf '%s\n' "$line" >> "$ledger"
+echo "ledger: $line"

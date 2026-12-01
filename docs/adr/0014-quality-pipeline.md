@@ -22,7 +22,7 @@ The P4 baseline from the same day, measured with /skill-doctor and /context on C
   | Model-invoked skills | 16 [16] | fail |
   | Model-invoked description text | 3,600 characters [2,888] | fail |
   | Constitution, skills/using-lucy/SKILL.md | 2,600 bytes [2,253] | fail |
-  | Any SKILL.md | 20,000 characters [largest: execute 19,961 after P6a; 19,688 after P3; was 28,539] | fail |
+  | Any SKILL.md | 20,000 characters [largest: execute 19,852 after P7; 19,961 after P6a; 19,688 after P3; was 28,539] | fail |
   | Relative Markdown links outside frontmatter and code blocks | must resolve [0 broken] | fail |
   | Model-invoked skills with neither an eval suite nor a fires and a silent case in evals/trigger | none [14 of 16; 0 after the trigger suite] | fail |
 
