@@ -23,7 +23,8 @@
 //
 // Tests are matched between images by qualified name in the same file, then by
 // a bare name unique in the file on both sides, then by a bare name unique
-// across the range on both sides. Then, by the spec's rule numbers:
+// across the range on both sides. Then, numbered as in the P8a design, whose
+// rule 4 (shadowed tests) test-integrity.mjs checks:
 //
 // 1, 2. A matched test whose status rises (none to anything, conditional to
 //    unconditional) is an error at the post line of each changed marker that

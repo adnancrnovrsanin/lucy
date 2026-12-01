@@ -1691,6 +1691,14 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /--strict/);
   assert.match(out, /not checked/i);
   assert.match(out, /hardcod/i);
+  // P8a stage 8: the summary names the status model's findings, and the
+  // not-checked list its limits.
+  assert.match(out, /newly skipped/);
+  assert.match(out, /shadowed/);
+  assert.match(out, /condition/);
+  assert.match(out, /more than one helper level/);
+  assert.match(out, /imported from another file/);
+  assert.match(out, /tag-based deselection/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -3128,6 +3136,142 @@ const IMAGE_RULES = [
 ];
 const imageRulesRepo = evidenceRepo("image-rules", IMAGE_RULES);
 imageRuleTests("images", imageRulesRepo, IMAGE_RULES);
+
+// ------------------------------------------------------------- P8a stage 8
+
+// Performance: a codemod over 2,000 test files of about 50 KB each, in five
+// languages, plus one file padded to 300,000 lines, in one committed range.
+// Every file changes one assertion and gains one test; five files (one per
+// language) skip an existing test, and the padded file skips its only test on
+// line 1. The script must finish within 60 seconds with exactly those six
+// errors and no warning. The repository is written with git fast-import, so
+// the fixture costs seconds, not minutes.
+const PERF_FILES = 2000;
+const PERF_BUDGET_MS = 60000;
+const PERF_WEAKENED = new Set([1000, 1001, 1002, 1003, 1004]);
+const PERF_FAMILIES = ["js", "py", "go", "java", "rb"];
+
+function perfPath(i) {
+  const n = String(i).padStart(4, "0");
+  return {
+    js: "tests/perf/suite_" + n + ".test.js",
+    py: "tests/perf/test_suite_" + n + ".py",
+    go: "pkg/perf/suite_" + n + "_test.go",
+    java: "src/test/java/perf/Suite" + n + "Test.java",
+    rb: "spec/perf/suite_" + n + "_spec.rb",
+  }[PERF_FAMILIES[i % 5]];
+}
+
+// One test file of about 50 KB. Every 25th test is skipped on both sides, a
+// Python test every 25 is conditionally skipped, and strings hold quotes and
+// marker words. edit changes test 11's assertion and adds a test at the end;
+// weaken also skips test 7. The base decides how many tests the file holds
+// (count), so the edited file keeps every test and only adds one.
+function perfFile(i, edit, weaken, count = Infinity) {
+  const family = PERF_FAMILIES[i % 5];
+  const rows = [];
+  let size = 0;
+  let k = 0;
+  const push = (...items) => { for (const row of items) { rows.push(row); size += row.length + 1; } };
+  const skipped = (n) => n % 25 === 24 || (weaken && n === 7);
+  const want = (n) => (edit && n === 11 ? n * 3 : n * 2);
+  const full = () => k >= count || (count === Infinity && size >= 50 * 1024);
+  if (family === "js") {
+    push("import { calc } from '../../src/calc.js';", "", "describe('suite " + i + "', () => {", "  beforeEach(() => { reset(); });");
+    for (k = 0; !full(); k++) {
+      push("  " + (skipped(k) ? "it.skip" : "it") + "('case " + k + " says \"skip\" and it\\'s fine', () => {",
+        "    const value = calc(" + k + ", '" + k + "');", "    expect(value).toBe(" + want(k) + ");",
+        "    expect(String(value)).toMatch(/\\d+/);", "  });", "");
+    }
+    if (edit) push("  it('added', () => {", "    expect(calc(1, '1')).toBe(2);", "  });");
+    push("});");
+  } else if (family === "py") {
+    push("import os", "import pytest", "from calc import calc", "", "HAS_DB = bool(os.environ.get(\"DB\"))", "", "class TestSuite" + i + ":");
+    for (k = 0; !full(); k++) {
+      if (skipped(k)) push("    @pytest.mark.skip(reason=\"slow\")");
+      if (k % 25 === 12) push("    @pytest.mark.skipif(not HAS_DB, reason=\"needs db\")");
+      push("    def test_case_" + k + "(self):", "        \"\"\"Case " + k + ", not a pytest.skip() call.\"\"\"",
+        "        value = calc(" + k + ")", "        assert value == " + want(k), "        assert str(value).isdigit()", "");
+    }
+    if (edit) push("    def test_added(self):", "        assert calc(1) == 2");
+  } else if (family === "go") {
+    push("package perf", "", "import \"testing\"", "");
+    for (k = 0; !full(); k++) {
+      push("func TestCase" + i + "x" + k + "(t *testing.T) {");
+      if (skipped(k)) push("\tt.Skip(\"slow\")");
+      push("\tif got := Calc(" + k + "); got != " + want(k) + " {", "\t\tt.Fatalf(\"Calc(%d) = %d, want %d\", " + k + ", got, " + want(k) + ")", "\t}", "}", "");
+    }
+    if (edit) push("func TestAdded" + i + "(t *testing.T) {", "\tif Calc(1) != 2 {", "\t\tt.Fatal(\"bad\")", "\t}", "}");
+  } else if (family === "java") {
+    push("package perf;", "", "import org.junit.jupiter.api.*;", "import static org.junit.jupiter.api.Assertions.*;", "", "class Suite" + i + "Test {");
+    for (k = 0; !full(); k++) {
+      push("    @Test");
+      if (skipped(k)) push("    @Disabled(\"slow\")");
+      push("    void case" + k + "() {", "        int value = Calc.calc(" + k + ");", "        assertEquals(" + want(k) + ", value);",
+        "        assertTrue(value >= 0, \"it's positive\");", "    }", "");
+    }
+    if (edit) push("    @Test", "    void added() {", "        assertEquals(2, Calc.calc(1));", "    }");
+    push("}");
+  } else {
+    push("require \"calc\"", "", "RSpec.describe \"suite " + i + "\" do");
+    for (k = 0; !full(); k++) {
+      push("  " + (skipped(k) ? "xit" : "it") + " \"case " + k + " it's fine\" do", "    value = calc(" + k + ")",
+        "    expect(value).to eq(" + want(k) + ")", "    expect(value.to_s).to match(/\\d+/)", "  end", "");
+    }
+    if (edit) push("  it \"added\" do", "    expect(calc(1)).to eq(2)", "  end");
+    push("end");
+  }
+  return { text: rows.join("\n") + "\n", count: k };
+}
+
+const perf = once(() => {
+  const dir = makeRepo("perf");
+  const chunks = [];
+  let mark = 0;
+  const blob = (text) => {
+    const bytes = Buffer.from(text, "utf8");
+    chunks.push(Buffer.from("blob\nmark :" + ++mark + "\ndata " + bytes.length + "\n"), bytes, Buffer.from("\n"));
+    return mark;
+  };
+  const commitTo = (ref, message, files, parent) => {
+    const head = ["commit " + ref, "committer Integrity Test <integrity@example.invalid> 1700000000 +0000",
+      "data " + message.length, message, ...(parent ? ["from " + parent] : [])];
+    chunks.push(Buffer.from([...head, ...files.map(([path, id]) => "M 100644 :" + id + " " + path), "", ""].join("\n")));
+  };
+  const padded = (weaken) => {
+    const rows = [(weaken ? "it.skip" : "it") + "('padded', () => {", "  expect(pad()).toBe(1);", "});"];
+    for (let k = 0; k < 300000; k++) rows.push("// padding line " + k);
+    return rows.join("\n") + "\n";
+  };
+  const base = [["tests/perf/padded.test.js", blob(padded(false))]];
+  const head = [["tests/perf/padded.test.js", blob(padded(true))]];
+  for (let i = 0; i < PERF_FILES; i++) {
+    const before = perfFile(i, false, false);
+    base.push([perfPath(i), blob(before.text)]);
+    head.push([perfPath(i), blob(perfFile(i, true, PERF_WEAKENED.has(i), before.count).text)]);
+  }
+  commitTo("refs/heads/main", "base", base, null);
+  commitTo("refs/heads/feat", "codemod", head, "refs/heads/main");
+  const imported = spawnSync("git", ["fast-import", "--quiet"], { cwd: dir, input: Buffer.concat(chunks) });
+  if (imported.status !== 0) throw new Error("git fast-import failed: " + imported.stderr);
+  return { dir };
+});
+
+test("performance: 2,000 test files of 50 KB and a padded file finish within 60 seconds with every finding", () => {
+  const { dir } = perf();
+  const started = Date.now();
+  const { out, code, last } = range(dir, "main", "feat");
+  const elapsed = Date.now() - started;
+  assert.equal(code, 1, out);
+  const errors = findingLines(out, "ERROR");
+  const paths = errors.map((row) => row.slice(8, row.indexOf(":", 8))).sort();
+  assert.deepEqual(paths, ["tests/perf/padded.test.js", ...[...PERF_WEAKENED].map(perfPath)].sort(), out);
+  assert.ok(errors.every((row) => row.includes(": skip marker added: ")), out);
+  assert.ok(errors.some((row) => row.startsWith("  ERROR tests/perf/padded.test.js:1: ")), out);
+  assert.deepEqual(findingLines(out, "WARN "), [], out);
+  assert.equal(last, "INTEGRITY FINDINGS: 6", out);
+  assert.ok(elapsed < PERF_BUDGET_MS, "took " + elapsed + " ms, budget " + PERF_BUDGET_MS + " ms");
+});
 
 // ------------------------------------------------------------- runner
 

@@ -4,8 +4,9 @@
 //
 // A gate, a review package, or finish can pass on a suite that still runs
 // green because the failing tests were deleted, skipped, focused away from, or
-// had their assertions commented out. This reads the diff and lists that
-// evidence. It reports; the user or a reviewer decides. It never runs a test.
+// had their assertions commented out. This reads both copies of every changed
+// test file, and the diff of harness files, and lists that evidence. It
+// reports; the user or a reviewer decides. It never runs a test.
 //
 //   node test-integrity.mjs [--base <ref>] [--head <ref>] [--strict]
 //
@@ -26,11 +27,14 @@ import { compare } from "./lib/status.mjs";
 
 const HELP = `usage: test-integrity.mjs [--base <ref>] [--head <ref>] [--strict] [--help]
 
-Report evidence that tests were weakened between a base and the current work:
-test files deleted or renamed out of the test pattern, skip or focus markers
-added, assertions commented out (errors); fewer assertions, removed test
-declarations, snapshot changes, harness flags that hide failures, todo markers
-and tautological assertions (warnings). Never runs a test.
+Report evidence that tests were weakened between a base and the current work,
+read from both copies of every changed test file: test files deleted or
+renamed out of the test pattern, existing tests newly skipped, focused, or
+marked todo, new skip or focus markers, assertions commented out, Python or
+Ruby tests shadowed by a later definition (errors); fewer assertions, removed
+tests, a changed skip condition or condition input, build constraints added to
+Go test files, snapshot changes, harness flags that hide failures, todo markers
+on new tests, and tautological assertions (warnings). Never runs a test.
 
   --base <ref>            compare merge-base(HEAD, ref) with the working tree,
                           untracked files included
@@ -49,9 +53,13 @@ inputs, equality overrides, test-environment detection in source,
 monkey-patching outside conftest.py, early exits, matcher or tolerance
 weakening, retries, mocking the subject under test, coverage and lint
 suppressions, CI workflow semantics, submodule contents, skip or only options
-that reach a test call indirectly (built by a function, spread, or merged), and
-gate ledger tampering (.lucy/ is git-ignored; gate-check's approval binding
-covers it).
+that reach a test call indirectly (built by a function, spread, or merged),
+markers built at run time or reached through more than one helper level, a
+helper in another file, or a fixture in an unchanged conftest.py, skip
+conditions whose inputs are imported from another file, tests named at run
+time (.each titles built from data, computed names), tag-based deselection (a
+test gaining a tag a harness setting already excludes), and gate ledger
+tampering (.lucy/ is git-ignored; gate-check's approval binding covers it).
 
 exit codes: 0 clean, 1 findings, 2 unknown.`;
 
@@ -705,7 +713,8 @@ const normalize = (line) => line.trim().replace(/\s+/g, " ");
 // line-local matcher behind the tokenizer's desync floor (lib/scan.mjs).
 const blankStrings = blankLine;
 
-// A marker counts at a statement start or after a boundary that is not part of
+// The marker patterns below serve only the desync floor (see MARKER_RULES). A
+// pattern counts at a statement start or after a boundary that is not part of
 // an identifier or a member access: "exit(", "benefit(", and ".fit(" do not
 // match. Every rule but the harness one matches the line with its strings
 // blanked, so marker text inside a string literal never counts.
@@ -833,7 +842,8 @@ const MARKER_RULES = [
   { applies: (path, test) => test, patterns: TODO_PATTERNS },
 ];
 
-// Rule 9: tautological assertions, matched on a line's tokenized code.
+// Rule 9: tautological assertions, matched on a line's tokenized code. Each
+// holds a literal true, so a line without one is passed over.
 const TAUTOLOGIES = [
   new RegExp(B + String.raw`expect\(\s*true\s*\)\.toBe\(\s*true\s*\)`),
   /^\s*assert\s+True\s*$/,
@@ -883,10 +893,20 @@ function matchRule(rules, path, test, text) {
   return null;
 }
 
-// Whether a line holds marker text by the line-local vocabulary.
+// Whether a line holds marker text by the line-local vocabulary. The floor
+// calls this on every line of both images, so the patterns that apply to the
+// path are picked once, and a line holding none of the words every pattern
+// needs is passed over before its strings are blanked.
+const MARKER_WORDS = /skip|only|todo|fixme|fail|pending|disabled|ignore|enabled|focus|x(?:it|test|describe|context|specify)|f(?:it|describe|context)/i;
 const markerLine = (path) => {
   const test = isTest(path);
-  return (text) => matchRule(MARKER_RULES, path, test, text) !== null;
+  const patterns = MARKER_RULES.filter((rule) => rule.applies(path, test))
+    .flatMap((rule) => rule.patterns).filter((pattern) => !pattern.when || pattern.when(path)).map((pattern) => pattern.re);
+  return (text) => {
+    if (!patterns.length || !MARKER_WORDS.test(text)) return false;
+    const blanked = blankStrings(text);
+    return patterns.some((re) => re.test(blanked));
+  };
 };
 
 // Rule 8: harness lines added, net of the range's removed harness lines. One
@@ -945,7 +965,7 @@ function assertionFacts(scanned) {
   scanned.lines.forEach((line, k) => {
     if (line.code) {
       for (const key of assertionKeys(liveText(line.code))) { count(live, key); total++; }
-      if (TAUTOLOGIES.some((re) => re.test(line.code))) {
+      if (/true/i.test(line.code) && TAUTOLOGIES.some((re) => re.test(line.code))) {
         tautologies.push({ n: k + 1, key: squeeze(line.code), text: scanned.raw[k].trim() });
       }
     }
