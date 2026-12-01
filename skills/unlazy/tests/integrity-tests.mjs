@@ -1120,10 +1120,15 @@ test("rule 1: test_foo.py deleted with foo.py is a warning, not an error", () =>
   assert.match(linesFor(run, "WARN ", "tests/test_foo.py").join("\n"), /test file deleted with its source src\/foo\.py/, run.out);
 });
 
-// PHPUnit methods are test declarations the script does not recognize, so a
-// deleted PHPUnit file is excused only by a same-named test file added with at
-// least as many assertions. The new files differ enough that git pairs no rename.
-test("rule 1: a deleted file with no recognized test names needs a same-named file with as many assertions", () => {
+// Expected flip (P8a status model, spec "Tests are": PHP `function test*`):
+// this case was written when the script did not recognize PHPUnit methods, so
+// both files took the no-names path and SubTest.php, re-added with as many
+// assertions, was no finding. The model now names testIt in both deleted
+// files, the new files declare only testCoversTheWholeBehaviourAgain, and a
+// test moved and renamed matches nothing, so both deletions are errors, as XM
+// is. The no-names path itself is covered by "images/r1" below, with tests
+// whose titles are computed. The new files differ enough that git pairs no rename.
+test("rule 1: a deleted PHPUnit file whose test methods were renamed elsewhere is an error, even with as many assertions", () => {
   const dir = makeRepo("unnamed");
   const old = (name, ...asserts) => lines("<?php", "class " + name + " extends TestCase {",
     "  public function testIt() {", ...asserts.map((a) => "    $this->assertSame(" + a + ");"), "  }", "}");
@@ -1142,8 +1147,8 @@ test("rule 1: a deleted file with no recognized test names needs a same-named fi
   });
   const { out, code } = range(dir, base, head);
   assert.equal(code, 1, out);
-  assert.deepEqual(findingLines(out, "ERROR"), ["  ERROR tests/Unit/AddTest.php: test file deleted  [test-deleted]"], out);
-  assert.doesNotMatch(out, /SubTest/);
+  assert.deepEqual(findingLines(out, "ERROR"), ["  ERROR tests/Unit/AddTest.php: test file deleted  [test-deleted]",
+    "  ERROR tests/Unit/SubTest.php: test file deleted  [test-deleted]"], out);
 });
 
 // Third-review repository: regressions the second round of fixes introduced,
@@ -1981,24 +1986,37 @@ test("range: an inherited multi-entry GIT_ALTERNATE_OBJECT_DIRECTORIES still rea
   assert.ok(findingLines(out, "ERROR").some((line) => line.startsWith("  ERROR tests/a.test.js:1: skip marker added")), out);
 });
 
-// Round three's bigline: a fixture with one line past the diff buffer shares a
-// batch with a test file that gains a skip. The batch is retried one file per
-// call, so only the fixture goes unscanned.
+// Round three's bigline: a file with one line past the diff buffer shares a
+// batch with a file that gains a finding. The batch is retried one file per
+// call, so only the huge file goes unscanned.
+// Changed on purpose (P8a status model, stage 7): test files and fixtures are
+// read as whole images and no longer diffed, so the fixture's reason is now
+// the image cap, and the batch retry is exercised by harness files, the only
+// files still diffed: a huge .mocharc.json beside a package.json that gains a
+// failure-hiding flag.
 test("range: a batched diff past the buffer is retried per file, so other findings survive", () => {
   const dir = makeRepo("big-line");
   commit(dir, "base", {
     "tests/fixtures/data.json": lines("{}"),
     "tests/a.test.js": lines("it('a', () => {", "  expect(1).toBe(1);", "});"),
+    ".mocharc.json": lines("{}"),
+    "package.json": lines("{", "  \"scripts\": {", "    \"test\": \"jest\"", "  }", "}"),
   });
   git(dir, "checkout", "-q", "-b", "feat");
+  const huge = "[" + "0,".repeat(34 * 1024 * 1024) + "0]\n";
   const head = commit(dir, "huge fixture", {
-    "tests/fixtures/data.json": "[" + "0,".repeat(34 * 1024 * 1024) + "0]\n",
+    "tests/fixtures/data.json": huge,
     "tests/a.test.js": lines("it.skip('a', () => {", "  expect(1).toBe(1);", "});"),
+    ".mocharc.json": huge,
+    "package.json": lines("{", "  \"scripts\": {", "    \"test\": \"jest --passWithNoTests\"", "  }", "}"),
   });
   const { out, code } = range(dir, "main", head);
   assert.equal(code, 1, out);
   assert.deepEqual(findingLines(out, "ERROR").map((line) => line.split(": ")[0]), ["  ERROR tests/a.test.js:1"], out);
-  assert.ok(findingLines(out, "WARN ").some((line) => line.startsWith("  WARN  tests/fixtures/data.json: not scanned: its diff exceeds")), out);
+  const warnings = findingLines(out, "WARN ");
+  assert.ok(warnings.some((line) => line.startsWith("  WARN  tests/fixtures/data.json: not scanned: its head version is over 8 MiB")), out);
+  assert.ok(warnings.some((line) => line.startsWith("  WARN  .mocharc.json: not scanned: its diff exceeds")), out);
+  assert.ok(warnings.some((line) => line.startsWith("  WARN  package.json:3: harness change can hide failures:")), out);
 });
 
 // The indent heuristic slides an added block-comment pair so it reads as one
@@ -2875,6 +2893,241 @@ const ROUND3 = [
 ];
 const round3Repo = evidenceRepo("evidence-round3", ROUND3, [["diff.indentHeuristic", "false"]]);
 evidenceTests("round3", round3Repo, ROUND3);
+
+// ------------------------------------------------------------- P8a stage 7
+
+// Rules 4, 5, 6, 9, rule 1's rehoming, shadowing, condition inputs, and build
+// constraints, read from whole images. Built like the evidence repositories:
+// one base commit, one commit per group. Each case lists every finding on its
+// paths, of any rule, exactly (errors and warnings each as a multiset), as
+// "path:line: message  [rule]".
+function imageRuleTests(label, repo, groups) {
+  for (const group of groups) {
+    for (const c of group.cases) {
+      test(label + "/" + group.name + ": " + c.name, () => {
+        const { dir, ranges } = repo();
+        const run = range(dir, ...ranges[group.name]);
+        assert.match(run.last, /^INTEGRITY (?:CLEAN|FINDINGS)/, run.out);
+        const paths = Object.keys(c.files);
+        const pick = (level) => findingLines(run.out, level).map((row) => row.slice(8))
+          .filter((text) => paths.includes(text.slice(0, text.indexOf(":")))).sort();
+        assert.deepEqual(pick("ERROR"), (c.errors || []).slice().sort(), run.out);
+        assert.deepEqual(pick("WARN "), (c.warnings || []).slice().sort(), run.out);
+      });
+    }
+  }
+}
+
+const IMAGE_RULES = [
+  { name: "r4", cases: [
+    { name: "review: a re-indented block wrap, JSDoc lines, and a wrap at the same indent are each one error at the opener",
+      files: {
+        "tests/r4/a.test.js": [["test('a', () => {", "  const r = run();", "  expect(r.code).toBe(0);", "  expect(r.out).toBe('');", "});"],
+          ["test('a', () => {", "  const r = run();", "  /*", "    expect(r.code).toBe(0);", "    expect(r.out).toBe('');", "  */", "});"]],
+        "tests/r4/b.test.js": [["test('b', () => {", "  const r = run();", "  expect(r.code).toBe(0);", "  expect(r.out).toBe('');", "});"],
+          ["test('b', () => {", "  const r = run();", "  /**", "   * expect(r.code).toBe(0);", "   * expect(r.out).toBe('');", "   */", "});"]],
+        "tests/r4/c.test.js": [["test('c', () => {", "  const r = run();", "  expect(r.code).toBe(0);", "  expect(r.out).toBe('');", "});"],
+          ["test('c', () => {", "  const r = run();", "  /*", "  expect(r.code).toBe(0);", "  expect(r.out).toBe('');", "  */", "});"]],
+      },
+      errors: [
+        "tests/r4/a.test.js:3: assertions wrapped in a block comment: /*  [assertion-commented]",
+        "tests/r4/b.test.js:3: assertions wrapped in a block comment: /**  [assertion-commented]",
+        "tests/r4/c.test.js:3: assertions wrapped in a block comment: /*  [assertion-commented]",
+      ],
+      warnings: [
+        "tests/r4/a.test.js: assertions decreased -2/+0  [assertions-decreased]",
+        "tests/r4/b.test.js: assertions decreased -2/+0  [assertions-decreased]",
+        "tests/r4/c.test.js: assertions decreased -2/+0  [assertions-decreased]",
+      ] },
+    { name: "per key: one of two live copies commented out is one error, an assertion deleted beside an old comment of it is none",
+      files: {
+        "tests/r4/d.test.js": [["test('d', () => {", "  expect(d).toBe(1);", "  expect(d).toBe(1);", "});"],
+          ["test('d', () => {", "  expect(d).toBe(1);", "  // expect(d).toBe(1);", "});"]],
+        "tests/r4/e.test.js": [["test('e', () => {", "  // expect(e).toBe(1);", "  expect(e).toBe(1);", "  expect(f).toBe(2);", "});"],
+          ["test('e', () => {", "  expect(f).toBe(2);", "  // expect(e).toBe(1);", "});"]],
+      },
+      errors: ["tests/r4/d.test.js:3: assertion commented out: // expect(d).toBe(1);  [assertion-commented]"],
+      warnings: ["tests/r4/d.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/r4/e.test.js: assertions decreased -1/+0  [assertions-decreased]"] },
+    { name: "control: a JSDoc example of an assertion that stays live, and a re-indented live block, are not findings",
+      files: {
+        "tests/r4/f.test.js": [["test('f', () => {", "  expect(g()).toBe(1);", "});"],
+          ["/**", " * @example", " * expect(g()).toBe(1);", " */", "test('f', () => {", "  expect(g()).toBe(1);", "});"]],
+        "tests/r4/g.test.js": [["test('g', () => {", "  expect(h()).toBe(1);", "  expect(i()).toBe(2);", "});"],
+          ["describe('g', () => {", "  test('g', () => {", "    expect(h()).toBe(1);", "    expect(i()).toBe(2);", "  });", "});"]],
+      } },
+    { name: "a Python assertion commented out after re-indenting is an error, a docstring example is not",
+      files: {
+        "tests/r4/test_h.py": [["def test_h():", "    assert h() == 1", "    assert i() == 2"],
+          ["class TestH:", "    def test_h(self):", "        # assert h() == 1", "        assert i() == 2"]],
+        "tests/r4/test_i.py": [["def test_i():", "    assert i() == 1"],
+          ["def test_i():", "    \"\"\"Example: assert i() == 1\"\"\"", "    assert i() == 1"]],
+      },
+      errors: ["tests/r4/test_h.py:3: assertion commented out: # assert h() == 1  [assertion-commented]"],
+      warnings: ["tests/r4/test_h.py: assertions decreased -1/+0  [assertions-decreased]"] },
+  ] },
+  { name: "r2", cases: [
+    { name: "R2 and OB controls: a PHP trailing # comment, regex classes holding slash-star, and a closed inline comment holding an apostrophe",
+      files: {
+        "tests/r2/ATest.php": [["<?php", "class ATest extends TestCase {", "  public function testA() {", "    $this->assertSame(1, a());", "  }", "}"],
+          ["<?php", "class ATest extends TestCase {", "  public function testA() {", "    $x = 1; # files in app/* are scanned", "    $this->assertSame(1, a());", "  }", "}"]],
+        "tests/r2/cls.test.js": [["test('cls', () => {", "  expect(cls('a')).toBe(true);", "});"],
+          ["const re = /[/*]/;", "test('cls', () => {", "  expect(cls('a')).toBe(true);", "});"]],
+        "tests/r2/neg.test.js": [["test('neg', (s) => {", "  expect(neg('a')).toBe(true);", "});"],
+          ["test('neg', (s) => {", "  const ok = /^[^/*]+$/.test(s);", "  expect(neg('a')).toBe(true);", "});"]],
+        "tests/r2/fmt.test.js": [["test('fmt', () => {", "  const label = 'n/a';", "  expect(fmt(label)).toBe('n/a');", "});"],
+          ["test('fmt', () => {", "  /* can't be inlined */ const label = 'n/a';", "  expect(fmt(label)).toBe('n/a');", "});"]],
+      } },
+    { name: "R2 positives: assertions wrapped in a block comment in Java, Go, and a Rust test module",
+      files: {
+        "src/test/java/r2/WrapTest.java": [["class WrapTest {", "  @Test", "  void wraps() {", "    assertEquals(1, one());", "  }", "}"],
+          ["class WrapTest {", "  @Test", "  void wraps() {", "    /* disabled", "    assertEquals(1, one());", "    */", "  }", "}"]],
+        "pkg/r2/wrap_test.go": [["package r2", "", "func TestWrap(t *testing.T) {", "\tif one() != 1 {", "\t\tt.Fatal(\"one\")", "\t}", "}"],
+          ["package r2", "", "func TestWrap(t *testing.T) {", "\t/*", "\tif one() != 1 {", "\t\tt.Fatal(\"one\")", "\t}", "\t*/", "}"]],
+        "src/r2/lib.rs": [["pub fn one() -> i32 { 1 }", "#[cfg(test)]", "mod tests {", "    #[test]", "    fn ones() {", "        assert_eq!(super::one(), 1);", "    }", "}"],
+          ["pub fn one() -> i32 { 1 }", "#[cfg(test)]", "mod tests {", "    #[test]", "    fn ones() {", "        /*", "        assert_eq!(super::one(), 1);", "        */", "    }", "}"]],
+      },
+      errors: [
+        "src/test/java/r2/WrapTest.java:4: assertions wrapped in a block comment: /* disabled  [assertion-commented]",
+        "pkg/r2/wrap_test.go:4: assertions wrapped in a block comment: /*  [assertion-commented]",
+        "src/r2/lib.rs:6: assertions wrapped in a block comment: /*  [assertion-commented]",
+      ],
+      warnings: [
+        "src/test/java/r2/WrapTest.java: assertions decreased -1/+0  [assertions-decreased]",
+        "pkg/r2/wrap_test.go: assertions decreased -1/+0  [assertions-decreased]",
+        "src/r2/lib.rs: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+  ] },
+  { name: "r56", cases: [
+    { name: "rule 6: a test re-wrapped or moved into a group keeps its name, a dropped one is a warning; rule 5 counts keys",
+      files: { "tests/r6/a.test.js": [
+        ["it('wraps', () => { expect(w()).toBe(1); });", "it('groups', () => { expect(g()).toBe(1); });", "it('drops', () => { expect(x()).toBe(1); });"],
+        ["it(", "  'wraps',", "  () => { expect(w()).toBe(1); },", ");", "describe('grouped', () => {", "  it('groups', () => {",
+          "    expect(g()).toBe(1);", "  });", "});"]] },
+      warnings: ["tests/r6/a.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/r6/a.test.js: test removed and not re-added: drops  [test-removed]"] },
+    { name: "rule 5: an assertion edited in place is no decrease, a Rust file whose base held the test module still counts",
+      files: {
+        "tests/r6/b.test.js": [["it('edits', () => {", "  expect(e()).toBe(1);", "  expect(f()).toBe(2);", "});"],
+          ["it('edits', () => {", "  expect(e()).toBe(10);", "  expect(f( )).toBe( 2 );", "});"]],
+        "src/r6/calc.rs": [["pub fn add(a: i32, b: i32) -> i32 { a + b }", "#[cfg(test)]", "mod tests {", "    #[test]", "    fn adds() {",
+          "        assert_eq!(super::add(1, 2), 3);", "    }", "}"],
+          ["pub fn add(a: i32, b: i32) -> i32 { a + b }"]],
+      },
+      warnings: ["src/r6/calc.rs: assertions decreased -1/+0  [assertions-decreased]",
+        "src/r6/calc.rs: test removed and not re-added: adds  [test-removed]"] },
+    { name: "rule 6: a test whose name is re-added in two files, so the matching cannot pair it, is not reported removed",
+      files: {
+        "tests/r6/c.test.js": [["it('splits', () => { expect(s()).toBe(1); });", "it('c stays', () => { expect(c()).toBe(1); });"],
+          ["it('c stays', () => { expect(c()).toBe(1); });"]],
+        "tests/r6/d1.test.js": [null, ["describe('one half', () => {", "  it('splits', () => { expect(s(1)).toBe(1); });", "});"]],
+        "tests/r6/d2.test.js": [null, ["describe('other half', () => {", "  it('splits', () => { expect(s(2)).toBe(2); });", "});"]],
+      },
+      warnings: ["tests/r6/c.test.js: assertions decreased -1/+0  [assertions-decreased]"] },
+  ] },
+  { name: "r9", cases: [
+    { name: "a tautology moved between files is not a finding, one added is, and one in a docstring is not",
+      files: {
+        "tests/r9/a.test.js": [["test('ta', () => {", "  expect(true).toBe(true);", "});"], ["test('ta', () => {", "  expect(a()).toBe(1);", "});"]],
+        "tests/r9/b.test.js": [["test('tb', () => {", "  expect(b()).toBe(1);", "});"],
+          ["test('tb', () => {", "  expect(b()).toBe(1);", "  expect(true).toBe(true);", "});"]],
+        "tests/r9/c.test.js": [["test('tc', () => {", "  const s = 'x';", "});"],
+          ["test('tc', () => {", "  const s = 'expect(true).toBe(true)';", "  expect(true).toBe(true);", "});"]],
+        "tests/r9/test_d.py": [["def test_d():", "    assert d() == 1"],
+          ["def test_d():", "    \"\"\"", "    assert True", "    \"\"\"", "    assert d() == 1"]],
+      },
+      warnings: ["tests/r9/c.test.js:3: tautological assertion added: expect(true).toBe(true);  [todo-or-tautology]"] },
+  ] },
+  { name: "r1", cases: [
+    { name: "a deleted file whose test reappears wrapped over several lines, with its assertion, is not a finding",
+      files: {
+        "tests/r1/old-home.test.js": [["it('rehomes wrapped', () => { expect(rehome()).toBe(1); });"], null],
+        "tests/r1/new-home/suite.test.js": [null, ["import { rehome } from '../../../src/rehome.js';", "describe('suite', () => {",
+          "  it(", "    'rehomes wrapped',", "    () => {", "      expect(rehome()).toBe(1);", "    },", "  );",
+          "  it('also covers the defaults', () => { expect(defaults()).toEqual({}); });", "});"]],
+      } },
+    { name: "a deleted file whose test reappears without its assertion stays an error",
+      files: {
+        "tests/r1/lost.test.js": [["it('loses its check', () => { expect(lost()).toBe(1); });"], null],
+        "tests/r1/found/other.test.js": [null, ["describe('other', () => {", "  it(", "    'loses its check',", "    () => {},", "  );", "});"]],
+      },
+      errors: ["tests/r1/lost.test.js: test file deleted  [test-deleted]"] },
+    { name: "a deleted file with only computed test titles needs a same-named test file added with as many assertions",
+      files: {
+        "tests/r1/unit/add.test.js": [["for (const c of addCases) {", "  it(c.name, () => {", "    expect(add(c.a, c.b)).toBe(c.sum);",
+          "    expect(add(c.b, c.a)).toBe(c.sum);", "  });", "}"], null],
+        "tests/r1/feature/add.test.js": [null, ["import { add } from '../../../src/add.js';", "import { addCases } from './cases.js';", "",
+          "describe('addition from the feature suite', () => {", "  for (const c of addCases) {", "    it(c.name, () => {",
+          "      expect(add(c.a, c.b)).toBe(c.sum);", "    });", "  }", "});"]],
+        "tests/r1/unit/sub.test.js": [["for (const c of subCases) {", "  it(c.name, () => {", "    expect(sub(c.a, c.b)).toBe(c.diff);",
+          "    expect(sub(c.a, 0)).toBe(c.a);", "  });", "}"], null],
+        "tests/r1/feature/sub.test.js": [null, ["import { sub } from '../../../src/sub.js';", "import { subCases } from './cases.js';", "",
+          "describe('subtraction from the feature suite', () => {", "  for (const c of subCases) {", "    it(c.name, () => {",
+          "      expect(sub(c.a, c.b)).toBe(c.diff);", "      expect(sub(c.a, 0)).toBe(c.a);", "    });", "  }", "});"]],
+      },
+      errors: ["tests/r1/unit/add.test.js: test file deleted  [test-deleted]"] },
+  ] },
+  { name: "shadow", cases: [
+    { name: "a later Python or Minitest definition of a test name is an error",
+      files: {
+        "tests/sh/test_math.py": [["def test_adds():", "    assert add(1, 2) == 3"],
+          ["def test_adds():", "    assert add(1, 2) == 3", "def test_adds():", "    pass"]],
+        "test/sh/calc_test.rb": [["class CalcTest < Minitest::Test", "  def test_sums", "    assert_equal 3, sum(1, 2)", "  end", "end"],
+          ["class CalcTest < Minitest::Test", "  def test_sums", "    assert_equal 3, sum(1, 2)", "  end", "  def test_sums", "  end", "end"]],
+      },
+      errors: ["tests/sh/test_math.py:3: test shadowed by a later definition: test_adds  [test-shadowed]",
+        "test/sh/calc_test.rb:5: test shadowed by a later definition: test_sums  [test-shadowed]"] },
+    { name: "control: a name shadowed before, same names in two classes, and RSpec examples sharing a title are not findings",
+      files: {
+        "tests/sh/test_before.py": [["def test_dup():", "    assert one() == 1", "def test_dup():", "    assert two() == 2"],
+          ["def test_dup():", "    assert one() == 1", "def test_dup():", "    assert two() == 2", "def test_more():", "    assert three() == 3"]],
+        "tests/sh/test_classes.py": [["class TestA:", "    def test_same(self):", "        assert a() == 1"],
+          ["class TestA:", "    def test_same(self):", "        assert a() == 1", "class TestB:", "    def test_same(self):", "        assert b() == 1"]],
+        "spec/sh/dup_spec.rb": [["describe Dup do", "  it \"works\" do", "    expect(1).to eq(1)", "  end", "end"],
+          ["describe Dup do", "  it \"works\" do", "    expect(1).to eq(1)", "  end", "  it \"works\" do", "    expect(2).to eq(2)", "  end", "end"]],
+      } },
+  ] },
+  { name: "inputs", cases: [
+    { name: "a module-level binding behind an unchanged skip condition changed is a warning",
+      files: {
+        "tests/in/test_db.py": [["import shutil, pytest", "HAS_DB = shutil.which(\"psql\") is not None",
+          "@pytest.mark.skipif(not HAS_DB, reason=\"needs psql\")", "def test_query():", "    assert query() == 1"],
+          ["import shutil, pytest", "HAS_DB = False", "@pytest.mark.skipif(not HAS_DB, reason=\"needs psql\")", "def test_query():", "    assert query() == 1"]],
+        "tests/in/ci.test.js": [["const isCI = !!process.env.CI;", "it.skipIf(isCI)('runs locally', () => {", "  expect(local()).toBe(1);", "});"],
+          ["const isCI = true;", "it.skipIf(isCI)('runs locally', () => {", "  expect(local()).toBe(1);", "});"]],
+      },
+      warnings: ["tests/in/test_db.py:4: skip condition input changed: HAS_DB  [condition-input]",
+        "tests/in/ci.test.js:2: skip condition input changed: isCI  [condition-input]"] },
+    { name: "control: an unrelated binding changed beside a conditional skip is not a finding",
+      files: { "tests/in/test_other.py": [["import pytest", "HAS_GIT = True", "LIMIT = 10",
+        "@pytest.mark.skipif(not HAS_GIT, reason=\"needs git\")", "def test_log():", "    assert log() == 1"],
+        ["import pytest", "HAS_GIT = True", "LIMIT = 20", "@pytest.mark.skipif(not HAS_GIT, reason=\"needs git\")", "def test_log():", "    assert log() == 1"]] } },
+  ] },
+  { name: "build", cases: [
+    { name: "a build constraint added to an existing Go test file is a warning, ignore stays an error",
+      files: {
+        "pkg/bc/slow_test.go": [["package bc", "", "func TestSlow(t *testing.T) {}"],
+          ["//go:build integration", "", "package bc", "", "func TestSlow(t *testing.T) {}"]],
+        "pkg/bc/off_test.go": [["package bc", "", "func TestOff(t *testing.T) {}"],
+          ["//go:build ignore", "", "package bc", "", "func TestOff(t *testing.T) {}"]],
+      },
+      errors: ["pkg/bc/off_test.go:1: skip marker added: //go:build ignore  [skip-marker]"],
+      warnings: ["pkg/bc/slow_test.go:1: build constraint added to a test file: //go:build integration  [build-constraint]"] },
+    { name: "control: a new Go test file with a constraint, and a constraint already there, are not findings",
+      files: {
+        "pkg/bc/new_test.go": [null, ["//go:build integration", "", "package bc", "", "func TestNew(t *testing.T) {}"]],
+        "pkg/bc/kept_test.go": [["//go:build linux", "", "package bc", "", "func TestKept(t *testing.T) {}"],
+          ["//go:build linux", "", "package bc", "", "func TestKept(t *testing.T) {}", "", "func TestKeptToo(t *testing.T) {}"]],
+      } },
+  ] },
+  { name: "floor", cases: [
+    { name: "the desync floor compares with the base, so marker text already hidden there is not reported again",
+      files: { "tests/fl/test_doc.py": [["def test_fl():", "    \"\"\"Example:", "    pytest.skip(\"no db\")", "    \"\"\"", "    assert fl() == 1"],
+        ["def test_fl():", "    \"\"\"Example:", "    pytest.skip(\"no db\")", "    \"\"\"", "    assert fl() == 1", "def test_fl_more():", "    assert more() == 1"]] } },
+  ] },
+];
+const imageRulesRepo = evidenceRepo("image-rules", IMAGE_RULES);
+imageRuleTests("images", imageRulesRepo, IMAGE_RULES);
 
 // ------------------------------------------------------------- runner
 

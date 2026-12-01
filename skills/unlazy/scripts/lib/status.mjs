@@ -37,12 +37,19 @@
 //    remaining pre marker of its kind on a gone test in the same file (a
 //    retitle), when that file lost no test that ran unmarked before. What is
 //    left is an error, or a warning for todo.
+// 5. A matched test whose status is conditional on both sides with the same
+//    condition set, where a module-level binding of a name the condition reads
+//    differs between the images, is a warning (`skip condition input
+//    changed: NAME`). Within one file a binding added or removed counts as a
+//    change; across files only one bound on both sides and changed does, so a
+//    test moved to a file that imports the name is not reported.
 
 const KINDS = ["skip", "focus", "todo"];
 const LABEL = { skip: "skip marker added", focus: "focus marker added", todo: "todo marker added" };
 const CHANGED = { skip: "skip condition changed", focus: "focus condition changed", todo: "todo condition changed" };
 const RULE = { skip: "skip-marker", focus: "focus-marker", todo: "todo-marker" };
 const VERB = { skip: "skipped", focus: "focused", todo: "marked todo" };
+const INPUT = { skip: "skip condition input changed", focus: "focus condition input changed", todo: "todo condition input changed" };
 const NONE = 0;
 const CONDITIONAL = 1;
 const UNCONDITIONAL = 2;
@@ -132,6 +139,11 @@ class Image {
     return result;
   }
 
+  binding(name) {
+    const { bindings } = this.m;
+    return bindings && Object.prototype.hasOwnProperty.call(bindings, name) ? bindings[name] : undefined;
+  }
+
   // A marker's owner for pairing and for telling an unchanged marker: the
   // qualified name of the scope it acts on, the module, or, with no named
   // owner, the model's key (its code and its enclosing line).
@@ -163,6 +175,18 @@ function push(map, key, value) {
 }
 
 const sameSet = (a, b) => a.size === b.size && [...a].every((value) => b.has(value));
+
+// The names a condition reads: identifiers outside its strings (kept as JSON
+// text) that are not a member after a dot.
+const CONDITION_STRING = /"(?:[^"\\]|\\.)*"/g;
+const CONDITION_NAME = /(?<![\w$.])[A-Za-z_$][\w$]*/g;
+function conditionNames(conditions) {
+  const names = new Set();
+  for (const condition of conditions) {
+    for (const name of condition.replace(CONDITION_STRING, "\"\"").match(CONDITION_NAME) || []) names.add(name);
+  }
+  return names;
+}
 
 export function compare(files) {
   const images = files.map((file) => ({
@@ -299,6 +323,29 @@ export function compare(files) {
     }
   }
   findings.push(...atMarker.values());
+
+  // Rule 5: an unchanged condition whose module-level inputs changed.
+  const inputs = new Map();
+  for (const pair of matched) {
+    const before = images[pair.pre.file].pre;
+    const after = images[pair.post.file].post;
+    const sameFile = pair.pre.file === pair.post.file;
+    for (const kind of KINDS) {
+      const was = before.status(pair.pre.test, kind);
+      const now = after.status(pair.post.test, kind);
+      if (was.rank !== CONDITIONAL || now.rank !== CONDITIONAL || !sameSet(was.conditions, now.conditions)) continue;
+      for (const name of conditionNames(now.conditions)) {
+        const old = before.binding(name);
+        const fresh = after.binding(name);
+        const changed = sameFile ? old !== fresh : old !== undefined && fresh !== undefined && old !== fresh;
+        const key = pair.post.file + "\0" + kind + "\0" + name;
+        if (!changed || inputs.has(key)) continue;
+        inputs.set(key, { file: pair.post.file, level: "warning", rule: "condition-input",
+          line: after.m.decls[pair.post.test].line, message: INPUT[kind] + ": " + name });
+      }
+    }
+  }
+  findings.push(...inputs.values());
   for (const item of atTest.values()) {
     const names = item.tests.slice(0, MAX_NAMED).map((decl) => decl.qname || decl.name);
     const more = item.tests.length > MAX_NAMED ? " and " + (item.tests.length - MAX_NAMED) + " more" : "";

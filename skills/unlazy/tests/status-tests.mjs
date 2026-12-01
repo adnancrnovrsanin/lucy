@@ -601,6 +601,49 @@ cases("vocabulary", [
   },
 ]);
 
+// ------------------------------------------------------------- condition inputs
+
+cases("inputs", [
+  {
+    name: "a module-level binding read by an unchanged condition changed is a warning at the test head",
+    files: [{ path: "tests/test_db.py",
+      pre: ["import shutil, pytest", "HAS_DB = shutil.which(\"psql\") is not None", "@pytest.mark.skipif(not HAS_DB, reason=\"x\")", "def test_q():", "    assert q() == 1"],
+      post: ["import shutil, pytest", "HAS_DB = False", "@pytest.mark.skipif(not HAS_DB, reason=\"x\")", "def test_q():", "    assert q() == 1"] }],
+    expect: ["warning tests/test_db.py:4 skip condition input changed: HAS_DB"],
+  },
+  {
+    name: "a guard input changed for a JS statement skip, a property name, and a string are told apart",
+    files: [{ path: "tests/a.test.js",
+      pre: ["const env = load();", "const CI = 1;", "it('a', function () {", "  if (env.CI && mode === \"CI\") this.skip();", "});"],
+      post: ["const env = loadOther();", "const CI = 2;", "it('a', function () {", "  if (env.CI && mode === \"CI\") this.skip();", "});"] }],
+    expect: ["warning tests/a.test.js:3 skip condition input changed: env"],
+  },
+  {
+    name: "a binding removed from the file is a change; one only in another file after a move is not",
+    files: [
+      { path: "tests/test_rm.py",
+        pre: ["import pytest", "SLOW = os.environ.get(\"SLOW\")", "@pytest.mark.skipif(SLOW, reason=\"x\")", "def test_rm():", "    pass"],
+        post: ["import pytest", "from cfg import SLOW", "@pytest.mark.skipif(SLOW, reason=\"x\")", "def test_rm():", "    pass"] },
+      { path: "tests/test_from.py",
+        pre: ["import pytest", "FAST = 1", "@pytest.mark.skipif(FAST, reason=\"x\")", "def test_moves():", "    pass", "def test_from_stays():", "    pass"],
+        post: ["import pytest", "def test_from_stays():", "    pass"] },
+      { path: "tests/test_to.py",
+        pre: ["def test_to_stays():", "    pass"],
+        post: ["import pytest", "from cfg import FAST", "@pytest.mark.skipif(FAST, reason=\"x\")", "def test_moves():", "    pass", "def test_to_stays():", "    pass"] },
+    ],
+    expect: ["warning tests/test_rm.py:4 skip condition input changed: SLOW"],
+  },
+  {
+    name: "control: unchanged inputs, an unconditional status, and a changed condition give no input warning",
+    files: [{ path: "tests/test_ok.py",
+      pre: ["import pytest", "A = 1", "B = 1", "@pytest.mark.skipif(A, reason=\"x\")", "def test_ok():", "    pass",
+        "@pytest.mark.skip(reason=\"x\")", "def test_always():", "    pass"],
+      post: ["import pytest", "A = 1", "B = 2", "@pytest.mark.skipif(A, reason=\"x\")", "def test_ok():", "    pass",
+        "@pytest.mark.skip(reason=\"x\")", "def test_always():", "    pass"] }],
+    expect: [],
+  },
+]);
+
 // ------------------------------------------------------------- engine contract
 
 test("contract: matched, gone and fresh tests are returned", () => {

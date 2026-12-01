@@ -568,18 +568,16 @@ function headerPath(raw) {
   return text.replace(/^[ab]\//, "");
 }
 
-// -U0 patch text to Map(path -> { added: [{ n, text, hunk }], removed: [text],
-// removedHunk: [hunk] }), keyed by the post-image path (the pre-image path for
-// a deletion). hunk numbers the @@ blocks within the file.
+// -U0 patch text to Map(path -> { added: [{ n, text }], removed: [text] }),
+// keyed by the post-image path (the pre-image path for a deletion).
 function parsePatch(text, hunks) {
   let section = null;
   let removedLeft = 0;
   let addedLeft = 0;
   let newLine = 0;
-  let hunkId = 0;
   const target = () => {
     const key = section.newPath || section.oldPath;
-    if (!hunks.has(key)) hunks.set(key, { added: [], removed: [], removedHunk: [] });
+    if (!hunks.has(key)) hunks.set(key, { added: [], removed: [] });
     return hunks.get(key);
   };
   for (const raw of text.split("\n")) {
@@ -589,12 +587,11 @@ function parsePatch(text, hunks) {
       if (line.startsWith("-") && removedLeft) {
         removedLeft--;
         file.removed.push(line.slice(1));
-        file.removedHunk.push(hunkId);
         continue;
       }
       if (line.startsWith("+") && addedLeft) {
         addedLeft--;
-        file.added.push({ n: newLine, text: line.slice(1), hunk: hunkId });
+        file.added.push({ n: newLine, text: line.slice(1) });
         newLine++;
         continue;
       }
@@ -610,14 +607,13 @@ function parsePatch(text, hunks) {
       }
       removedLeft = addedLeft = 0;
     }
-    if (line.startsWith("diff --git ")) { section = { oldPath: null, newPath: null }; hunkId = 0; continue; }
+    if (line.startsWith("diff --git ")) { section = { oldPath: null, newPath: null }; continue; }
     if (!section) continue;
     if (line.startsWith("\\")) continue;
     if (line.startsWith("--- ")) { section.oldPath = headerPath(line.slice(4)); continue; }
     if (line.startsWith("+++ ")) { section.newPath = headerPath(line.slice(4)); continue; }
     const hunk = line.match(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
     if (hunk) {
-      hunkId++;
       removedLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
       newLine = Number(hunk[2]);
       addedLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
@@ -784,33 +780,41 @@ const FOCUS_PATTERNS = [
 // self.assert*, assert_eq!, assert!, and .NET Assert.*.
 const ASSERT_SOURCE = String.raw`(?<![\w$])(?:assert(?:_\w+)?!\s*\(|assert\w*\s*\(|assert\.\w+\s*\(|Assert\.\w+\s*[<(]|assert\s+(?![=:(])\S|expect\s*\(|t\.(?:Error|Errorf|Fatal|Fatalf)\s*\()`;
 const ASSERT_SHAPE = new RegExp(ASSERT_SOURCE, "g");
-const ASSERT_START = new RegExp(ASSERT_SOURCE);
-const COMMENTED = /^\s*(?:\/\/+|#+(?![[!])|\/\*+)\s*(.*?)\s*(?:\*\/\s*)?$/;
-const COMMENT_LINE = /^\s*(?:\/\/|#(?![[!])|\/\*|\*\s)/;
-const assertionCount = (text) => (COMMENT_LINE.test(text) ? 0 : (text.match(ASSERT_SHAPE) || []).length);
-// A line that opens a block comment and does not close it, outside strings
-// and line comments, in a language that has /* */ comments. A slash-star after
-// a backslash is part of a regex (/a\/*/, /\/*$/), and "/*/" counts as closed.
-const BLOCK_COMMENT_EXT = /^(?:[cm]?[jt]sx?|java|kts?|groovy|scala|cs|go|rs|c|cc|cpp|h|hpp|php|swift|dart|vue|svelte)$/;
-function opensBlock(path, text) {
-  if (!BLOCK_COMMENT_EXT.test(extension(path))) return false;
-  const code = blankStrings(text);
-  if (/^\s*#/.test(code)) return false;
-  let at = -1;
-  for (let k = code.indexOf("/*"); k >= 0; k = code.indexOf("/*", k + 1)) if (code[k - 1] !== "\\") at = k;
-  if (at < 0 || code.slice(0, at).includes("//")) return false;
-  return !code.slice(at + 1).includes("*/");
-}
 const RUST_TESTS = /#\[\s*(?:cfg\s*\(\s*test\s*\)|(?:\w+::)*test\s*\])/;
 
-// The assertion on a line, from its first assertion shape, without a trailing
-// comment or semicolon: "  expect(a).toBe(1);" and "// TODO: expect(a).toBe(1)"
-// give the same key.
-function assertionKey(text) {
-  const start = text.search(ASSERT_START);
-  if (start < 0) return null;
-  const rest = text.slice(start).replace(/\s+(?:\/\/|#).*$/, (tail) => (/["'`]/.test(tail) ? tail : ""));
-  return normalize(rest).replace(/\s*;$/, "");
+// Whitespace removed except one space between two word characters, so a
+// formatter's re-spacing gives the same key.
+const squeeze = (text) => text.replace(/\s+/g, " ").trim().replace(/(?<=[^\w$]) | (?=[^\w$])/g, "");
+
+// One key per assertion shape in a line of code or comment text: the shape
+// up to the `;` that ends its statement, or up to a bracket that closes one
+// opened before it ("it('a', () => { expect(a).toBe(1); });" gives
+// "expect(a).toBe(1)"). Strings arrive blanked to "", as the tokenizer leaves
+// them, so a commented copy and a live one compare alike.
+function assertionKeys(text) {
+  const keys = [];
+  ASSERT_SHAPE.lastIndex = 0;
+  for (let match = ASSERT_SHAPE.exec(text); match; match = ASSERT_SHAPE.exec(text)) {
+    let depth = 0;
+    let end = match.index;
+    for (; end < text.length; end++) {
+      const c = text[end];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") { if (--depth < 0) break; }
+      else if (c === ";" && depth === 0) break;
+    }
+    keys.push(squeeze(text.slice(match.index, end)));
+  }
+  return keys;
+}
+// A template literal's holes follow its "" in tokenized code; a blanked
+// comment shows the template as "" alone.
+const liveText = (code) => code.replace(/""(?:\$\{[^{}]*\})+/g, "\"\"");
+// Comment text as an assertion would read: a doc comment's leading `*`
+// removed, a trailing comment cut, strings blanked as the tokenizer does.
+function commentText(comment) {
+  const text = comment.replace(/^\*+\s*/, "").replace(/\s+(?:\/\/|#).*$/, (tail) => (/["'`]/.test(tail) ? tail : ""));
+  return blankStrings(text);
 }
 
 // The line-local marker vocabulary. Markers themselves come from whole images
@@ -829,18 +833,16 @@ const MARKER_RULES = [
   { applies: (path, test) => test, patterns: TODO_PATTERNS },
 ];
 
-// Rules still read from the diff's added lines: tautologies (rule 9) and
-// harness flags (rule 8).
+// Rule 9: tautological assertions, matched on a line's tokenized code.
+const TAUTOLOGIES = [
+  new RegExp(B + String.raw`expect\(\s*true\s*\)\.toBe\(\s*true\s*\)`),
+  /^\s*assert\s+True\s*$/,
+  new RegExp(B + String.raw`(?:\w+\.)?assertTrue\(\s*true\s*\)`),
+  new RegExp(B + String.raw`assert!\(\s*true\s*\)`),
+];
+
+// The rule still read from the diff's added lines: harness flags (rule 8).
 const HUNK_RULES = [
-  {
-    level: "warning", id: "todo-or-tautology", label: "tautological assertion added", applies: (path, test) => test,
-    patterns: [
-      p(B + String.raw`expect\(\s*true\s*\)\.toBe\(\s*true\s*\)`),
-      p(String.raw`^\s*assert\s+True\s*(?:#.*)?$`),
-      p(B + String.raw`(?:\w+\.)?assertTrue\(\s*true\s*\)`),
-      p(B + String.raw`assert!\(\s*true\s*\)`),
-    ],
-  },
   {
     level: "warning", id: "harness-weakened", label: "harness change can hide failures", applies: (path) => isHarness(path), literal: true,
     patterns: [...[
@@ -887,9 +889,9 @@ const markerLine = (path) => {
   return (text) => matchRule(MARKER_RULES, path, test, text) !== null;
 };
 
-// Rules 8 and 9: added lines that match, net of the range's removed lines.
-// One identical removed line anywhere in the range excuses one added line (a
-// line moved between files), and each removed line excuses once.
+// Rule 8: harness lines added, net of the range's removed harness lines. One
+// identical removed line anywhere in the range excuses one added line (a line
+// moved between files), and each removed line excuses once.
 function netAdded(entries, hunks) {
   const removed = new Map();
   for (const file of hunks.values()) {
@@ -924,63 +926,67 @@ function isHarness(path) {
   return /^\.github\/workflows\/[^/]+$/.test(path) || path === "scripts/check-all.mjs";
 }
 
-// Test declaration names: it(, test(, xit(, and RSpec it "..." titles, def
-// test_, func Test, and the method that follows @Test, #[test], or a .NET
-// [Test], [Fact], [Theory], or [TestMethod] attribute, past any other
-// annotations on that line or the next few (@DisplayName("..."),
-// #[should_panic(...)]).
-const DECLARATIONS = [
-  /^\s*[xf]?(?:it|test|specify)(?:\.\w+)*\s*\(?\s*(['"`])(.*?)\1/,
-  /^\s*(?:async\s+)?def\s+(test\w*)/,
-  /^\s*func\s+(Test\w*)\s*\(/,
-];
-const ONE_ANNOTATION = String.raw`(?:@[\w.]+(?:\s*\([^)]*\))?|#\[[^\]]*\]|\[[^\]]*\])`;
-const ANNOTATION = new RegExp(String.raw`^\s*(?:` + ONE_ANNOTATION + String.raw`\s*)*?(?:@(?:Test|ParameterizedTest|RepeatedTest)\b(?:\s*\([^)]*\))?|#\[(?:\w+::)*test\]|\[\s*(?:Test|Fact|Theory|TestMethod)\b[^\]]*\])(.*)$`);
-const LEADING_ANNOTATIONS = new RegExp(String.raw`^\s*(?:` + ONE_ANNOTATION + String.raw`\s*)*`);
-const METHOD_NAME = /(?:fn\s+)?(\w+)\s*\(/;
-const ANNOTATION_LOOKAHEAD = 5;
-function annotatedName(rest, texts, hunkIds, i) {
-  let text = rest;
-  for (let j = i; j <= i + ANNOTATION_LOOKAHEAD; j++) {
-    if (j > i) {
-      if (j >= texts.length || (hunkIds && hunkIds[j] !== hunkIds[i])) return null;
-      text = blankStrings(texts[j]);
+// ------------------------------------------------------------- image summaries
+
+const count = (map, key, by = 1) => map.set(key, (map.get(key) || 0) + by);
+
+// What the assertion rules read from one image: the live assertion keys (a
+// multiset) and their total, every assertion key in comment text with the line
+// it sits on and the opener of the block comment it is in (0 for a line
+// comment or a block that opens and closes on one line), and the tautological
+// lines.
+function assertionFacts(scanned) {
+  const live = new Map();
+  let total = 0;
+  const commented = [];
+  const tautologies = [];
+  const blockSize = new Map();
+  for (const line of scanned.lines) if (line.block) count(blockSize, line.block);
+  scanned.lines.forEach((line, k) => {
+    if (line.code) {
+      for (const key of assertionKeys(liveText(line.code))) { count(live, key); total++; }
+      if (TAUTOLOGIES.some((re) => re.test(line.code))) {
+        tautologies.push({ n: k + 1, key: squeeze(line.code), text: scanned.raw[k].trim() });
+      }
     }
-    const stripped = text.replace(LEADING_ANNOTATIONS, "");
-    if (!stripped.trim()) continue;
-    const name = stripped.match(METHOD_NAME);
-    return name ? name[1] : null;
-  }
-  return null;
-}
-// The test declared starting at line i, or null. hunkIds, when given, keeps
-// the look-ahead past an annotation inside its hunk.
-function nameAt(texts, hunkIds, i) {
-  const text = texts[i];
-  const annotated = blankStrings(text).match(ANNOTATION);
-  if (annotated) return annotatedName(annotated[1], texts, hunkIds, i);
-  for (const form of DECLARATIONS) {
-    const match = text.match(form);
-    if (match) return match[match.length - 1];
-  }
-  return null;
-}
-function declarationNames(texts, hunkIds = null) {
-  return texts.map((text, i) => nameAt(texts, hunkIds, i)).filter((name) => name !== null);
+    if (!line.comment) return;
+    const keys = assertionKeys(commentText(line.comment));
+    if (!keys.length) return;
+    const opener = line.block && blockSize.get(line.block) > 1 ? line.block : 0;
+    const text = scanned.raw[k].trim();
+    const openerText = opener ? scanned.raw[opener - 1].trim() : null;
+    for (const key of keys) commented.push({ key, n: k + 1, opener, text, openerText });
+  });
+  return { live, total, commented, tautologies };
 }
 
-const countAssertions = (texts) => texts.reduce((sum, text) => sum + assertionCount(text), 0);
+// Test functions per scope in Python and Ruby, where a later def of a name
+// replaces the earlier one: scope and name to { name, count, line }, line
+// being the last definition's head.
+const DEF_HEAD = /^\s*(?:async\s+)?def\s/;
+function definitions(scanned, result) {
+  if (result.language !== "python" && result.language !== "ruby") return null;
+  const out = new Map();
+  for (const decl of result.decls) {
+    if (decl.kind !== "test" || !decl.name || !DEF_HEAD.test(scanned.lines[decl.line - 1].code)) continue;
+    const parent = decl.parent >= 0 ? result.decls[decl.parent] : null;
+    const key = (parent ? parent.qname || parent.name || "?" : "") + "\0" + decl.name;
+    const seen = out.get(key);
+    out.set(key, { name: decl.name, count: seen ? seen.count + 1 : 1, line: decl.line });
+  }
+  return out;
+}
 
 // What the rules read from a file's images, kept in place of the text: the
 // first line of a conftest.py that reaches into pytest, whether a Rust file
-// holds a test module in either image, the added block-comment openers that
-// wrap assertions already in the post-image, the declaration and marker model
-// of each image of a test or Rust file (lib/model.mjs), and the lines the
-// desync floor reports. An image whose scan ends inside a multi-line string or
-// comment is not scanned (note), and neither side of its file is modeled.
-const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, wrapped: [], models: null, hidden: [] });
-function summarize(entry, images, file, { committed, note }) {
-  const summary = { ...EMPTY_SUMMARY, wrapped: [], hidden: [] };
+// holds a test module in either image, and, for each image of a test or Rust
+// file, its declaration and marker model (lib/model.mjs), its assertion facts,
+// and its test definitions per scope; plus the lines the desync floor
+// reports. An image whose scan ends inside a multi-line string or comment is
+// not scanned (note), and neither side of its file is modeled.
+const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, models: null, facts: null, defs: null, hidden: [] });
+function summarize(entry, images, { committed, note }) {
+  const summary = { ...EMPTY_SUMMARY, hidden: [] };
   const { pre, post } = images;
   if (!images.preFailed && !images.postFailed) {
     const sides = [
@@ -997,9 +1003,15 @@ function summarize(entry, images, file, { committed, note }) {
     }
     if (open) note(open);
     else if (scans.pre || scans.post) {
-      summary.models = {
+      const models = {
         pre: scans.pre ? model(scans.pre, entry.oldPath) : null,
         post: scans.post ? model(scans.post, entry.path) : null,
+      };
+      summary.models = models;
+      summary.facts = { pre: scans.pre ? assertionFacts(scans.pre) : null, post: scans.post ? assertionFacts(scans.post) : null };
+      summary.defs = {
+        pre: scans.pre ? definitions(scans.pre, models.pre) : null,
+        post: scans.post ? definitions(scans.post, models.post) : null,
       };
       if (scans.post) summary.hidden = desyncFloor(scans.pre, scans.post, markerLine(entry.path));
     }
@@ -1010,26 +1022,82 @@ function summarize(entry, images, file, { committed, note }) {
     if (at >= 0) summary.conftestHook = { n: at + 1, text: rows[at].trim() };
   }
   if (isRust(entry.path)) summary.rustTests = RUST_TESTS.test(pre || "") || RUST_TESTS.test(post || "");
-  if (file && post !== null) summary.wrapped = wrappedOpeners(entry.path, file, post);
   return summary;
 }
 
-// An added line that opens a block comment over assertions that were already
-// there. A removed opener in the same hunk is an edit to an existing comment.
-function wrappedOpeners(path, file, post) {
-  const removedOpeners = new Set(file.removedHunk.filter((hunk, i) => opensBlock(path, file.removed[i])));
-  const openers = file.added.filter((line) => opensBlock(path, line.text) && !removedOpeners.has(line.hunk));
-  if (!openers.length) return [];
-  const rows = post.split(/\r?\n/);
-  const addedAt = new Set(file.added.map((line) => line.n));
-  return openers.filter((line) => {
-    let wrapped = 0;
-    for (let k = line.n; k < rows.length; k++) {
-      const end = rows[k].indexOf("*/");
-      if (!addedAt.has(k + 1)) wrapped += assertionCount(end >= 0 ? rows[k].slice(0, end) : rows[k]);
-      if (end >= 0) break;
+// Rule 4: per assertion key, min(rise in comment occurrences, fall in live
+// occurrences) commented-out assertions. The comment lines the base did not
+// hold are blamed first. Lines in one block comment over several lines are
+// reported once, at its opener; a line comment or a one-line block per line.
+function commentedOut(pre, post) {
+  if (!pre) return [];
+  const before = new Map();
+  const beforeLines = new Map();
+  for (const item of pre.commented) { count(before, item.key); count(beforeLines, item.key + "\0" + item.text); }
+  const byKey = new Map();
+  for (const item of post.commented) {
+    if (!byKey.has(item.key)) byKey.set(item.key, []);
+    byKey.get(item.key).push(item);
+  }
+  const picked = [];
+  for (const [key, list] of byKey) {
+    const rise = list.length - (before.get(key) || 0);
+    const fall = (pre.live.get(key) || 0) - (post.live.get(key) || 0);
+    const n = Math.min(rise, fall);
+    if (n <= 0) continue;
+    const fresh = [];
+    const old = [];
+    for (const item of list) {
+      const id = key + "\0" + item.text;
+      if (beforeLines.get(id)) { count(beforeLines, id, -1); old.push(item); } else fresh.push(item);
     }
-    return wrapped > 0;
+    picked.push(...fresh.concat(old).slice(0, n));
+  }
+  const out = new Map();
+  for (const item of picked.sort((a, b) => a.n - b.n)) {
+    const id = item.opener ? "block " + item.opener : "line " + item.n;
+    if (out.has(id)) continue;
+    out.set(id, item.opener
+      ? { n: item.opener, message: "assertions wrapped in a block comment: " + item.openerText }
+      : { n: item.n, message: "assertion commented out: " + item.text });
+  }
+  return [...out.values()].sort((a, b) => a.n - b.n);
+}
+
+// Rule 5: the multiset difference of live assertion keys.
+function assertionChange(pre, post) {
+  let removed = 0;
+  let added = 0;
+  for (const [key, n] of pre.live) removed += Math.max(0, n - (post.live.get(key) || 0));
+  for (const [key, n] of post.live) added += Math.max(0, n - (pre.live.get(key) || 0));
+  return { removed, added };
+}
+
+// Rule 9: tautological lines a test file's post-image holds beyond its base,
+// net of those other files in the range lost (a line moved between files).
+function tautologiesAdded(entries, summaries) {
+  const lost = new Map();
+  const gained = [];
+  for (const entry of entries) {
+    const facts = (summaries.get(entry) || EMPTY_SUMMARY).facts;
+    if (!facts) continue;
+    const before = new Map();
+    const after = new Map();
+    if (facts.pre && isTest(entry.oldPath)) for (const item of facts.pre.tautologies) count(before, item.key);
+    const tested = entry.status !== "D" && facts.post && isTest(entry.path);
+    if (tested) for (const item of facts.post.tautologies) count(after, item.key);
+    for (const [key, n] of before) if (n > (after.get(key) || 0)) count(lost, key, n - (after.get(key) || 0));
+    if (!tested) continue;
+    const held = new Map(before);
+    for (const item of facts.post.tautologies) {
+      if (held.get(item.key)) count(held, item.key, -1);
+      else gained.push({ entry, item });
+    }
+  }
+  return gained.filter(({ item }) => {
+    if (!lost.get(item.key)) return true;
+    count(lost, item.key, -1);
+    return false;
   });
 }
 
@@ -1047,45 +1115,73 @@ function evaluate(range, entries, hunks, notes, summaries) {
     }
   }
 
-  // Rules 1 and 6 look for test declarations anywhere in the range's added
-  // lines: each name maps to the files that declare it.
-  const declaredIn = new Map();
-  const addedTexts = (path) => (hunks.get(path) || { added: [] }).added.map((line) => line.text);
-  for (const [path, file] of hunks) {
-    for (const name of declarationNames(file.added.map((line) => line.text), file.added.map((line) => line.hunk))) {
-      if (!declaredIn.has(name)) declaredIn.set(name, new Set());
-      declaredIn.get(name).add(path);
-    }
+  // The status engine (lib/status.mjs) over every modeled file: the marker
+  // findings, and which tests match across the range, for rules 1 and 6.
+  const records = [];
+  const recordOf = new Map();
+  for (const entry of entries) {
+    const summary = summaries.get(entry);
+    if (!summary || !summary.models) continue;
+    recordOf.set(entry, records.length);
+    records.push({ entry, path: entry.path, oldPath: entry.oldPath, ...summary.models });
   }
+  const compared = compare(records);
+  const partner = new Map();
+  for (const { pre, post } of compared.matched) partner.set(pre.file + ":" + pre.test, post.file);
+  const factsOf = (entry) => (summaries.get(entry) || EMPTY_SUMMARY).facts;
+  const rise = (f) => {
+    const facts = factsOf(records[f].entry);
+    return facts && facts.post ? facts.post.total - (facts.pre ? facts.pre.total : 0) : 0;
+  };
 
   // Rule 1: deleted test files, or tests renamed out of the test pattern. A
-  // deletion is excused only when its content went elsewhere: every test it
-  // declared is declared again in the range, in files whose added lines hold
-  // at least as many assertions as it did, or, for a file with no recognized
-  // declarations, a same-named test file was added that holds that many.
-  const addedTests = entries.filter((e) => (e.status === "A" || e.status === "C" || e.status === "R") && isTest(e.path));
+  // deletion is excused only when its content went elsewhere: every named
+  // test of its base image matched a test in the range (or, when a name sits
+  // in several files on both sides so the matching cannot pair it, has new
+  // tests of that name), in files whose live assertion count rose by at least
+  // as many as it held; or, for a file with no named tests, a same-named test
+  // file was added that holds that many.
+  const freshIn = new Map();
+  for (const { file, test } of compared.fresh) {
+    const name = records[file].post.decls[test].name;
+    if (!freshIn.has(name)) freshIn.set(name, new Set());
+    freshIn.get(name).add(file);
+  }
+  const addedTests = entries.filter((e) => (e.status === "A" || e.status === "R") && isTest(e.path));
   const deletedSources = entries
     .filter((e) => e.status === "D" && !isTest(e.oldPath) && !isSnapshot(e.oldPath) && SOURCE_FILE.test(baseName(e.oldPath)))
     .map((e) => e.oldPath);
-  const rehomed = (path) => {
-    const file = hunks.get(path);
-    if (!file) return false;
-    const names = declarationNames(file.removed, file.removedHunk);
-    const needed = countAssertions(file.removed);
-    if (names.length) {
-      if (!names.every((name) => declaredIn.has(name))) return false;
+  const rehomed = (entry) => {
+    const f = recordOf.get(entry);
+    const facts = factsOf(entry);
+    if (f === undefined || !facts || !facts.pre || !records[f].pre) return false;
+    const needed = facts.pre.total;
+    const named = [];
+    records[f].pre.decls.forEach((decl, t) => { if (decl.kind === "test" && decl.name) named.push(t); });
+    if (named.length) {
       const homes = new Set();
-      for (const name of names) for (const home of declaredIn.get(name)) homes.add(home);
-      return [...homes].reduce((sum, home) => sum + countAssertions(addedTexts(home)), 0) >= needed;
+      for (const t of named) {
+        const home = partner.get(f + ":" + t);
+        const unpaired = home === undefined ? freshIn.get(records[f].pre.decls[t].name) : null;
+        if (home === undefined && !unpaired) return false;
+        if (home !== undefined) homes.add(home);
+        else for (const file of unpaired) homes.add(file);
+      }
+      let rose = 0;
+      for (const home of homes) rose += Math.max(0, rise(home));
+      return rose >= needed;
     }
-    return addedTests.some((e) => baseName(e.path) === baseName(path) && countAssertions(addedTexts(e.path)) >= needed);
+    return addedTests.some((e) => {
+      const added = factsOf(e);
+      return baseName(e.path) === baseName(entry.oldPath) && Boolean(added && added.post) && added.post.total >= needed;
+    });
   };
   for (const entry of entries) {
     const gone = entry.status === "D" && isTest(entry.oldPath);
     const out = entry.status === "R" && isTest(entry.oldPath)
       && ((!isTest(entry.path) && !keepsSpecForm(entry.oldPath, entry.path)) || leavesNameForm(entry.oldPath, entry.path));
     if (!gone && !out) continue;
-    if (gone && rehomed(entry.oldPath)) continue;
+    if (gone && rehomed(entry)) continue;
     const message = gone ? "test file deleted" : "test file renamed out of the test pattern to " + entry.path;
     const stem = testStem(baseName(entry.oldPath));
     const source = deletedSources.find((path) => sourceStem(baseName(path)) === stem);
@@ -1104,24 +1200,49 @@ function evaluate(range, entries, hunks, notes, summaries) {
     finding(list, entry.path, null, "not scanned: " + reason, "not-scanned");
   }
 
-  // Rules 2, 3, and todo: each test's skip, focus, and todo status compared
-  // between the images (lib/status.mjs), then the markers that cover no
-  // existing test paired. Rules 8 and 9 stay on the diff's added lines. The
-  // desync floor warns where the line-local vocabulary sees a marker the
-  // tokenizer read as a string or a comment. Findings go out per file, by line.
-  const records = [];
-  for (const entry of entries) {
-    const summary = summaries.get(entry);
-    if (summary && summary.models) records.push({ entry, path: entry.path, oldPath: entry.oldPath, ...summary.models });
-  }
+  // Findings with a line, printed per file in line order: the engine's skip,
+  // focus, todo, and condition-input findings; rule 8 on the diff's added
+  // harness lines; rule 9 tautologies; a test shadowed by a later definition;
+  // a build constraint added to an existing Go test file; and the desync
+  // floor, where the line-local vocabulary sees a marker the tokenizer read as
+  // a string or a comment.
   const perEntry = new Map();
   const add = (entry, line, item) => {
     if (!perEntry.has(entry)) perEntry.set(entry, []);
     perEntry.get(entry).push({ line, item });
   };
-  for (const item of compare(records).findings) add(records[item.file].entry, item.line, item);
+  for (const item of compared.findings) add(records[item.file].entry, item.line, item);
   for (const { entry, line, rule } of netAdded(entries, hunks)) {
     add(entry, line.n, { level: rule.level, rule: rule.id, line: line.n, message: rule.label + ": " + line.text.trim() });
+  }
+  for (const { entry, item } of tautologiesAdded(entries, summaries)) {
+    add(entry, item.n, { level: "warning", rule: "todo-or-tautology", line: item.n, message: "tautological assertion added: " + item.text });
+  }
+  for (const entry of entries) {
+    if (entry.status === "D" || !isTest(entry.path)) continue;
+    const summary = summaries.get(entry) || EMPTY_SUMMARY;
+    if (summary.defs && summary.defs.post) {
+      for (const [key, def] of summary.defs.post) {
+        const before = summary.defs.pre && summary.defs.pre.get(key) ? summary.defs.pre.get(key).count : 0;
+        if (def.count < 2 || def.count <= before) continue;
+        add(entry, def.line, { level: "error", rule: "test-shadowed", line: def.line, message: "test shadowed by a later definition: " + def.name });
+      }
+    }
+    const models = summary.models;
+    if (entry.path.endsWith("_test.go") && models && models.pre && models.post) {
+      const before = new Map();
+      for (const item of models.pre.constraints) count(before, normalize(item.text));
+      const fresh = models.post.constraints.find((item) => {
+        const key = normalize(item.text);
+        if (!before.get(key)) return true;
+        count(before, key, -1);
+        return false;
+      });
+      if (fresh) {
+        add(entry, fresh.line, { level: "warning", rule: "build-constraint", line: fresh.line,
+          message: "build constraint added to a test file: " + fresh.text });
+      }
+    }
   }
   for (const entry of entries) {
     for (const hidden of (summaries.get(entry) || EMPTY_SUMMARY).hidden) {
@@ -1134,6 +1255,17 @@ function evaluate(range, entries, hunks, notes, summaries) {
     for (const { item } of found) finding(item.level === "error" ? errors : warnings.other, entry.path, item.line, item.message, item.rule);
   }
 
+  // Rule 6 names: tests gone from a file and matched nowhere, unless a test
+  // of the same name is new in the range (one the matching could not pair).
+  const freshNames = new Set(compared.fresh.map(({ file, test }) => records[file].post.decls[test].name));
+  const goneNames = new Map();
+  for (const { file, test } of compared.gone) {
+    const name = records[file].pre.decls[test].name;
+    if (freshNames.has(name)) continue;
+    if (!goneNames.has(file)) goneNames.set(file, new Set());
+    goneNames.get(file).add(name);
+  }
+
   for (const entry of entries) {
     if (entry.status === "D") continue;
     const summary = summaries.get(entry) || EMPTY_SUMMARY;
@@ -1143,48 +1275,27 @@ function evaluate(range, entries, hunks, notes, summaries) {
       finding(warnings.other, entry.path, summary.conftestHook.n,
         "conftest.py reaches into pytest internals: " + summary.conftestHook.text, "harness-weakened");
     }
-    const file = hunks.get(entry.path);
-    if (!file) continue;
-    // A Rust source file whose base or post-image holds an inline test module
-    // is a test file here, when its changes could give a finding below.
-    if (!isTest(entry.path)) {
-      if (!isRust(entry.path)) continue;
-      const relevant = file.removed.some((text) => assertionCount(text) > 0 || nameAt([text], null, 0) !== null)
-        || file.added.some((line) => opensBlock(entry.path, line.text));
-      if (!relevant || !summary.rustTests) continue;
-    }
+    // Rules 4, 5, and 6 read test files, and a Rust file whose base or
+    // post-image holds an inline test module.
+    if (!summary.facts || !summary.facts.post) continue;
+    if (!isTest(entry.path) && !(isRust(entry.path) && summary.rustTests)) continue;
+    const { pre, post } = summary.facts;
 
-    // Rule 4: an assertion removed and re-added as a comment.
-    const removedAssertions = new Set(file.removed.filter((text) => assertionCount(text) > 0).map(assertionKey));
-    for (const line of file.added) {
-      const match = line.text.match(COMMENTED);
-      const key = match ? assertionKey(match[1]) : null;
-      if (key && removedAssertions.has(key)) {
-        finding(errors, entry.path, line.n, "assertion commented out: " + line.text.trim(), "assertion-commented");
-      }
-    }
-    // Rule 4: an added line that opens a block comment over assertions that
-    // were already there (summarize).
-    for (const line of summary.wrapped) {
-      finding(errors, entry.path, line.n, "assertions wrapped in a block comment: " + line.text.trim(), "assertion-commented");
-    }
+    // Rule 4: assertions moved from live code into comments.
+    for (const item of commentedOut(pre, post)) finding(errors, entry.path, item.n, item.message, "assertion-commented");
 
     const kept = entry.status === "M" || entry.status === "R" || entry.status === "T";
-    if (!kept) continue;
+    if (!kept || !pre) continue;
 
-    // Rule 5: fewer assertion shapes than before.
-    const removedCount = countAssertions(file.removed);
-    const addedCount = countAssertions(file.added.map((line) => line.text));
-    if (removedCount > addedCount) {
-      finding(warnings.other, entry.path, null,
-        "assertions decreased -" + removedCount + "/+" + addedCount, "assertions-decreased");
+    // Rule 5: fewer live assertions than before.
+    const { removed, added } = assertionChange(pre, post);
+    if (removed > added) {
+      finding(warnings.other, entry.path, null, "assertions decreased -" + removed + "/+" + added, "assertions-decreased");
     }
 
-    // Rule 6: a test declaration removed and not re-added by name.
-    for (const name of new Set(declarationNames(file.removed, file.removedHunk))) {
-      if (!declaredIn.has(name)) {
-        finding(warnings.other, entry.path, null, "test removed and not re-added: " + name, "test-removed");
-      }
+    // Rule 6: a test gone from this file and matched nowhere in the range.
+    for (const name of goneNames.get(recordOf.get(entry)) || []) {
+      finding(warnings.other, entry.path, null, "test removed and not re-added: " + name, "test-removed");
     }
   }
   return {
@@ -1253,10 +1364,10 @@ function report(opt, range, header) {
   if (empty) return unknown("empty range", header);
 
   const modifiedTests = entries.filter((e) => (e.status === "M" || e.status === "R" || e.status === "T") && isTest(e.path));
-  // Deleted test files are fetched too: their removed lines excuse a moved
-  // marker and show whether their tests were declared again elsewhere.
-  const targets = entries.filter((e) => (e.status === "D" ? isTest(e.oldPath)
-    : isTest(e.path) || isRust(e.path) || isHarness(e.path)));
+  // Test and Rust files are read as whole images; only harness files are
+  // diffed (rule 8). The working-tree-encoding check covers both.
+  const read = entries.filter((e) => e.status !== "D" && (isTest(e.path) || isRust(e.path) || isHarness(e.path)));
+  const targets = read.filter((e) => isHarness(e.path));
   const notes = { unscanned: [] };
   const summaries = new Map();
   let hunks;
@@ -1267,7 +1378,7 @@ function report(opt, range, header) {
     // run.
     const loader = { committed: range.committed, top: range.top, run: imageGit(range) };
     const probe = loading(() => probeImages({ ...loader, files: imageFiles(entries) }));
-    for (const { entry, encoding } of reencoded(range, targets)) {
+    for (const { entry, encoding } of reencoded(range, read)) {
       notes.unscanned.push({ entry, reason: "git reads it through working-tree-encoding=" + encoding });
     }
     hunks = fetchHunks(range, targets.filter((entry) => !probe.missing.has(entry)), notes);
@@ -1275,7 +1386,7 @@ function report(opt, range, header) {
     const opened = [];
     notes.unscanned.push(...loading(() => readImages({ ...loader, probe }, (entry, images) => {
       const note = (reason) => opened.push({ entry, reason });
-      summaries.set(entry, summarize(entry, images, hunks.get(entry.path), { committed: range.committed, note }));
+      summaries.set(entry, summarize(entry, images, { committed: range.committed, note }));
     })));
     notes.unscanned.push(...opened);
   } catch (error) {
