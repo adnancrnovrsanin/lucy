@@ -20,7 +20,11 @@
 //            condition is the normalized condition text when conditional.
 //            key is the normalized marker code plus the normalized code of
 //            its enclosing head line (and, for an annotation, its target
-//            line), for markers that pairing cannot place by owner.
+//            line), for markers that pairing cannot place by owner. row is
+//            true for a row marker (a pytest.param row's mark, a table row's
+//            skip: true), which also carries bare (its row's code without
+//            the marker) and scope (the enclosing declaration's name).
+//   rows:    the code, read as bare, of the unmarked rows beside row markers.
 //   constraints: Go build constraints other than ignore, as { line, text }.
 //   bindings: module-level bindings, name to a digest of their code.
 //
@@ -231,11 +235,14 @@ const STATEMENTS = [
 ].map((s) => ({ ...s, langs: new Set(s.langs.split(" ").map((l) => (l === "null" ? null : l))) }));
 const DATA_KEY = /(?<![\w$.?:])(skip|only|todo)\s*:\s*true\b/g;
 const DATA_LANGS = new Set(["js", "go", "ruby", "coffee", null]);
+// Calls whose arguments are expected values: an object literal passed to one,
+// directly or nested in other literals, is data the test compares, not options.
+const ASSERT_CALLEE = /^(?:expect\w*|assert\w*|Assert\w*|to[A-Z]\w*|\w*[Ee]qual\w*|eql?|same\w*|\w*[Mm]atch\w*|include|have_attributes|\w*[Cc]alledWith\w*|Contains|ElementsMatch|Subset)$/;
 const GO_IGNORE = /^\s*\/\/(?:go:build|\s*\+build)\s+ignore\b/;
 const KIND_OF = { skip: "skip", only: "focus", todo: "todo" };
 
 const BRACKET_ONLY = /^[\s{}()[\];,]*(?:(?:end|fi|done|esac)\b[\s{}()[\];,.]*)*$/;
-const GUARD = /^(else\s+if|elif|elsif|else|if|unless|case|when|switch|except|catch|rescue)(?![\w$])/;
+const GUARD = /^(else\s+if|elif|elsif|else|if|unless|case|when|switch|except|catch|rescue|default(?=\s*:))(?![\w$])/;
 
 // ------------------------------------------------------------- image context
 
@@ -634,10 +641,10 @@ class Model {
     for (const raw of run.items) {
       for (const item of this.attributeItems(raw)) {
         for (const found of this.annotationVocabulary(item)) {
-          const line = img.lineOf(item.at);
+          const at = found.at !== undefined ? found.at : item.at;
           this.addMarker({
-            kind: found.kind, form: "annotation", line, owner: target, condition: found.condition || null,
-            target: targetLineN < img.N ? targetLineN : -1, at: item.at,
+            kind: found.kind, form: "annotation", line: img.lineOf(at), owner: target, condition: found.condition || null,
+            target: targetLineN < img.N ? targetLineN : -1, at, row: found.row,
           });
         }
       }
@@ -666,10 +673,12 @@ class Model {
         // Marks inside a decorator's arguments: pytest.param(..., marks=pytest.mark.skip).
         const re = /(?<![\w.])pytest\.mark\.(skip|skipif|xfail)\b/g;
         const base = item.args;
+        // Each is a row marker at its own row: it skips that row's case, not
+        // the test, so one skipped row does not hide another (status.mjs).
         for (let mm = re.exec(argText); mm; mm = re.exec(argText)) {
           const open = base + mm.index + mm[0].length;
-          if (mm[1] !== "skip" && img.flat[open] === "(") out.push({ kind: "skip", condition: this.positionalOrKeyword(img.args(open), "condition") });
-          else out.push({ kind: "skip" });
+          const condition = mm[1] !== "skip" && img.flat[open] === "(" ? this.positionalOrKeyword(img.args(open), "condition") : null;
+          out.push({ kind: "skip", condition, at: base + mm.index, row: true });
         }
       }
       return out;
@@ -698,14 +707,19 @@ class Model {
     return out;
   }
 
-  // pytest's condition argument: the first positional one, or condition=.
+  // pytest's condition argument: the first positional one, or condition=. A
+  // string condition is code pytest evaluates, so its text is the condition.
   positionalOrKeyword(args, keyword) {
     const { img } = this;
+    const read = (a, b) => {
+      const [x, y] = img.trim(a, b);
+      return img.flat.slice(x, y) === "\"\"" ? normalizeCondition(img.stringAt(x)) : img.condition(x, y);
+    };
     for (const r of args) {
       const text = img.slice(r);
       const kw = /^([A-Za-z_]\w*)\s*=(?!=)/.exec(text);
-      if (!kw) return img.condition(...r);
-      if (kw[1] === keyword) return img.condition(r[0] + kw[0].length, r[1]);
+      if (!kw) return read(...r);
+      if (kw[1] === keyword) return read(r[0] + kw[0].length, r[1]);
     }
     return null;
   }
@@ -745,8 +759,12 @@ class Model {
         const index = this.addDecl(head, n, EMPTY, null);
         added.push(index);
         if (run && run.target === undefined && head.at === at) run.target = index;
+        // A test call under an if or else, or after && or ?, is declared
+        // with its markers only on that branch: the guards are their condition.
+        const guard = head.markers.length ? joinAll(this.guards(n, head.at, this.decls[index].parent)) : null;
         for (const mk of head.markers) {
-          this.addMarker({ ...mk, owner: index, form: mk.form || "call", line: mk.line !== undefined ? mk.line : n, at: mk.at !== undefined ? mk.at : head.at });
+          const condition = guard === null ? mk.condition : joinAll([guard, mk.condition === undefined ? null : mk.condition]);
+          this.addMarker({ ...mk, condition, owner: index, form: mk.form || "call", line: mk.line !== undefined ? mk.line : n, at: mk.at !== undefined ? mk.at : head.at });
         }
       }
     }
@@ -1210,6 +1228,7 @@ class Model {
     this.markers.push({
       kind: marker.kind, form: marker.form, line, owner: marker.owner === undefined ? null : marker.owner, via: marker.via || null,
       condition: marker.condition === undefined ? null : marker.condition, at, target: marker.target === undefined ? -1 : marker.target,
+      row: Boolean(marker.row),
     });
   }
 
@@ -1447,13 +1466,47 @@ class Model {
   // negated conditions of the branches before them.
   guardCondition(branch) {
     const { keyword } = branch;
-    const own = keyword === "else" ? null : this.guardExpression(branch.exprAt);
+    // A switch head is read through its cases, which carry its subject; so is
+    // Ruby's case head.
+    if (keyword === "switch" || (keyword === "case" && this.lang === "ruby")) return null;
+    const own = keyword === "else" || keyword === "default" ? null : this.guardExpression(branch.exprAt);
+    if (keyword === "case" || keyword === "default" || (keyword === "when" && this.lang === "ruby")) {
+      const subject = this.switchSubject(branch);
+      if (subject) return "switch(" + subject + ")" + (keyword === "default" ? "default" : "case(" + (own || "") + ")");
+      if (keyword === "default") return "default";
+      if (keyword === "case") return own;
+    }
     if (keyword === "except" || keyword === "catch" || keyword === "rescue") return keyword + "(" + (own || "") + ")";
     const mine = keyword === "unless" ? (own === null ? null : negate(own)) : own;
     if (keyword === "else" || keyword === "elif" || keyword === "else if" || keyword === "elsif" || keyword === "when") {
       return joinAll([...this.earlierBranches(branch).map(negate), mine]) || keyword;
     }
     return mine;
+  }
+
+  // The subject of the switch, match, or case statement that a case, default,
+  // or when branch belongs to, or null (a tagless switch has none). gofmt and
+  // some lint styles put the case at the switch's column, so the subject is
+  // found from the case, not by walking the enclosing lines.
+  switchSubject(branch) {
+    const { img, lang } = this;
+    const k = branch.line;
+    const column = img.lines[k].column;
+    if (lang === "python" || lang === "ruby") {
+      for (let j = k - 1; j >= 0; j--) {
+        const line = img.lines[j];
+        if (line.column < 0 || line.column > column || this.continues(j)) continue;
+        const code = line.code.trim();
+        const head = (lang === "python" ? /^match(?=[\s(])/ : /^case(?![\w$])/).exec(code);
+        if (head) return this.guardExpression(img.starts[j] + line.code.indexOf(code) + head[0].length);
+        if (line.column < column || !/^(?:when|in|else|case)(?![\w$])/.test(code)) return null;
+      }
+      return null;
+    }
+    const open = img.openAt[k];
+    if (open < 0 || img.flat[open] !== "{") return null;
+    const head = this.branchBefore(open);
+    return head && head.keyword === "switch" ? this.guardExpression(head.exprAt) || null : null;
   }
 
   // The expression after a guard keyword: a parenthesized expression followed
@@ -1624,8 +1677,9 @@ class Model {
       for (let m = DATA_KEY.exec(code); m; m = DATA_KEY.exec(code)) {
         const at = img.starts[n] + m.index;
         if (inSpans(covered, at)) continue;
-        if (img.flat[this.enclosingBracket(at)] !== "{") continue;
-        this.addMarker({ kind: KIND_OF[m[1]], form: "data", line: n, owner: null, at });
+        const open = this.enclosingBracket(at);
+        if (img.flat[open] !== "{" || this.inAssertionArgument(open)) continue;
+        this.addMarker({ kind: KIND_OF[m[1]], form: "data", line: n, owner: null, at, row: true });
       }
     }
   }
@@ -1642,6 +1696,49 @@ class Model {
       if (c === "(" || c === "[" || c === "{") return i;
     }
     return -1;
+  }
+
+  // Whether the literal opening at `open` is an argument of an assertion call,
+  // directly or nested in other array and object literals.
+  inAssertionArgument(open) {
+    const { img } = this;
+    let i = open;
+    for (let depth = 0; depth < 64; depth++) {
+      const outer = this.outerBracket(i);
+      if (outer < 0) return false;
+      if (img.flat[outer] === "(") {
+        const callee = /([A-Za-z_$][\w$]*)\s*$/.exec(img.flat.slice(Math.max(0, outer - 80), outer));
+        return Boolean(callee) && ASSERT_CALLEE.test(callee[1]);
+      }
+      i = outer;
+    }
+    return false;
+  }
+
+  // The bracket enclosing the opening bracket at `open`, or -1. Brackets that
+  // close before `open` are its siblings and share its answer, which is
+  // remembered, so a line of many sibling literals costs linear time.
+  outerBracket(open) {
+    const { img } = this;
+    if (!this.outerMemo) this.outerMemo = new Map();
+    const memo = this.outerMemo;
+    if (memo.has(open)) return memo.get(open);
+    const visited = [open];
+    let result = -1;
+    for (let i = open - 1; i >= 0; i--) {
+      const c = img.flat[i];
+      if (c === ")" || c === "]" || c === "}") {
+        const p = img.partner[i];
+        if (p < 0 || p > i) break;
+        if (memo.has(p)) { result = memo.get(p); break; }
+        visited.push(p);
+        i = p;
+        continue;
+      }
+      if (c === "(" || c === "[" || c === "{") { result = i; break; }
+    }
+    for (const v of visited) memo.set(v, result);
+    return result;
   }
 
   // The nearest line above n that encloses it: a smaller column, not a
@@ -1738,6 +1835,7 @@ class Model {
     }));
     const markers = [];
     const seen = new Set();
+    const rowLines = new Set();
     for (const mk of this.markers) {
       let conditional = false;
       let condition = null;
@@ -1752,15 +1850,82 @@ class Model {
       const ownerLine = typeof mk.owner === "number" ? this.decls[mk.owner].line : -1;
       let key = img.lineKey(mk.line) + "|" + img.lineKey(this.enclosingLine(mk.line));
       if (mk.form === "annotation") key += "|" + img.lineKey(mk.target >= 0 ? mk.target : ownerLine);
-      markers.push({
+      const out = {
         kind: mk.kind, form: mk.form, line: mk.line + 1, owner: mk.owner, via: mk.via, conditional, condition,
-        text: (img.raw[mk.line] || "").trim(), key,
-      });
+        text: (img.raw[mk.line] || "").trim(), key, row: mk.row,
+      };
+      if (mk.row) {
+        out.bare = this.rowText(mk.line);
+        out.scope = this.scopeName(typeof mk.owner === "number" ? mk.owner : this.innermost[mk.line]);
+        rowLines.add(mk.line);
+      }
+      markers.push(out);
     }
     markers.sort((a, b) => a.line - b.line);
     return {
       language: img.language, family: img.family, decls, markers, constraints: this.constraints, bindings: bindings(img, this),
+      rows: this.unmarkedRows(rowLines),
     };
+  }
+
+  // A row's code with its own marker taken out, so the same row with and
+  // without a skip compares equal: `{ name: "a", skip: true }` reads as
+  // `{name:"a"}`, `pytest.param(1, 2, marks=pytest.mark.skip)` as `(1,2)`.
+  rowText(n) {
+    if (!this.rowCache) this.rowCache = new Map();
+    let text = this.rowCache.get(n);
+    if (text === undefined) { text = this.readRow(n); this.rowCache.set(n, text); }
+    return text;
+  }
+
+  readRow(n) {
+    let out = this.img.lineNorm(n).replace(/(^|[^\w$.?:])(?:skip|only|todo):true(?![\w$]),?/g, "$1");
+    if (out.startsWith("pytest.param(")) {
+      out = "(" + out.slice("pytest.param(".length);
+      const at = out.search(/(?<![\w$])marks=/);
+      if (at >= 0) {
+        let j = at + "marks=".length;
+        for (let depth = 0; j < out.length; j++) {
+          const c = out[j];
+          if (c === "(" || c === "[" || c === "{") depth++;
+          else if (c === ")" || c === "]" || c === "}") { if (depth === 0) break; depth--; } else if (c === "," && depth === 0) { j++; break; }
+        }
+        out = out.slice(0, at) + out.slice(j);
+      }
+    }
+    out = out.replace(/,(?=[)\]}])/g, "").replace(/,+$/, "");
+    return out.length > LINE_KEY ? "#" + createHash("sha1").update(out).digest("hex").slice(0, 16) : out;
+  }
+
+  // The rows beside the marked ones that hold no row marker: every line the
+  // same table line encloses, read as rowText. Pairing uses them to tell a
+  // skip moved onto an unchanged row from a skipped row edited in place.
+  unmarkedRows(rowLines) {
+    const { img } = this;
+    const out = new Set();
+    const tables = new Set();
+    for (const n of rowLines) tables.add(this.enclosingLine(n));
+    for (const table of tables) {
+      if (table < 0) continue;
+      const column = img.lines[table].column;
+      for (let k = table + 1; k < img.N; k++) {
+        const line = img.lines[k];
+        if (line.column < 0) continue;
+        if (line.column <= column && !BRACKET_ONLY.test(line.code) && !this.continues(k)) break;
+        if (!rowLines.has(k) && this.enclosingLine(k) === table) out.add(this.rowText(k));
+      }
+    }
+    return [...out];
+  }
+
+  // The qualified name of decl d or of the nearest enclosing named one, or
+  // "module".
+  scopeName(d) {
+    for (let k = d; k >= 0; k = this.decls[k].parent) {
+      const decl = this.decls[k];
+      if (decl.qname || decl.name) return decl.qname || decl.name;
+    }
+    return "module";
   }
 }
 

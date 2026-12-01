@@ -312,8 +312,10 @@ cases("js", [
       "const expected = { skip: true };",
       "expect(x).toEqual({ only: true });",
       "f(skip: true);",
+      "f({ only: true });",
     ],
-    markers: ["skip/data 7 none", "focus/data 8 none"],
+    // Line 8 is an expected value (fix round stage 2, FP5); line 10 passes options.
+    markers: ["skip/data 7 none", "focus/data 10 none"],
   },
   {
     name: "references: .skip and .only without a call, guarded by a ternary",
@@ -1101,6 +1103,114 @@ cases("swift", [
     ],
     decls: ["group FooTests 1-9", "test FooTests > testAdds 2-4", "test FooTests > testSubs 5-7", "function helper 8-8"],
     markers: ["skip/statement 3 FooTests > testAdds", "skip/statement 6 FooTests > testSubs if onCI"],
+  },
+]);
+
+// ------------------------------------------------------------- fix round, stage 2
+
+cases("round2", [
+  {
+    name: "FP5: an object passed to an assertion call holds no marker; one passed to other code does",
+    path: "tests/a.test.js",
+    lines: [
+      "expect(parseArgs([])).toEqual({ only: true, skip: true });",
+      "assert.deepStrictEqual(parse(), { opts: { skip: true } });",
+      "expect(x).toMatchObject([{ todo: true }]);",
+      "run(parse({ skip: true }));",
+      "expect(parse({ skip: true })).toBe(1);",
+      "expect(x).toEqual(",
+      "  {",
+      "    skip: true,",
+      "  },",
+      ");",
+    ],
+    markers: ["skip/data 4 none", "skip/data 5 none"],
+  },
+  {
+    name: "F16: a pytest condition given as a string is read as code",
+    path: "tests/test_a.py",
+    lines: [
+      "import pytest",
+      "@pytest.mark.skipif(\"sys.platform == 'win32'\", reason=\"x\")",
+      "def test_a(): pass",
+      "@pytest.mark.xfail(condition=\"True\", reason=\"x\")",
+      "def test_b(): pass",
+      "@pytest.mark.skipif(HAS_X, reason=\"x\")",
+      "def test_c(): pass",
+    ],
+    markers: ["skip/annotation 2 test_a if sys.platform=='win32'", "skip/annotation 4 test_b", "skip/annotation 6 test_c if HAS_X"],
+  },
+  {
+    name: "FP4: a case under a gofmt switch reads the switch subject; default is conditional too",
+    path: "pkg/p_test.go",
+    lines: [
+      "func TestP(t *testing.T) {",
+      "\tswitch runtime.GOOS {",
+      "\tcase \"windows\", \"plan9\":",
+      "\t\tt.Skip(\"x\")",
+      "\tdefault:",
+      "\t\tt.Skip(\"y\")",
+      "\t}",
+      "\tswitch {",
+      "\tcase testing.Short():",
+      "\t\tt.Skip(\"z\")",
+      "\t}",
+      "}",
+    ],
+    markers: ["skip/statement 4 TestP if switch(runtime.GOOS)case(\"windows\",\"plan9\")", "skip/statement 6 TestP if switch(runtime.GOOS)default",
+      "skip/statement 10 TestP if testing.Short()"],
+  },
+  {
+    name: "FP4: JS case at the switch column, Python match, and Ruby case/when read their subject",
+    path: "tests/a.test.js",
+    lines: [
+      "it('a', function () {",
+      "  switch (process.platform) {",
+      "  case 'win32':",
+      "    this.skip();",
+      "  }",
+      "});",
+    ],
+    markers: ["skip/statement 4 a if switch(process.platform)case(\"win32\")"],
+    check() {
+      const py = build("tests/test_m.py", ["def test_m():", "    match sys.platform:", "        case \"win32\":", "            pytest.skip(\"x\")"]);
+      assert.deepEqual(py.markers.map((m) => showMarker(py, m)), ["skip/statement 4 test_m if switch(sys.platform)case(\"win32\")"]);
+      const rb = build("spec/a_spec.rb", ["it \"x\" do", "  case RUBY_PLATFORM", "  when \"java\"", "    skip \"jruby\"", "  end", "end"]);
+      assert.deepEqual(rb.markers.map((m) => showMarker(rb, m)), ["skip/statement 4 x if switch(RUBY_PLATFORM)case(\"java\")"]);
+    },
+  },
+  {
+    name: "F14: guards around a test call make its markers conditional",
+    path: "tests/a.test.js",
+    lines: [
+      "if (process.platform === \"win32\") {",
+      "  it.skip(\"a\", () => {});",
+      "} else {",
+      "  it(\"a\", () => {});",
+      "}",
+      "describe(\"g\", () => {",
+      "  it.only(\"b\", () => {});",
+      "});",
+      "process.env.CI && it.skip(\"c\", () => {});",
+    ],
+    markers: ["skip/call 2 a if process.platform===\"win32\"", "focus/call 7 g > b", "skip/call 9 c if process.env.CI"],
+  },
+  {
+    name: "F5: marks on pytest.param rows are row markers at their rows",
+    path: "tests/test_p.py",
+    lines: [
+      "import pytest",
+      "@pytest.mark.parametrize(\"x\", [",
+      "    1,",
+      "    pytest.param(2, marks=pytest.mark.skip(reason=\"a\")),",
+      "    pytest.param(3, marks=pytest.mark.skipif(X, reason=\"b\")),",
+      "])",
+      "def test_p(x): pass",
+    ],
+    markers: ["skip/annotation 4 test_p", "skip/annotation 5 test_p if X"],
+    check(result) {
+      assert.deepEqual(result.markers.map((m) => Boolean(m.row)), [true, true]);
+    },
   },
 ]);
 

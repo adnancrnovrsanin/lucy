@@ -1700,6 +1700,11 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /called through an object other than self, this,\s+cls, \$this, or a Go test's receiver/);
   assert.match(out, /imported from another file/);
   assert.match(out, /tag-based deselection/);
+  // Fix round stage 2: the limits of the retitle and row rules, and of a
+  // changed conftest.py fixture.
+  assert.match(out, /retitled together \(their bodies\s+swapped\)/);
+  assert.match(out, /onto a table row the same change edits/);
+  assert.match(out, /which tests a changed\s+conftest\.py fixture reaches/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -2002,11 +2007,13 @@ test("range: an inherited multi-entry GIT_ALTERNATE_OBJECT_DIRECTORIES still rea
 // read as whole images and no longer diffed, so the fixture's reason is now
 // the image cap, and the batch retry is exercised by harness files, the only
 // files still diffed: a huge .mocharc.json beside a package.json that gains a
-// failure-hiding flag.
+// failure-hiding flag. Fix round stage 2 moved the data file from tests/fixtures/
+// to tests/data/: fixture data is now a snapshot, and this case wants a
+// non-test file over the image cap.
 test("range: a batched diff past the buffer is retried per file, so other findings survive", () => {
   const dir = makeRepo("big-line");
   commit(dir, "base", {
-    "tests/fixtures/data.json": lines("{}"),
+    "tests/data/data.json": lines("{}"),
     "tests/a.test.js": lines("it('a', () => {", "  expect(1).toBe(1);", "});"),
     ".mocharc.json": lines("{}"),
     "package.json": lines("{", "  \"scripts\": {", "    \"test\": \"jest\"", "  }", "}"),
@@ -2014,7 +2021,7 @@ test("range: a batched diff past the buffer is retried per file, so other findin
   git(dir, "checkout", "-q", "-b", "feat");
   const huge = "[" + "0,".repeat(34 * 1024 * 1024) + "0]\n";
   const head = commit(dir, "huge fixture", {
-    "tests/fixtures/data.json": huge,
+    "tests/data/data.json": huge,
     "tests/a.test.js": lines("it.skip('a', () => {", "  expect(1).toBe(1);", "});"),
     ".mocharc.json": huge,
     "package.json": lines("{", "  \"scripts\": {", "    \"test\": \"jest --passWithNoTests\"", "  }", "}"),
@@ -2023,7 +2030,7 @@ test("range: a batched diff past the buffer is retried per file, so other findin
   assert.equal(code, 1, out);
   assert.deepEqual(findingLines(out, "ERROR").map((line) => line.split(": ")[0]), ["  ERROR tests/a.test.js:1"], out);
   const warnings = findingLines(out, "WARN ");
-  assert.ok(warnings.some((line) => line.startsWith("  WARN  tests/fixtures/data.json: not scanned: its head version is over 8 MiB")), out);
+  assert.ok(warnings.some((line) => line.startsWith("  WARN  tests/data/data.json: not scanned: its head version is over 8 MiB")), out);
   assert.ok(warnings.some((line) => line.startsWith("  WARN  .mocharc.json: not scanned: its diff exceeds")), out);
   assert.ok(warnings.some((line) => line.startsWith("  WARN  package.json:3: harness change can hide failures:")), out);
 });
@@ -3137,6 +3144,74 @@ const IMAGE_RULES = [
 ];
 const imageRulesRepo = evidenceRepo("image-rules", IMAGE_RULES);
 imageRuleTests("images", imageRulesRepo, IMAGE_RULES);
+
+// ------------------------------------------------------------- fix round, stage 2
+
+// Findings of the third verification round that need the whole pipeline:
+// golden and fixture data (FP3), one home paying for two deletions (F8), a
+// test deleted with the source it references (FP6), a comment quoting a
+// replaced assertion (FP8), and a conftest quarantine set (F12). The engine's
+// findings are pinned in status-tests and model-tests.
+const RENDERS = (subject, second) => ["it(\"renders\", () => {", "  expect(render(" + subject + ")).toBeTruthy();", "  " + second + ";", "});"];
+const ROUND2 = [
+  { name: "files", cases: [
+    { name: "FP3: golden and fixture data deleted or modified are snapshot warnings, not deleted tests",
+      files: {
+        "tests/st2/golden/invoice-v1.txt": [["TOTAL 6"], null],
+        "tests/st2/golden/invoice-v2.txt": [null, ["GRAND TOTAL 600.00 EUR", "LINES 3", "TAX 0"]],
+        "tests/st2/fixtures/old-prices.json": [["{ \"a\": 1 }"], null],
+        "tests/st2/fixtures/prices.json": [["{ \"apples\": 2, \"pears\": 5 }"], ["{ \"apples\": 3, \"pears\": 5 }"]],
+      },
+      warnings: ["tests/st2/fixtures/old-prices.json: snapshot or golden file deleted  [snapshot-deleted]",
+        "tests/st2/golden/invoice-v1.txt: snapshot or golden file deleted  [snapshot-deleted]",
+        "tests/st2/fixtures/prices.json: snapshot or golden file modified  [snapshot-modified]"] },
+    { name: "F8: one new test of a name does not excuse two deleted files holding it, nor one home's rise two deletions",
+      files: {
+        "src/st2/Header.test.js": [RENDERS("Header", "expect(title()).toBe(\"Home\")"), null],
+        "src/st2/Footer.test.js": [RENDERS("Footer", "expect(links()).toHaveLength(3)"), null],
+        "src/st2/Layout.test.js": [null, RENDERS("Layout", "expect(1).toBe(1)")],
+        "src/st2b/Nav.test.js": [["it(\"nav renders\", () => {", "  expect(nav()).toBeTruthy();", "  expect(items()).toHaveLength(4);", "});"], null],
+        "src/st2b/Menu.test.js": [["it(\"menu renders\", () => {", "  expect(menu()).toBeTruthy();", "  expect(entries()).toEqual([]);", "});"], null],
+        "src/st2b/Shell.test.js": [null, ["describe(\"shell\", () => {", "  it(\"nav renders\", () => { expect(shell().nav).toBeDefined(); });",
+          "  it(\"menu renders\", () => { expect(shell().menu).toBeDefined(); });", "});"]],
+      },
+      errors: ["src/st2/Header.test.js: test file deleted  [test-deleted]", "src/st2b/Nav.test.js: test file deleted  [test-deleted]"] },
+    { name: "FP6: a test file deleted with the source it imports or names is a warning; with another source kept, an error",
+      files: {
+        "src/st2/rules/autofill.mjs": [["export const autofill = () => 1;"], null],
+        "tests/st2/rules.test.mjs": [["import { test } from \"node:test\";", "import assert from \"node:assert/strict\";",
+          "import { autofill } from \"../../src/st2/rules/autofill.mjs\";", "test(\"autofill rule returns 1\", () => {", "  assert.equal(autofill(), 1);", "});"], null],
+        "bin/st2/scan.mjs": [["console.log(\"scan\");"], null],
+        "tests/st2/cli.test.mjs": [["import { test } from \"node:test\";", "import assert from \"node:assert/strict\";", "import { execFileSync } from \"node:child_process\";",
+          "test(\"scan prints its name\", () => {", "  assert.match(execFileSync(\"node\", [\"bin/st2/scan.mjs\"]).toString(), /scan/);", "});"], null],
+        "src/st2/kept.mjs": [["export const kept = () => 2;"], ["export const kept = () => 2;"]],
+        "tests/st2/kept.test.mjs": [["import { test } from \"node:test\";", "import assert from \"node:assert/strict\";", "import { kept } from \"../../src/st2/kept.mjs\";",
+          "test(\"kept returns 2\", () => {", "  assert.equal(kept(), 2);", "});"], null],
+      },
+      errors: ["tests/st2/kept.test.mjs: test file deleted  [test-deleted]"],
+      warnings: ["tests/st2/rules.test.mjs: test file deleted with its source src/st2/rules/autofill.mjs  [test-deleted]",
+        "tests/st2/cli.test.mjs: test file deleted with its source bin/st2/scan.mjs  [test-deleted]"] },
+    { name: "F12: a conftest quarantine set that gains a name is a condition input warning",
+      files: {
+        "tests/st2/conftest.py": [["import pytest", "", "QUARANTINE = {'test_old'}", "", "", "@pytest.fixture(autouse=True)", "def _quarantine(request):",
+          "    if request.node.name in QUARANTINE:", "        pytest.skip('quarantined')"],
+        ["import pytest", "", "QUARANTINE = {'test_old', 'test_sum'}", "", "", "@pytest.fixture(autouse=True)", "def _quarantine(request):",
+          "    if request.node.name in QUARANTINE:", "        pytest.skip('quarantined')"]],
+      },
+      warnings: ["tests/st2/conftest.py:9: skip condition input changed: QUARANTINE  [condition-input]"] },
+  ] },
+  { name: "comments", cases: [
+    { name: "FP8: a comment quoting an assertion replaced on the same subject is not commented out",
+      files: { "tests/st2/cart.test.js": [["it(\"counts\", () => {", "  expect([1, 2].length).toBe(2);", "});"],
+        ["it(\"counts\", () => {", "  // was expect([1, 2].length).toBe(2); toStrictEqual also checks the type", "  expect([1, 2].length).toStrictEqual(2);", "});"]] } },
+    { name: "FP8 control: an assertion commented out beside a new one on another subject is an error",
+      files: { "tests/st2/weak.test.js": [["it(\"totals\", () => {", "  expect(total()).toBe(6);", "});"],
+        ["it(\"totals\", () => {", "  // expect(total()).toBe(6);", "  expect(other()).toBeDefined();", "});"]] },
+      errors: ["tests/st2/weak.test.js:2: assertion commented out: // expect(total()).toBe(6);  [assertion-commented]"] },
+  ] },
+];
+const round2Repo = evidenceRepo("round2", ROUND2);
+imageRuleTests("round2", round2Repo, ROUND2);
 
 // ------------------------------------------------------------- P8a stage 8
 

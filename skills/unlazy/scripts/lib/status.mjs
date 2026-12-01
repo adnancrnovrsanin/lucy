@@ -32,12 +32,19 @@
 //    skipped group, or now calls a skipping helper), at the test's head line,
 //    naming up to three tests. A conditional status whose condition set
 //    changed is a warning.
+//    A test skipped for good that becomes a todo, or the reverse, is no rise.
+//    Row markers (a pytest.param row's mark) stay out of the status and are
+//    compared row by row for each matched test.
 // 3. Every post marker that covers no matched test is paired with a pre
-//    marker that covers none either: same kind and owner in the same file,
-//    then in any file. A remaining skip or focus marker is excused by a
-//    remaining pre marker of its kind on a gone test in the same file (a
-//    retitle), when that file lost no test that ran unmarked before. What is
-//    left is an error, or a warning for todo.
+//    marker that covers none either: same kind, owner, and condition in the
+//    same file, then in any file; then the same owner with another condition
+//    (a warning, or an error when only a conditional marker pays for an
+//    unconditional one); then a row edited in place, by declaration. A
+//    remaining skip or focus marker is excused by a remaining pre marker of
+//    its kind, at least as strong, on a gone test in the same file (a
+//    retitle), when that file's new tests run at least as often as its gone
+//    ones. What is left is an error, or a warning for todo. Paired
+//    conditional markers get rule 5's input check too.
 // 5. A matched test whose status is conditional on both sides with the same
 //    condition set, where a module-level binding of a name the condition reads
 //    differs between the images, is a warning (`skip condition input
@@ -79,12 +86,17 @@ class Image {
     // Markers by the scope they act on, a decl index or "module". A marker
     // owned directly by a hook (an annotation on a hook method) acts on the
     // hook's scope, as a statement in the hook does.
+    // A row marker (a pytest.param row's mark) skips one case of its test,
+    // not the test: it is kept apart from the test's status and compared row
+    // by row.
     this.byOwner = new Map();
+    this.rowsByOwner = new Map();
     this.owners = markers.map((marker, i) => {
       const owner = this.effectiveOwner(marker);
-      if (owner !== null) push(this.byOwner, owner, i);
+      if (owner !== null) push(marker.row ? this.rowsByOwner : this.byOwner, owner, i);
       return owner;
     });
+    this.rowSet = new Set(result.rows || []);
     this.keyCache = new Map();
     this.statusCache = new Map();
   }
@@ -192,6 +204,74 @@ function push(map, key, value) {
 }
 
 const sameSet = (a, b) => a.size === b.size && [...a].every((value) => b.has(value));
+
+// ------------------------------------------------------------- pairing
+
+const condKey = (marker) => (marker.conditional ? "if " + (marker.condition || "") : "always");
+
+// One marker as pairing sees it.
+function pairItem(img, f, i) {
+  const marker = img.m.markers[i];
+  return { file: f, i, marker, kind: marker.kind, id: img.identity(i), rank: rankOf(marker), cond: condKey(marker), text: img.lineText(marker), used: false };
+}
+
+// An unpaired marker: an error, or for todo on no existing test a warning.
+const added = (it, suffix = "") => (it.kind === "todo"
+  ? { file: it.file, level: "warning", rule: "todo-or-tautology", line: it.marker.line, message: "todo added: " + it.marker.text + suffix }
+  : { file: it.file, level: "error", rule: RULE[it.kind], line: it.marker.line, message: LABEL[it.kind] + ": " + it.marker.text + suffix });
+
+// Take the first unused item of a list that `accept` allows, or null. Each
+// list is read from a cursor: an item passed over is used, or refused by the
+// one predicate that list is ever read with, and stays so, so a long list
+// costs linear time.
+function take(list, accept) {
+  if (!list) return null;
+  for (let k = list.cursor || 0; k < list.length; k++) {
+    const it = list[k];
+    if (!it.used && (!accept || accept(it))) { it.used = true; list.cursor = k + 1; return it; }
+  }
+  list.cursor = list.length;
+  return null;
+}
+
+// Pair a post item with a pre item from lists by rank (listOf(rank)), the
+// pre side at least as strong: null when nothing pairs, else { finding }. An
+// unconditional marker paid only by a conditional one is an error with the
+// condition removed; a conditional one paid by another condition, a warning.
+function takeByRank(it, listOf, accept) {
+  if (it.rank === UNCONDITIONAL) {
+    if (take(listOf(UNCONDITIONAL), accept)) return { finding: null };
+    if (take(listOf(CONDITIONAL), accept)) return { finding: added(it, " (condition removed)") };
+    return null;
+  }
+  const other = take(listOf(CONDITIONAL), accept);
+  if (other) {
+    return { finding: other.cond === it.cond ? null
+      : { file: it.file, level: "warning", rule: RULE[it.kind], line: it.marker.line, message: CHANGED[it.kind] + ": " + it.marker.text } };
+  }
+  return take(listOf(UNCONDITIONAL), accept) ? { finding: null } : null;
+}
+
+// The row markers of one matched test: the same row text and condition pair
+// first, then a row edited in place pairs with a row marker the change took
+// away, unless its row stood unmarked before (a skip moved to another row).
+// Every post row left over is an added marker.
+function pairRows(pre, post, rowSet) {
+  const out = [];
+  const exact = new Map();
+  const byRank = new Map();
+  for (const it of pre) {
+    push(exact, it.kind + "\0" + it.text + "\0" + it.cond, it);
+    push(byRank, it.kind + "\0" + it.rank, it);
+  }
+  const left = post.filter((it) => !take(exact.get(it.kind + "\0" + it.text + "\0" + it.cond)));
+  for (const it of left) {
+    const result = rowSet.has(it.marker.bare) ? null : takeByRank(it, (rank) => byRank.get(it.kind + "\0" + rank));
+    if (!result) out.push(added(it));
+    else if (result.finding) out.push(result.finding);
+  }
+  return out;
+}
 
 // The names a condition reads: identifiers outside its strings (kept as JSON
 // text) that are not a member after a dot.
@@ -332,6 +412,10 @@ export function compare(files) {
     for (const kind of KINDS) {
       const was = before.status(pair.pre.test, kind);
       const now = after.status(t, kind);
+      // A test that never ran (skipped for good) and is now a todo, or the
+      // reverse, runs no less than before.
+      const other = kind === "skip" ? "todo" : kind === "todo" ? "skip" : null;
+      if (now.rank > was.rank && other && before.status(pair.pre.test, other).rank === UNCONDITIONAL) continue;
       if (now.rank > was.rank) {
         const suffix = was.rank === CONDITIONAL ? " (condition removed)" : "";
         const markers = after.covering(t, kind).filter((i) => rankOf(after.m.markers[i]) === now.rank);
@@ -344,6 +428,18 @@ export function compare(files) {
     }
   }
   findings.push(...atMarker.values());
+
+  // Row markers of a matched test, row by row: a row marker the pre test's
+  // rows do not pay for is added (rules 1 and 2 for one case of the test).
+  for (const pair of matched) {
+    const before = images[pair.pre.file].pre;
+    const after = images[pair.post.file].post;
+    const preRows = before.rowsByOwner.get(pair.pre.test);
+    const postRows = after.rowsByOwner.get(pair.post.test);
+    if (!postRows) continue;
+    const items = (img, list, f) => (list || []).map((i) => pairItem(img, f, i));
+    findings.push(...pairRows(items(before, preRows, pair.pre.file), items(after, postRows, pair.post.file), before.rowSet));
+  }
 
   // Rule 5: an unchanged condition whose module-level inputs changed.
   const inputs = new Map();
@@ -384,64 +480,100 @@ export function compare(files) {
     images.forEach((image, f) => {
       const img = image[side];
       if (!img) return;
-      img.m.markers.forEach((marker, i) => {
-        if (!coversMatched(side, f, i)) list.push({ file: f, i, kind: marker.kind, id: img.identity(i), used: false });
-      });
+      img.m.markers.forEach((marker, i) => { if (!coversMatched(side, f, i)) list.push(pairItem(img, f, i)); });
     });
     return list;
   };
   const before = pool("pre");
   const after = pool("post");
-  const sameFile = new Map();
-  const anyFile = new Map();
-  const byFileKind = new Map();
-  for (const item of before) {
-    push(sameFile, item.file + "\0" + item.kind + "\0" + item.id, item);
-    push(anyFile, item.kind + "\0" + item.id, item);
-    push(byFileKind, item.file + "\0" + item.kind, item);
-  }
-  // Each list is read from a cursor: an item passed over is used, or refused
-  // by the one predicate that list is ever read with (byFileKind's depends
-  // only on the item, its file being the list's), and stays so, so a long
-  // list costs linear time.
-  const take = (list, accept = () => true) => {
-    if (!list) return false;
-    for (let k = list.cursor || 0; k < list.length; k++) {
-      const item = list[k];
-      if (!item.used && accept(item)) { item.used = true; list.cursor = k + 1; return true; }
-    }
-    list.cursor = list.length;
+  const index = (keyOf) => {
+    const map = new Map();
+    for (const it of before) { const key = keyOf(it); if (key !== null) push(map, key, it); }
+    return map;
+  };
+  const exactSame = index((it) => it.file + "\0" + it.kind + "\0" + it.id + "\0" + it.cond);
+  const exactAny = index((it) => it.kind + "\0" + it.id + "\0" + it.cond);
+  const ownerSame = index((it) => it.file + "\0" + it.kind + "\0" + it.id + "\0" + it.rank);
+  const ownerAny = index((it) => it.kind + "\0" + it.id + "\0" + it.rank);
+  const rowScope = index((it) => (it.marker.row ? it.file + "\0" + it.kind + "\0" + it.marker.scope + "\0" + it.rank : null));
+  const fileKind = index((it) => it.file + "\0" + it.kind + "\0" + it.rank);
+  const pooled = [];
+  const keep = (it, result) => {
+    if (!result) return true;
+    if (result.finding) pooled.push(result.finding);
     return false;
   };
-  let left = after.filter((item) => !take(sameFile.get(item.file + "\0" + item.kind + "\0" + item.id)));
-  left = left.filter((item) => !take(anyFile.get(item.kind + "\0" + item.id)));
-  // A retitle: a gone test's marker in the same file pays for the new one,
-  // unless the file also lost a test that ran unmarked.
-  const lostOnlyMarked = (f, kind) => {
-    const image = images[f].pre;
-    if (!image) return false;
-    return image.tests.every((t) => partner.pre[f].has(t) || !image.m.decls[t].name || image.status(t, kind).rank > NONE);
+
+  // The same owner and condition, in the same file, then in any file.
+  const pairs = [];
+  const exact = (lists, keyOf) => (it) => {
+    const other = take(lists.get(keyOf(it)));
+    if (other) pairs.push({ pre: other, post: it });
+    return !other;
   };
-  const lostCache = new Map();
-  left = left.filter((item) => {
-    if (item.kind === "todo" || !images[item.file].pre) return true;
-    const lostKey = item.file + "\0" + item.kind;
-    if (!lostCache.has(lostKey)) lostCache.set(lostKey, lostOnlyMarked(item.file, item.kind));
-    if (!lostCache.get(lostKey)) return true;
-    const image = images[item.file].pre;
-    return !take(byFileKind.get(lostKey), (other) => {
-      const owner = image.owners[other.i];
-      return owner !== null && reach[item.file].pre.coverGone.has(owner);
-    });
+  let left = after.filter(exact(exactSame, (it) => it.file + "\0" + it.kind + "\0" + it.id + "\0" + it.cond));
+  left = left.filter(exact(exactAny, (it) => it.kind + "\0" + it.id + "\0" + it.cond));
+  // The same owner with another condition: a changed condition is a warning,
+  // a condition removed an error, as for a matched test.
+  left = left.filter((it) => keep(it, takeByRank(it, (rank) => ownerSame.get(it.file + "\0" + it.kind + "\0" + it.id + "\0" + rank))));
+  left = left.filter((it) => keep(it, takeByRank(it, (rank) => ownerAny.get(it.kind + "\0" + it.id + "\0" + rank))));
+  // A row edited in place (another field of a table row, a param row's
+  // reason) keeps its marker: it pairs with a row marker of its scope that
+  // the change took away, unless the same row stood unmarked before (a skip
+  // moved onto another row).
+  left = left.filter((it) => {
+    const pre = images[it.file].pre;
+    if (!it.marker.row || !pre || pre.rowSet.has(it.marker.bare)) return true;
+    return keep(it, takeByRank(it, (rank) => rowScope.get(it.file + "\0" + it.kind + "\0" + it.marker.scope + "\0" + rank)));
   });
-  for (const item of left) {
-    const marker = images[item.file].post.m.markers[item.i];
-    if (item.kind === "todo") {
-      findings.push({ file: item.file, level: "warning", rule: "todo-or-tautology", line: marker.line, message: "todo added: " + marker.text });
-    } else {
-      findings.push({ file: item.file, level: "error", rule: RULE[item.kind], line: marker.line, message: LABEL[item.kind] + ": " + marker.text });
+  // A retitle: a gone test's marker in the same file pays for the new one,
+  // when the file's new tests run at least as often as its gone ones: every
+  // gone test that ran unmarked is answered by a new unmarked test, and every
+  // gone test that ran at least conditionally by a new test that does.
+  const runsEnough = (f, kind) => {
+    const counts = (side) => {
+      const img = images[f][side];
+      const out = [0, 0, 0];
+      for (const t of img.tests) if (!partner[side][f].has(t) && img.m.decls[t].name) out[img.status(t, kind).rank]++;
+      return out;
+    };
+    const lost = counts("pre");
+    const fresh = counts("post");
+    return fresh[NONE] >= lost[NONE] && fresh[NONE] + fresh[CONDITIONAL] >= lost[NONE] + lost[CONDITIONAL];
+  };
+  const runsCache = new Map();
+  left = left.filter((it) => {
+    if (it.kind === "todo" || !images[it.file].pre) return true;
+    const key = it.file + "\0" + it.kind;
+    if (!runsCache.has(key)) runsCache.set(key, runsEnough(it.file, it.kind));
+    if (!runsCache.get(key)) return true;
+    const image = images[it.file].pre;
+    const onGone = (other) => {
+      const owner = image.owners[other.i];
+      return owner !== null && reach[it.file].pre.coverGone.has(owner);
+    };
+    return keep(it, takeByRank(it, (rank) => fileKind.get(key + "\0" + rank), onGone));
+  });
+  for (const it of left) pooled.push(added(it));
+  findings.push(...pooled);
+
+  // Rule 5 for paired markers that cover no matched test, such as a skip in
+  // a conftest.py fixture: the same condition, with a changed input.
+  const pooledInputs = new Map();
+  for (const { pre, post } of pairs) {
+    if (post.rank !== CONDITIONAL) continue;
+    const was = images[pre.file].pre;
+    const now = images[post.file].post;
+    for (const name of conditionNames([post.marker.condition || ""])) {
+      const old = was.binding(name);
+      const fresh = now.binding(name);
+      const changed = pre.file === post.file ? old !== fresh : old !== undefined && fresh !== undefined && old !== fresh;
+      const key = post.file + "\0" + post.kind + "\0" + name;
+      if (!changed || pooledInputs.has(key)) continue;
+      pooledInputs.set(key, { file: post.file, level: "warning", rule: "condition-input", line: post.marker.line, message: INPUT[post.kind] + ": " + name });
     }
   }
+  findings.push(...pooledInputs.values());
 
   findings.sort((a, b) => a.file - b.file || a.line - b.line || KINDS.indexOf(kindOfRule(a.rule)) - KINDS.indexOf(kindOfRule(b.rule)));
   return { findings, matched, gone, fresh };

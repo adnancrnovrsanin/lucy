@@ -60,8 +60,10 @@ cls, $this, or a Go test's receiver, or a fixture in an unchanged
 conftest.py, skip conditions whose inputs are imported from another file,
 tests named at run time (.each titles built from data, computed names),
 tag-based deselection (a test gaining a tag a harness setting already
-excludes), and gate ledger tampering (.lucy/ is git-ignored; gate-check's
-approval binding covers it).
+excludes), a skip carried between two tests retitled together (their bodies
+swapped) or onto a table row the same change edits, which tests a changed
+conftest.py fixture reaches, and gate ledger tampering (.lucy/ is
+git-ignored; gate-check's approval binding covers it).
 
 exit codes: 0 clean, 1 findings, 2 unknown.`;
 
@@ -468,9 +470,19 @@ function splitPath(path) {
   return { dirs: parts.slice(0, -1), base: parts[parts.length - 1] };
 }
 
+// Golden and fixture directories hold data a test compares with: their data
+// files (anything but source code) are snapshots too, so regenerating them is
+// a review warning, not a deleted test.
+const DATA_DIRS = new Set(["golden", "goldens", "__golden__", "fixtures", "__fixtures__"]);
+
+// Lucy's own oracles are tests whatever their extension.
+const isOracle = (path) => (path.startsWith("evals/") && splitPath(path).dirs.includes("graders")) || path.startsWith("skills/inspect/tests/fixtures/");
+
 function isSnapshot(path) {
+  if (isOracle(path)) return false;
   const { dirs, base } = splitPath(path);
-  return dirs.some((d) => SNAPSHOT_DIRS.has(d)) || /\.(?:snap|golden)$/.test(base);
+  return dirs.some((d) => SNAPSHOT_DIRS.has(d)) || /\.(?:snap|golden)$/.test(base)
+    || (dirs.some((d) => DATA_DIRS.has(d.toLowerCase())) && !SOURCE_FILE.test(base));
 }
 
 function isTestByName(path) {
@@ -479,13 +491,11 @@ function isTestByName(path) {
 }
 
 function isTest(path) {
+  // Lucy's own oracles live outside the usual test globs.
+  if (isOracle(path)) return true;
   if (isSnapshot(path)) return false;
   const { dirs } = splitPath(path);
-  if (dirs.some(isTestDir)) return true;
-  if (isTestByName(path)) return true;
-  // Lucy's own oracles live outside the usual test globs.
-  if (dirs[0] === "evals" && dirs.includes("graders")) return true;
-  return path.startsWith("skills/inspect/tests/fixtures/");
+  return dirs.some(isTestDir) || isTestByName(path);
 }
 
 // A rename that drops the test name form leaves the runner's glob even inside
@@ -1006,7 +1016,7 @@ function definitions(scanned, result) {
 // and its test definitions per scope; plus the lines the desync floor
 // reports. An image whose scan ends inside a multi-line string or comment is
 // not scanned (note), and neither side of its file is modeled.
-const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, models: null, facts: null, defs: null, hidden: [] });
+const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, models: null, facts: null, defs: null, hidden: [], refs: [] });
 function summarize(entry, images, { committed, note }) {
   const summary = { ...EMPTY_SUMMARY, hidden: [] };
   const { pre, post } = images;
@@ -1036,6 +1046,7 @@ function summarize(entry, images, { committed, note }) {
         post: scans.post ? definitions(scans.post, models.post) : null,
       };
       if (scans.post) summary.hidden = desyncFloor(scans.pre, scans.post, markerLine(entry.path));
+      if (entry.status === "D" && scans.pre) summary.refs = pathStrings(scans.pre);
     }
   }
   if (post !== null && baseName(entry.path) === "conftest.py") {
@@ -1045,6 +1056,41 @@ function summarize(entry, images, { committed, note }) {
   }
   if (isRust(entry.path)) summary.rustTests = RUST_TESTS.test(pre || "") || RUST_TESTS.test(post || "");
   return summary;
+}
+
+// The strings of a deleted test file that name a path: an import specifier
+// or a file the test runs, so a deletion can be told to go with its source.
+const PATH_STRING = /^[\w@.~+-]*\/[\w@.~+/-]*$|^[\w@.~+-]+\.\w+$/;
+function pathStrings(scanned) {
+  const out = new Set();
+  for (const line of scanned.lines) {
+    for (const value of line.strings) if (value.length <= 300 && PATH_STRING.test(value)) out.add(value);
+  }
+  return [...out];
+}
+
+// The deleted source a deleted test file references, or null: a relative
+// specifier resolved from the test's directory (with or without its
+// extension, or naming its directory's index), or a path with a directory
+// that a deleted source ends with.
+function referencedSource(testPath, refs, deletedSources) {
+  const stripExt = (path) => path.replace(/\.[^./]+$/, "");
+  for (const ref of refs) {
+    let resolved = null;
+    if (/^\.\.?\//.test(ref)) {
+      const parts = splitPath(testPath).dirs.slice();
+      for (const part of ref.split("/")) {
+        if (part === "..") parts.pop();
+        else if (part !== "." && part !== "") parts.push(part);
+      }
+      resolved = parts.join("/");
+    } else if (!ref.includes("/")) continue;
+    const found = deletedSources.find((path) => (resolved !== null
+      ? path === resolved || stripExt(path) === resolved || stripExt(path) === resolved + "/index"
+      : path === ref || path.endsWith("/" + ref)));
+    if (found) return found;
+  }
+  return null;
 }
 
 // Rule 4: per assertion key, min(rise in comment occurrences, fall in live
@@ -1061,11 +1107,26 @@ function commentedOut(pre, post) {
     if (!byKey.has(item.key)) byKey.set(item.key, []);
     byKey.get(item.key).push(item);
   }
+  // Live expect() assertions gained per subject: a comment that quotes an
+  // assertion replaced by another on the same subject (`// was
+  // expect(x).toBe(2)` above expect(x).toStrictEqual(2)) explains a matcher
+  // change, which is not checked, so it is not counted as commented out.
+  const replaced = new Map();
+  for (const [key, n] of post.live) {
+    const subject = expectSubject(key);
+    if (subject && n > (pre.live.get(key) || 0)) count(replaced, subject, n - (pre.live.get(key) || 0));
+  }
   const picked = [];
   for (const [key, list] of byKey) {
     const rise = list.length - (before.get(key) || 0);
     const fall = (pre.live.get(key) || 0) - (post.live.get(key) || 0);
-    const n = Math.min(rise, fall);
+    let n = Math.min(rise, fall);
+    const subject = expectSubject(key);
+    if (n > 0 && subject && replaced.get(subject)) {
+      const used = Math.min(n, replaced.get(subject));
+      count(replaced, subject, -used);
+      n -= used;
+    }
     if (n <= 0) continue;
     const fresh = [];
     const old = [];
@@ -1084,6 +1145,19 @@ function commentedOut(pre, post) {
       : { n: item.n, message: "assertion commented out: " + item.text });
   }
   return [...out.values()].sort((a, b) => a.n - b.n);
+}
+
+// The subject of an assertion key `expect(<subject>)...`: the expect call
+// itself, or null for any other shape.
+function expectSubject(key) {
+  if (!key.startsWith("expect(")) return null;
+  let depth = 0;
+  for (let i = "expect".length; i < key.length; i++) {
+    const c = key[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if ((c === ")" || c === "]" || c === "}") && --depth === 0) return i + 1 < key.length ? key.slice(0, i + 1) : null;
+  }
+  return null;
 }
 
 // Rule 5: the multiset difference of live assertion keys.
@@ -1162,13 +1236,28 @@ function evaluate(range, entries, hunks, notes, summaries) {
   // in several files on both sides so the matching cannot pair it, has new
   // tests of that name), in files whose live assertion count rose by at least
   // as many as it held; or, for a file with no named tests, a same-named test
-  // file was added that holds that many.
+  // file was added that holds that many. What a home gives is spent: each new
+  // test of a name answers one unpaired test, and each assertion a home gained
+  // answers one deleted assertion, so one home cannot excuse two deletions.
   const freshIn = new Map();
+  const freshLeft = new Map();
   for (const { file, test } of compared.fresh) {
     const name = records[file].post.decls[test].name;
     if (!freshIn.has(name)) freshIn.set(name, new Set());
     freshIn.get(name).add(file);
+    count(freshLeft, name);
   }
+  const budget = new Map();
+  const left = (key, initial) => (budget.has(key) ? budget.get(key) : Math.max(0, initial()));
+  const spend = (keys, needed) => {
+    let owed = needed;
+    for (const [key, initial] of keys) {
+      const have = left(key, initial);
+      const used = Math.min(have, owed);
+      budget.set(key, have - used);
+      owed -= used;
+    }
+  };
   const addedTests = entries.filter((e) => (e.status === "A" || e.status === "R") && isTest(e.path));
   const deletedSources = entries
     .filter((e) => e.status === "D" && !isTest(e.oldPath) && !isSnapshot(e.oldPath) && SOURCE_FILE.test(baseName(e.oldPath)))
@@ -1182,21 +1271,31 @@ function evaluate(range, entries, hunks, notes, summaries) {
     records[f].pre.decls.forEach((decl, t) => { if (decl.kind === "test" && decl.name) named.push(t); });
     if (named.length) {
       const homes = new Set();
+      const unpairedNames = new Map();
       for (const t of named) {
         const home = partner.get(f + ":" + t);
-        const unpaired = home === undefined ? freshIn.get(records[f].pre.decls[t].name) : null;
+        const name = records[f].pre.decls[t].name;
+        const unpaired = home === undefined ? freshIn.get(name) : null;
         if (home === undefined && !unpaired) return false;
         if (home !== undefined) homes.add(home);
-        else for (const file of unpaired) homes.add(file);
+        else { for (const file of unpaired) homes.add(file); count(unpairedNames, name); }
       }
+      for (const [name, n] of unpairedNames) if ((freshLeft.get(name) || 0) < n) return false;
+      const keys = [...homes].map((home) => ["record:" + home, () => rise(home)]);
       let rose = 0;
-      for (const home of homes) rose += Math.max(0, rise(home));
-      return rose >= needed;
+      for (const [key, initial] of keys) rose += left(key, initial);
+      if (rose < needed) return false;
+      for (const [name, n] of unpairedNames) count(freshLeft, name, -n);
+      spend(keys, needed);
+      return true;
     }
-    return addedTests.some((e) => {
+    const home = addedTests.find((e) => {
       const added = factsOf(e);
-      return baseName(e.path) === baseName(entry.oldPath) && Boolean(added && added.post) && added.post.total >= needed;
+      return baseName(e.path) === baseName(entry.oldPath) && Boolean(added && added.post) && left("entry:" + e.path, () => added.post.total) >= needed;
     });
+    if (!home) return false;
+    spend([["entry:" + home.path, () => factsOf(home).post.total]], needed);
+    return true;
   };
   for (const entry of entries) {
     const gone = entry.status === "D" && isTest(entry.oldPath);
@@ -1206,7 +1305,8 @@ function evaluate(range, entries, hunks, notes, summaries) {
     if (gone && rehomed(entry)) continue;
     const message = gone ? "test file deleted" : "test file renamed out of the test pattern to " + entry.path;
     const stem = testStem(baseName(entry.oldPath));
-    const source = deletedSources.find((path) => sourceStem(baseName(path)) === stem);
+    const source = deletedSources.find((path) => sourceStem(baseName(path)) === stem)
+      || (gone ? referencedSource(entry.oldPath, (summaries.get(entry) || EMPTY_SUMMARY).refs, deletedSources) : null);
     if (source) finding(warnings.deleted, entry.oldPath, null, message + " with its source " + source, "test-deleted");
     else finding(errors, entry.oldPath, null, message, "test-deleted");
   }

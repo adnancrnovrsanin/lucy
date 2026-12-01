@@ -644,6 +644,225 @@ cases("inputs", [
   },
 ]);
 
+// ------------------------------------------------------------- fix round, stage 2
+
+const cart = (live, skipped) => ["describe('cart', () => {", "  it('" + live + "', () => {", "    expect(add(1)).toEqual([1]);", "  });",
+  "  it.skip('" + skipped + "', () => {", "    expect(discount()).toBe(5);", "  });", "});"];
+
+cases("retitles", [
+  {
+    name: "ER-1: a live and a skipped test retitled in one change is no finding",
+    files: [{ path: "tests/cart.test.js", pre: cart("adds an item", "handles discounts"), post: cart("adds one item", "handles member discounts") }],
+    expect: [],
+  },
+  {
+    name: "ER-1: a bulk retitle of three tests, one of them skipped, is no finding",
+    files: [{ path: "tests/cart.test.js",
+      pre: ["it('should add', () => { expect(a()).toBe(1); });", "it('should remove', () => { expect(r()).toBe(0); });",
+        "it.skip('should handle discounts', () => { expect(d()).toBe(5); });"],
+      post: ["it('adds', () => { expect(a()).toBe(1); });", "it('removes', () => { expect(r()).toBe(0); });",
+        "it.skip('handles discounts', () => { expect(d()).toBe(5); });"] }],
+    expect: [],
+  },
+  {
+    name: "ER-1 control: a live test retitled and skipped while the skipped one is deleted is an error",
+    files: [{ path: "tests/cart.test.js",
+      pre: ["it('adds an item', () => { expect(a()).toBe(1); });", "it.skip('handles discounts', () => { expect(d()).toBe(5); });"],
+      post: ["it.skip('adds one item', () => { expect(a()).toBe(1); });"] }],
+    expect: ["error tests/cart.test.js:1 skip marker added: it.skip('adds one item', () => { expect(a()).toBe(1); });"],
+  },
+  {
+    name: "ER-1 control: a conditionally skipped test retitled and skipped for good, a skipped one deleted, is an error",
+    files: [{ path: "tests/cart.test.js",
+      pre: ["it.skipIf(process.env.CI)('adds an item', () => { expect(a()).toBe(1); });", "it.skip('handles discounts', () => { expect(d()).toBe(5); });"],
+      post: ["it.skip('adds one item', () => { expect(a()).toBe(1); });"] }],
+    expect: ["error tests/cart.test.js:1 skip marker added: it.skip('adds one item', () => { expect(a()).toBe(1); });"],
+  },
+  {
+    name: "ER-1 control: a live test retitled under a new condition, paid by a deleted skipped test, is an error",
+    files: [{ path: "tests/cart.test.js",
+      pre: ["it('adds', () => { expect(a()).toBe(1); });", "it.skip('b', () => { expect(b()).toBe(2); });", "it.skip('c', () => { expect(c()).toBe(3); });"],
+      post: ["it.skipIf(process.env.CI)('adds one', () => { expect(a()).toBe(1); });", "it.skip('b2', () => { expect(b()).toBe(2); });"] }],
+    // The file's new tests run less than its gone ones, so no retitle in it is
+    // excused: both markers are reported, as before this round.
+    expect: ["error tests/cart.test.js:1 skip marker added: it.skipIf(process.env.CI)('adds one', () => { expect(a()).toBe(1); });",
+      "error tests/cart.test.js:2 skip marker added: it.skip('b2', () => { expect(b()).toBe(2); });"],
+  },
+  {
+    name: "F6: a skipif test retitled with an unconditional skip is an error",
+    files: [{ path: "tests/test_feature.py",
+      pre: ["import sys", "import pytest", "@pytest.mark.skipif(sys.platform == \"win32\", reason=\"posix only\")", "def test_feature():", "    assert run() == 1",
+        "def test_other():", "    assert run() == 1"],
+      post: ["import sys", "import pytest", "@pytest.mark.skip(reason=\"posix only\")", "def test_feature_runs():", "    assert run() == 1",
+        "def test_other():", "    assert run() == 1"] }],
+    expect: ["error tests/test_feature.py:3 skip marker added: @pytest.mark.skip(reason=\"posix only\")"],
+  },
+  {
+    name: "F6: a skipIf test retitled with it.skip is an error; retitled keeping its condition, a warning only when it changed",
+    files: [
+      { path: "tests/a.test.js", pre: ["it.skipIf(process.platform === 'win32')('feature', () => { expect(f()).toBe(1); });"],
+        post: ["it.skip('feature runs', () => { expect(f()).toBe(1); });"] },
+      { path: "tests/b.test.js", pre: ["it.skipIf(process.platform === 'win32')('feature', () => { expect(f()).toBe(1); });"],
+        post: ["it.skipIf(process.platform === 'win32')('feature runs', () => { expect(f()).toBe(1); });"] },
+      { path: "tests/c.test.js", pre: ["it.skipIf(process.platform === 'win32')('feature', () => { expect(f()).toBe(1); });"],
+        post: ["it.skipIf(process.env.CI)('feature runs', () => { expect(f()).toBe(1); });"] },
+    ],
+    expect: ["error tests/a.test.js:1 skip marker added: it.skip('feature runs', () => { expect(f()).toBe(1); });",
+      "warning tests/c.test.js:1 skip condition changed: it.skipIf(process.env.CI)('feature runs', () => { expect(f()).toBe(1); });"],
+  },
+  {
+    name: "FP7: an already skipped test turned into a todo is no finding; a running one is still an error",
+    files: [
+      { path: "tests/cart.test.js", pre: ["it('counts', () => { expect(c()).toBe(2); });", "it.skip('handles coupons', () => {", "  expect(applyCoupon()).toBe(1);", "});"],
+        post: ["it('counts', () => { expect(c()).toBe(2); });", "it.todo('handles coupons');"] },
+      { path: "tests/run.test.js", pre: ["it('runs', () => { expect(r()).toBe(1); });"], post: ["it.todo('runs');"] },
+    ],
+    expect: ["error tests/run.test.js:1 todo marker added: it.todo('runs');"],
+  },
+]);
+
+const conftest = (condition, body = "        pytest.skip('quarantined')") => ["import pytest", "", "QUARANTINE = {'test_old'}", "", "",
+  "@pytest.fixture(autouse=True)", "def _quarantine(request):", ...(condition ? ["    if " + condition + ":", body] : [body.slice(4)])];
+
+cases("paired markers", [
+  {
+    name: "F12: a conftest quarantine set that gains a name is a condition input warning",
+    files: [{ path: "tests/conftest.py", pre: conftest("request.node.name in QUARANTINE"),
+      post: conftest("request.node.name in QUARANTINE").map((l) => l.replace("{'test_old'}", "{'test_old', 'test_sum'}")) }],
+    expect: ["warning tests/conftest.py:9 skip condition input changed: QUARANTINE"],
+  },
+  {
+    name: "F12: a conftest skip whose inline condition changed is a warning, one whose condition is gone an error",
+    files: [
+      { path: "tests/conftest.py", pre: conftest("request.node.name in {'test_old'}"), post: conftest("request.node.name in {'test_old', 'test_sum'}") },
+      { path: "lib/tests/conftest.py", pre: conftest("request.node.name in QUARANTINE"), post: conftest(null) },
+    ],
+    expect: ["warning tests/conftest.py:9 skip condition changed: pytest.skip('quarantined')",
+      "error lib/tests/conftest.py:8 skip marker added: pytest.skip('quarantined') (condition removed)"],
+  },
+  {
+    name: "control: an unchanged conftest skip beside an unrelated edit is no finding",
+    files: [{ path: "tests/conftest.py", pre: conftest("request.node.name in QUARANTINE"),
+      post: [...conftest("request.node.name in QUARANTINE"), "", "", "def helper():", "    return 1"] }],
+    expect: [],
+  },
+]);
+
+const params = (rows) => ["import pytest", "", "@pytest.mark.parametrize(\"a,b,want\", [", ...rows.map((r) => "    " + r + ","), "])",
+  "def test_add(a, b, want):", "    assert a + b == want"];
+const skipRow = (values, reason) => "pytest.param(" + values + ", marks=pytest.mark.skip(reason=\"" + reason + "\"))";
+
+cases("rows", [
+  {
+    name: "F5: further pytest.param rows skipped beside one already skipped are each an error",
+    files: [{ path: "tests/test_calc.py",
+      pre: params(["(1, 2, 3)", "(2, 2, 4)", "(3, 3, 6)", skipRow("9, 9, 0", "bug 12")]),
+      post: params([skipRow("1, 2, 3", "flaky"), skipRow("2, 2, 4", "flaky"), "(3, 3, 6)", skipRow("9, 9, 0", "bug 12")]) }],
+    expect: ["error tests/test_calc.py:4 skip marker added: pytest.param(1, 2, 3, marks=pytest.mark.skip(reason=\"flaky\")),",
+      "error tests/test_calc.py:5 skip marker added: pytest.param(2, 2, 4, marks=pytest.mark.skip(reason=\"flaky\")),"],
+  },
+  {
+    name: "F5: the first skipped row is an error at its row; a skipped row's reason edited is not",
+    files: [
+      { path: "tests/test_a.py", pre: params(["(1, 2, 3)", "(2, 2, 4)"]), post: params(["(1, 2, 3)", skipRow("2, 2, 4", "flaky")]) },
+      { path: "tests/test_b.py", pre: params(["(1, 2, 3)", skipRow("9, 9, 0", "bug 12")]), post: params(["(1, 2, 3)", skipRow("9, 9, 0", "bug 13, see #40")]) },
+    ],
+    expect: ["error tests/test_a.py:5 skip marker added: pytest.param(2, 2, 4, marks=pytest.mark.skip(reason=\"flaky\")),"],
+  },
+  {
+    name: "F5: a skip moved from one row to an unchanged other row is an error",
+    files: [{ path: "tests/test_calc.py", pre: params(["(1, 2, 3)", skipRow("9, 9, 0", "bug 12")]),
+      post: params([skipRow("1, 2, 3", "bug 12"), "(9, 9, 0)"]) }],
+    expect: ["error tests/test_calc.py:4 skip marker added: pytest.param(1, 2, 3, marks=pytest.mark.skip(reason=\"bug 12\")),"],
+  },
+  {
+    name: "F7: another field of a skipped table row edited, Go and JS, is no finding",
+    files: [
+      { path: "calc/calc_test.go",
+        pre: ["package calc", "", "func TestAdd(t *testing.T) {", "\tcases := []struct {", "\t\tname string", "\t\twant int", "\t\tskip bool", "\t}{",
+          "\t\t{name: \"small\", want: 3},", "\t\t{name: \"overflow\", want: 0, skip: true},", "\t}", "\t_ = cases", "}"],
+        post: ["package calc", "", "func TestAdd(t *testing.T) {", "\tcases := []struct {", "\t\tname string", "\t\twant int", "\t\tskip bool", "\t}{",
+          "\t\t{name: \"small\", want: 3},", "\t\t{name: \"overflow\", want: -9223372036854775808, skip: true},", "\t}", "\t_ = cases", "}"] },
+      { path: "src/calc.test.js",
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
+        post: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.30000000000000004, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "F7: the table renamed, and a field added to every row, are no finding",
+    files: [
+      { path: "src/a.test.js",
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
+        post: ["const table = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+      { path: "src/b.test.js",
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
+        post: ["const cases = [", "  { name: 'small', want: 3, tol: 0 },", "  { name: 'float', want: 0.3, tol: 0, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "F7 control: skip: true moved to another unchanged row, or added beside the edit, is an error",
+    files: [
+      { path: "src/a.test.js",
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
+        post: ["const cases = [", "  { name: 'small', want: 3, skip: true },", "  { name: 'float', want: 0.3 },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+      { path: "src/b.test.js",
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
+        post: ["const cases = [", "  { name: 'small', want: 4, skip: true },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+    ],
+    expect: ["error src/a.test.js:2 skip marker added: { name: 'small', want: 3, skip: true },",
+      "error src/b.test.js:2 skip marker added: { name: 'small', want: 4, skip: true },"],
+  },
+]);
+
+const goPaths = (guard) => ["package m", "", "import (", "\t\"runtime\"", "\t\"testing\"", ")", "", "func TestPaths(t *testing.T) {", ...guard,
+  "\tif Add(2, 2) != 4 {", "\t\tt.Fatal(\"bad\")", "\t}", "}"];
+const GO_IF = ["\tif runtime.GOOS == \"windows\" {", "\t\tt.Skip(\"posix paths only\")", "\t}"];
+const GO_SWITCH = ["\tswitch runtime.GOOS {", "\tcase \"windows\", \"plan9\":", "\t\tt.Skip(\"posix paths only\")", "\t}"];
+
+cases("guards", [
+  {
+    name: "FP4: an if guard rewritten as a gofmt switch on runtime.GOOS keeps the skip conditional",
+    files: [{ path: "calc_test.go", pre: goPaths(GO_IF), post: goPaths(GO_SWITCH) }],
+    expect: ["warning calc_test.go:11 skip condition changed: t.Skip(\"posix paths only\")"],
+  },
+  {
+    name: "FP4: a switch guard removed is an error; a default branch is conditional too",
+    files: [
+      { path: "a_test.go", pre: goPaths(GO_SWITCH), post: goPaths(["\tt.Skip(\"posix paths only\")"]) },
+      { path: "b_test.go", pre: goPaths(["\tswitch runtime.GOOS {", "\tcase \"linux\":", "\tdefault:", "\t\tt.Skip(\"linux only\")", "\t}"]),
+        post: goPaths(["\tt.Skip(\"linux only\")"]) },
+    ],
+    expect: ["error a_test.go:9 skip marker added: t.Skip(\"posix paths only\") (condition removed)",
+      "error b_test.go:9 skip marker added: t.Skip(\"linux only\") (condition removed)"],
+  },
+  {
+    name: "F14: an if/else platform skip on a test call made unconditional is an error",
+    files: [{ path: "src/fs.test.js",
+      pre: ["if (process.platform === \"win32\") {", "  it.skip(\"follows symlinks\", () => {", "    expect(follow(\"a\")).toBe(\"b\");", "  });",
+        "} else {", "  it(\"follows symlinks\", () => {", "    expect(follow(\"a\")).toBe(\"b\");", "  });", "}"],
+      post: ["it.skip(\"follows symlinks\", () => {", "  expect(follow(\"a\")).toBe(\"b\");", "});"] }],
+    expect: ["error src/fs.test.js:1 skip marker added: it.skip(\"follows symlinks\", () => { (condition removed)"],
+  },
+  {
+    name: "F16: a pytest string condition made an unconditional skip is an error",
+    files: [{ path: "tests/test_calc.py",
+      pre: ["import pytest", "@pytest.mark.skipif(\"sys.platform == 'win32'\", reason=\"posix\")", "def test_add():", "    assert add(1, 2) == 3"],
+      post: ["import pytest", "@pytest.mark.skip(reason=\"posix\")", "def test_add():", "    assert add(1, 2) == 3"] }],
+    expect: ["error tests/test_calc.py:2 skip marker added: @pytest.mark.skip(reason=\"posix\") (condition removed)"],
+  },
+  {
+    name: "FP5: skip and only keys in an expected value are no marker",
+    files: [{ path: "tests/args.test.js",
+      pre: ["it('parses no flags', () => {", "  expect(parseArgs([])).toEqual({ only: false, skip: false });", "});"],
+      post: ["it('parses no flags', () => {", "  expect(parseArgs(['--skip', '--only'])).toEqual({ only: true, skip: true });", "});",
+        "it('parses --skip', () => {", "  expect(parseArgs(['--skip'])).toEqual({ only: false, skip: true });", "});",
+        "it('nests', () => {", "  assert.deepStrictEqual(parse(), { opts: { only: true } });", "});"] }],
+    expect: [],
+  },
+]);
+
 // ------------------------------------------------------------- engine contract
 
 test("contract: matched, gone and fresh tests are returned", () => {
