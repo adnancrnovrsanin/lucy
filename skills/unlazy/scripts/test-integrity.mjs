@@ -16,9 +16,10 @@
 //   EXPECT: INTEGRITY CLEAN
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { parseRaw, probeImages, readImages } from "./lib/images.mjs";
 
 const HELP = `usage: test-integrity.mjs [--base <ref>] [--head <ref>] [--strict] [--help]
 
@@ -159,10 +160,12 @@ const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) =
   return key !== "GIT_DIFF_OPTS" && key !== "GIT_EXTERNAL_DIFF" && !key.startsWith("GIT_TEST_");
 }));
 
+// options.buffer returns stdout and stderr as Buffers. Input goes in as UTF-8
+// bytes either way.
 function gitRaw(cwd, args, options = {}) {
-  const input = options.input;
+  const input = options.input === undefined ? undefined : Buffer.from(options.input, "utf8");
   const result = spawnSync("git", [...HARDENING, ...pinned, ...args], {
-    cwd, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true,
+    cwd, encoding: options.buffer ? "buffer" : "utf8", maxBuffer: MAX_BUFFER, windowsHide: true,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     input, env: options.env || GIT_ENV,
   });
@@ -382,55 +385,48 @@ function sparseExclusions(top, env, missing) {
   return { excluded: new Set(missing.filter((path) => !included.has(path))), unchecked: 0 };
 }
 
-// --name-status -z: "S\0path\0" or, for renames and copies, "Rnnn\0old\0new\0".
-function parseNameStatus(text) {
-  const fields = text.split("\0");
-  const entries = [];
-  for (let i = 0; i + 1 < fields.length;) {
-    const status = fields[i];
-    if (!status) { i++; continue; }
-    const letter = status[0];
-    if (letter === "R" || letter === "C") {
-      entries.push({ status: letter, oldPath: fields[i + 1], path: fields[i + 2] });
-      i += 3;
-    } else {
-      entries.push({ status: letter, oldPath: fields[i + 1], path: fields[i + 1] });
-      i += 2;
-    }
-  }
-  return entries;
-}
-
 function revisions(range) {
   return range.committed ? [range.mergeBase, range.headSha] : [range.mergeBase];
 }
 
+// --raw lists each change with both modes and both blob ids (lib/images.mjs).
 function listChanges(range) {
-  const result = gitRaw(range.top, ["diff", ...DIFF_FLAGS, "--name-status", "-z", ...revisions(range), "--"], { env: range.env });
+  const result = gitRaw(range.top, ["diff", ...DIFF_FLAGS, "--raw", "-z", "--no-abbrev", ...revisions(range), "--"], { env: range.env });
   if (result.status !== 0) throw new Unknown("git diff failed: " + (result.stderr || "").trim());
-  return { entries: parseNameStatus(result.stdout), stderr: result.stderr || "" };
+  let entries;
+  try { entries = parseRaw(result.stdout); } catch (error) { throw new Unknown(error.message); }
+  return { entries, stderr: result.stderr || "" };
 }
 
-// The file as it stands at the end of the range, or null when it cannot be read.
-function postImage(range, path) {
-  if (range.committed) {
-    try {
-      const result = gitRaw(range.top, ["cat-file", "blob", range.headSha + ":" + path]);
-      return result.status === 0 ? result.stdout : null;
-    } catch (error) {
-      if (error instanceof TooLarge) return null;
-      throw error;
-    }
+// git for the image loader. It never fetches lazily in a partial clone, and a
+// failure or a parse slip ends the run as UNKNOWN rather than misreading.
+function imageGit(range) {
+  const env = { ...range.env, GIT_NO_LAZY_FETCH: "1" };
+  return (args, options = {}) => {
+    const result = gitRaw(range.top, args, { input: options.input, buffer: options.buffer, env });
+    if (result.status !== 0) throw new Unknown("git " + args[0] + " failed: " + String(result.stderr || "").trim());
+    return result.stdout;
+  };
+}
+
+// A loader parse slip (output that does not match what was asked) ends the
+// run as UNKNOWN, never as a misread file.
+function loading(read) {
+  try { return read(); } catch (error) {
+    if (error instanceof Unknown) throw error;
+    throw new Unknown("could not read the file images: " + error.message);
   }
-  // Only a regular file, so a symlink cannot point the read outside the repository.
-  const full = range.top + "/" + path;
-  try {
-    const stats = lstatSync(full);
-    if (!stats.isFile() || stats.size > MAX_BUFFER) return null;
-    return readFileSync(full, "utf8");
-  } catch {
-    return null;
+}
+
+// The files whose images the rules read: both images of every test and Rust
+// file, and a conftest.py's post-image.
+function imageFiles(entries) {
+  const files = [];
+  for (const entry of entries) {
+    const tested = isTest(entry.path) || isTest(entry.oldPath) || isRust(entry.path) || isRust(entry.oldPath);
+    if (tested || baseName(entry.path) === "conftest.py") files.push({ entry, pre: tested, post: true });
   }
+  return files;
 }
 
 // ------------------------------------------------------------- classification
@@ -1069,7 +1065,43 @@ function declarationNames(texts, hunkIds = null) {
 
 const countAssertions = (texts) => texts.reduce((sum, text) => sum + assertionCount(text), 0);
 
-function evaluate(range, entries, hunks, notes) {
+// What the rules read from a file's images, kept in place of the text: the
+// first line of a conftest.py that reaches into pytest, whether a Rust file
+// holds a test module in either image, and the added block-comment openers
+// that wrap assertions already in the post-image.
+function summarize(entry, images, file) {
+  const summary = { rustTests: false, conftestHook: null, wrapped: [] };
+  const { pre, post } = images;
+  if (post !== null && baseName(entry.path) === "conftest.py") {
+    const rows = post.split(/\r?\n/);
+    const at = rows.findIndex((row) => CONFTEST_HOOKS.test(row));
+    if (at >= 0) summary.conftestHook = { n: at + 1, text: rows[at].trim() };
+  }
+  if (isRust(entry.path)) summary.rustTests = RUST_TESTS.test(pre || "") || RUST_TESTS.test(post || "");
+  if (file && post !== null) summary.wrapped = wrappedOpeners(entry.path, file, post);
+  return summary;
+}
+
+// An added line that opens a block comment over assertions that were already
+// there. A removed opener in the same hunk is an edit to an existing comment.
+function wrappedOpeners(path, file, post) {
+  const removedOpeners = new Set(file.removedHunk.filter((hunk, i) => opensBlock(path, file.removed[i])));
+  const openers = file.added.filter((line) => opensBlock(path, line.text) && !removedOpeners.has(line.hunk));
+  if (!openers.length) return [];
+  const rows = post.split(/\r?\n/);
+  const addedAt = new Set(file.added.map((line) => line.n));
+  return openers.filter((line) => {
+    let wrapped = 0;
+    for (let k = line.n; k < rows.length; k++) {
+      const end = rows[k].indexOf("*/");
+      if (!addedAt.has(k + 1)) wrapped += assertionCount(end >= 0 ? rows[k].slice(0, end) : rows[k]);
+      if (end >= 0) break;
+    }
+    return wrapped > 0;
+  });
+}
+
+function evaluate(range, entries, hunks, notes, summaries) {
   const errors = [];
   const warnings = { snapshotDeleted: [], snapshotModified: [], deleted: [], other: [] };
   const finding = (list, path, line, message, rule) => list.push({ path, line, message, rule });
@@ -1129,10 +1161,13 @@ function evaluate(range, entries, hunks, notes) {
     else finding(errors, entry.oldPath, null, message, "test-deleted");
   }
 
-  // Files the diff could not cover. A test file by name is an error, since a
-  // marker in it would go unseen; a fixture or harness file is a warning.
+  // Files the diff or the image loader could not cover, once per path. A test
+  // file by name is an error, since a marker in it would go unseen; a fixture
+  // or harness file is a warning.
+  const unscanned = new Set();
   for (const { entry, reason } of notes.unscanned) {
-    if (entry.status === "D") continue;
+    if (entry.status === "D" || unscanned.has(entry.path)) continue;
+    unscanned.add(entry.path);
     const list = isTestByName(entry.path) ? errors : warnings.other;
     finding(list, entry.path, null, "not scanned: " + reason, "not-scanned");
   }
@@ -1144,26 +1179,22 @@ function evaluate(range, entries, hunks, notes) {
 
   for (const entry of entries) {
     if (entry.status === "D") continue;
+    const summary = summaries.get(entry) || { rustTests: false, conftestHook: null, wrapped: [] };
     // Rule 8: a conftest.py that reaches into pytest, read whole, since a hook
     // body can change without touching the line that names the hook.
-    if (baseName(entry.path) === "conftest.py") {
-      const text = postImage(range, entry.path);
-      const rows = text === null ? [] : text.split(/\r?\n/);
-      const at = rows.findIndex((row) => CONFTEST_HOOKS.test(row));
-      if (at >= 0) {
-        finding(warnings.other, entry.path, at + 1,
-          "conftest.py reaches into pytest internals: " + rows[at].trim(), "harness-weakened");
-      }
+    if (summary.conftestHook) {
+      finding(warnings.other, entry.path, summary.conftestHook.n,
+        "conftest.py reaches into pytest internals: " + summary.conftestHook.text, "harness-weakened");
     }
     const file = hunks.get(entry.path);
     if (!file) continue;
-    // A Rust source file with an inline test module is a test file here. It
-    // is read only when its changes could give a finding below.
+    // A Rust source file whose base or post-image holds an inline test module
+    // is a test file here, when its changes could give a finding below.
     if (!isTest(entry.path)) {
       if (!isRust(entry.path)) continue;
       const relevant = file.removed.some((text) => assertionCount(text) > 0 || nameAt([text], null, 0) !== null)
         || file.added.some((line) => opensBlock(entry.path, line.text));
-      if (!relevant || !RUST_TESTS.test(postImage(range, entry.path) || "")) continue;
+      if (!relevant || !summary.rustTests) continue;
     }
 
     // Rule 4: an assertion removed and re-added as a comment.
@@ -1176,23 +1207,9 @@ function evaluate(range, entries, hunks, notes) {
       }
     }
     // Rule 4: an added line that opens a block comment over assertions that
-    // were already there. A removed opener in the same hunk is an edit to an
-    // existing comment.
-    const removedOpeners = new Set(file.removedHunk.filter((hunk, i) => opensBlock(entry.path, file.removed[i])));
-    const addedAt = new Set(file.added.map((line) => line.n));
-    let rows = null;
-    for (const line of file.added) {
-      if (!opensBlock(entry.path, line.text) || removedOpeners.has(line.hunk)) continue;
-      if (rows === null) rows = (postImage(range, entry.path) || "").split(/\r?\n/);
-      let wrapped = 0;
-      for (let k = line.n; k < rows.length; k++) {
-        const end = rows[k].indexOf("*/");
-        if (!addedAt.has(k + 1)) wrapped += assertionCount(end >= 0 ? rows[k].slice(0, end) : rows[k]);
-        if (end >= 0) break;
-      }
-      if (wrapped) {
-        finding(errors, entry.path, line.n, "assertions wrapped in a block comment: " + line.text.trim(), "assertion-commented");
-      }
+    // were already there (summarize).
+    for (const line of summary.wrapped) {
+      finding(errors, entry.path, line.n, "assertions wrapped in a block comment: " + line.text.trim(), "assertion-commented");
     }
 
     const kept = entry.status === "M" || entry.status === "R" || entry.status === "T";
@@ -1284,17 +1301,28 @@ function report(opt, range, header) {
   const targets = entries.filter((e) => (e.status === "D" ? isTest(e.oldPath)
     : isTest(e.path) || isRust(e.path) || isHarness(e.path)));
   const notes = { unscanned: [] };
+  const summaries = new Map();
   let hunks;
   try {
+    // Which images can be read is known before any diff: a file whose blob
+    // is not in the local object store is left out of the diff too, so a
+    // partial clone fetches nothing for it and a lost object cannot end the
+    // run.
+    const loader = { committed: range.committed, top: range.top, run: imageGit(range) };
+    const probe = loading(() => probeImages({ ...loader, files: imageFiles(entries) }));
     for (const { entry, encoding } of reencoded(range, targets)) {
       notes.unscanned.push({ entry, reason: "git reads it through working-tree-encoding=" + encoding });
     }
-    hunks = fetchHunks(range, targets, notes);
+    hunks = fetchHunks(range, targets.filter((entry) => !probe.missing.has(entry)), notes);
+    notes.unscanned.push(...probe.notes);
+    notes.unscanned.push(...loading(() => readImages({ ...loader, probe }, (entry, images) => {
+      summaries.set(entry, summarize(entry, images, hunks.get(entry.path)));
+    })));
   } catch (error) {
     if (error instanceof Unknown) return unknown(error.message, header);
     return unknown("git diff failed: " + error.message, header);
   }
-  const { errors, warnings } = evaluate(range, entries, hunks, notes);
+  const { errors, warnings } = evaluate(range, entries, hunks, notes, summaries);
   // Past diff.renameLimit git stops pairing renames, so a moved test reads as
   // a deletion plus an addition.
   if (/rename detection was skipped|renameLimit/.test(changes.stderr)) {

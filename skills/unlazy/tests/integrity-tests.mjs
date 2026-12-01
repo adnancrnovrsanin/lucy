@@ -16,7 +16,7 @@
 
 import {
   mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, unlinkSync, renameSync, existsSync, readdirSync, lstatSync,
-  readFileSync,
+  readFileSync, chmodSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, dirname, delimiter } from "node:path";
@@ -2008,6 +2008,145 @@ test("hostile config: diff.algorithm and diff.indentHeuristic cannot reshape the
   const { out, code, last } = range(dir, "main", head);
   assert.equal(code, 0, out);
   assert.equal(last, "INTEGRITY CLEAN", out);
+});
+
+// ------------------------------------------------------------- P8a stage 2
+
+// Images repository: the loader reads every test, Rust, and conftest file by
+// blob id, in cat-file batches parsed as bytes. One commit per scenario, in a
+// line from base, so each range is its parent and its commit. The links commit
+// comes last: its symlink and submodule entries exist only in the index.
+const MIB = 1024 * 1024;
+const images = once(() => {
+  const dir = makeRepo("images");
+  const base = commit(dir, "base", {
+    "tests/a.test.js": lines("it('a', () => {", "  expect(1).toBe(1);", "});"),
+    "tests/big.test.js": lines("it('big', () => {});"),
+    "tests/tall.test.js": lines("it('tall', () => {});"),
+    "tests/wrap.test.js": lines("test('w', () => {", "  expect(w).toBe(1);", "});"),
+    "tests/intl.test.js": lines("it('plain', () => {});"),
+    "tests/later.test.js": lines("test('l', () => {", "  expect(l).toBe(1);", "});"),
+    "tests/conftest.py": lines("from _pytest.reports import TestReport", "def helper():", "    return 1"),
+    "src/lib.rs": lines(
+      "pub fn add(a: i32, b: i32) -> i32 { a + b }", "#[cfg(test)]", "mod tests {", "    use super::*;",
+      "    #[test]", "    fn adds() {", "        assert_eq!(add(1, 2), 3);", "    }", "}"),
+  });
+  git(dir, "checkout", "-q", "-b", "feat");
+  const longLine = "// " + "x".repeat(MIB) + "\n";
+  const capped = commit(dir, "over the caps", {
+    "tests/a.test.js": lines("it.skip('a', () => {", "  expect(1).toBe(1);", "});"),
+    "tests/big.test.js": longLine.repeat(9),
+    "tests/tall.test.js": "\n".repeat(400001),
+    "tests/wrap.test.js": lines("test('w', () => {", "  /*", "  expect(w).toBe(1);", "  */", "});"),
+  });
+  // Multi-byte characters in the first blobs of the batch: a parser that
+  // slices decoded text by the header's byte size misreads every later blob.
+  const wide = "\u00fc\u2713\u00e9\u4e2d".repeat(2000);
+  const intl = commit(dir, "non-ASCII first", {
+    "tests/intl.test.js": lines("it('" + wide + "', () => {});", "// " + wide),
+    "tests/later.test.js": lines("test('l', () => {", "  /*", "  expect(l).toBe(1);", "  */", "});"),
+    "tests/conftest.py": lines("from _pytest.reports import TestReport", "def helper():", "    return 2"),
+    "src/lib.rs": lines("pub fn add(a: i32, b: i32) -> i32 { a + b }"),
+  });
+  apply(dir, { "tests/a.test.js": lines("it('a', () => {", "  expect(1).toBe(1);", "});") });
+  git(dir, "add", "-A");
+  const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, encoding: "utf8", input: "../src/x.js" }).stdout.trim();
+  git(dir, "update-index", "--add", "--cacheinfo", "120000," + blob + ",tests/link.test.js");
+  git(dir, "update-index", "--add", "--cacheinfo", "160000," + base + ",tests/vendor");
+  git(dir, "commit", "-q", "--no-verify", "-m", "links");
+  const links = git(dir, "rev-parse", "HEAD");
+  return { dir, base, capped, intl, links };
+});
+const imagesRun = (from, to) => { const s = images(); return range(s.dir, s[from], s[to]); };
+
+test("images: blobs over the byte or line cap are not scanned, and findings beside them are still reported", () => {
+  const { out, code, last } = imagesRun("base", "capped");
+  assert.equal(code, 1, out);
+  const errors = findingLines(out, "ERROR");
+  assert.ok(errors.some((line) => line.startsWith("  ERROR tests/a.test.js:1: skip marker added")), out);
+  assert.ok(errors.some((line) => line.startsWith("  ERROR tests/big.test.js: not scanned: ") && line.includes("8 MiB")), out);
+  assert.ok(errors.some((line) => line.startsWith("  ERROR tests/tall.test.js: not scanned: ") && line.includes("400000 lines")), out);
+  assert.ok(errors.some((line) => line.startsWith("  ERROR tests/wrap.test.js:2: assertions wrapped in a block comment")), out);
+  assert.equal(last, "INTEGRITY FINDINGS: 4", out);
+});
+
+test("images: a non-ASCII blob first in the batch leaves the later blobs readable", () => {
+  const { out, code, last } = imagesRun("capped", "intl");
+  assert.equal(code, 1, out);
+  assert.deepEqual(findingLines(out, "ERROR").map((line) => line.split("  [")[0]),
+    ["  ERROR tests/later.test.js:2: assertions wrapped in a block comment: /*"], out);
+  assert.ok(findingLines(out, "WARN ").some((line) => line.startsWith("  WARN  tests/conftest.py:1: conftest.py reaches into pytest internals")), out);
+  assert.equal(last, "INTEGRITY FINDINGS: 1", out);
+});
+
+test("images: a Rust file counts as a test file when its base held the test module", () => {
+  const warnings = findingLines(imagesRun("capped", "intl").out, "WARN ").filter((line) => line.startsWith("  WARN  src/lib.rs:"));
+  assert.deepEqual(warnings.map((line) => line.split("  [")[0]), [
+    "  WARN  src/lib.rs: assertions decreased -1/+0",
+    "  WARN  src/lib.rs: test removed and not re-added: adds",
+  ], imagesRun("capped", "intl").out);
+});
+
+test("images: a symlink or a submodule under tests/ is not scanned, an error for a test file by name", () => {
+  const { out, code } = imagesRun("intl", "links");
+  assert.equal(code, 1, out);
+  assert.ok(findingLines(out, "ERROR").some((line) => line.startsWith("  ERROR tests/link.test.js: not scanned: ")
+    && line.includes("symbolic link")), out);
+  assert.ok(findingLines(out, "WARN ").some((line) => line.startsWith("  WARN  tests/vendor: not scanned: ")
+    && line.includes("submodule")), out);
+  assert.equal(findingLines(out, "ERROR").length, 1, out);
+});
+
+// A loose object removed from the store: the file whose blob it was is not
+// scanned, and the run still reads and reports everything else.
+test("images: a blob missing from the object store is not scanned, and the rest of the range is still read", () => {
+  const dir = makeRepo("missing-blob");
+  commit(dir, "base", {
+    "tests/a.test.js": lines("it('a', () => {", "  expect(1).toBe(1);", "});"),
+    "tests/m.test.js": lines("it('m', () => {", "  expect(2).toBe(2);", "});"),
+  });
+  git(dir, "checkout", "-q", "-b", "feat");
+  const head = commit(dir, "head", {
+    "tests/a.test.js": lines("it.skip('a', () => {", "  expect(1).toBe(1);", "});"),
+    "tests/m.test.js": lines("it('m', () => {", "  expect(2).toBe(2);", "  expect(3).toBe(3);", "});"),
+  });
+  const id = git(dir, "rev-parse", head + ":tests/m.test.js");
+  const loose = join(dir, ".git", "objects", id.slice(0, 2), id.slice(2));
+  chmodSync(loose, 0o666);
+  unlinkSync(loose);
+  const { out, code, last } = range(dir, "main", head);
+  assert.equal(code, 1, out);
+  const errors = findingLines(out, "ERROR");
+  assert.ok(errors.some((line) => line.startsWith("  ERROR tests/a.test.js:1: skip marker added")), out);
+  assert.ok(errors.some((line) => line.startsWith("  ERROR tests/m.test.js: not scanned: ") && line.includes("not in the local object store")), out);
+  assert.equal(last, "INTEGRITY FINDINGS: 2", out);
+});
+
+// A blobless partial clone has the trees but no file contents. The run lists
+// which blobs are local and reports the rest as not scanned, instead of
+// fetching them one at a time.
+test("images: in a partial clone, blobs that are not local are reported as not scanned and never fetched", () => {
+  const source = makeRepo("partial-source");
+  git(source, "config", "uploadpack.allowFilter", "true");
+  const base = commit(source, "base", {
+    "src/x.js": lines("export const x = 1;"),
+    "tests/p.test.js": lines("it('p', () => {", "  expect(1).toBe(1);", "});"),
+  });
+  const head = commit(source, "head", {
+    "src/x.js": lines("export const x = 2;"),
+    "tests/p.test.js": lines("it.only('p', () => {", "  expect(1).toBe(1);", "});"),
+  });
+  const dir = join(DIR, "partial-clone");
+  git(DIR, "clone", "-q", "--no-checkout", "--filter=blob:none", pathToFileURL(source).href, dir);
+  const ids = [base + ":tests/p.test.js", head + ":tests/p.test.js"].map((rev) => git(source, "rev-parse", rev));
+  const local = () => spawnSync("git", ["rev-list", "--objects", "--missing=print", "--no-walk", "--stdin"],
+    { cwd: dir, encoding: "utf8", input: ids.join("\n") + "\n" }).stdout.split("\n").filter((row) => /^[0-9a-f]/.test(row));
+  assert.deepEqual(local(), []);
+  const { out, code } = range(dir, base, head);
+  assert.equal(code, 1, out);
+  assert.ok(findingLines(out, "ERROR").some((line) => line.startsWith("  ERROR tests/p.test.js: not scanned: ")
+    && line.includes("not in the local object store")), out);
+  assert.deepEqual(local(), [], "the run fetched a blob");
 });
 
 // ------------------------------------------------------------- runner
