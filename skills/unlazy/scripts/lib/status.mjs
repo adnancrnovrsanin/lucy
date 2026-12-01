@@ -45,6 +45,8 @@
 //    change; across files only one bound on both sides and changed does, so a
 //    test moved to a file that imports the name is not reported.
 
+import { createHash } from "node:crypto";
+
 const KINDS = ["skip", "focus", "todo"];
 const LABEL = { skip: "skip marker added", focus: "focus marker added", todo: "todo marker added" };
 const CHANGED = { skip: "skip condition changed", focus: "focus condition changed", todo: "todo condition changed" };
@@ -58,6 +60,8 @@ const MAX_NAMED = 3;
 
 const rankOf = (marker) => (marker.conditional ? CONDITIONAL : UNCONDITIONAL);
 const normalText = (text) => String(text || "").replace(/\s+/g, " ").trim();
+// A marker line's text in a signature: past this length, a digest of it.
+const LONG_TEXT = 256;
 
 // Everything the rules ask of one image, computed once.
 class Image {
@@ -166,7 +170,19 @@ class Image {
   signature(i) {
     const marker = this.m.markers[i];
     const condition = marker.conditional ? "if " + (marker.condition || "") : "always";
-    return marker.kind + "\0" + this.identity(i) + "\0" + normalText(marker.text) + "\0" + condition;
+    return marker.kind + "\0" + this.identity(i) + "\0" + this.lineText(marker) + "\0" + condition;
+  }
+
+  // Markers on one line share its text, normalized once per line.
+  lineText(marker) {
+    if (!this.texts) this.texts = new Map();
+    let text = this.texts.get(marker.line);
+    if (text === undefined) {
+      text = normalText(marker.text);
+      if (text.length > LONG_TEXT) text = "#" + createHash("sha1").update(text).digest("hex").slice(0, 16);
+      this.texts.set(marker.line, text);
+    }
+    return text;
   }
 }
 
@@ -214,7 +230,11 @@ export function compare(files) {
     for (const t of named("post", f)) if (image.post.m.decls[t].qname) push(byQname, image.post.m.decls[t].qname, t);
     for (const t of named("pre", f)) {
       const queue = byQname.get(image.pre.m.decls[t].qname);
-      if (queue && queue.length) link(f, t, f, queue.shift());
+      // Read from a cursor: shift() is linear, and a file may hold many tests
+      // of one name.
+      if (!queue) continue;
+      const next = queue.next || 0;
+      if (next < queue.length) { queue.next = next + 1; link(f, t, f, queue[next]); }
     }
   });
   // Step 2: same file, a bare name unique among the unmatched on both sides.
@@ -380,8 +400,17 @@ export function compare(files) {
     push(anyFile, item.kind + "\0" + item.id, item);
     push(byFileKind, item.file + "\0" + item.kind, item);
   }
+  // Each list is read from a cursor: an item passed over is used, or refused
+  // by the one predicate that list is ever read with (byFileKind's depends
+  // only on the item, its file being the list's), and stays so, so a long
+  // list costs linear time.
   const take = (list, accept = () => true) => {
-    for (const item of list || []) if (!item.used && accept(item)) { item.used = true; return true; }
+    if (!list) return false;
+    for (let k = list.cursor || 0; k < list.length; k++) {
+      const item = list[k];
+      if (!item.used && accept(item)) { item.used = true; list.cursor = k + 1; return true; }
+    }
+    list.cursor = list.length;
     return false;
   };
   let left = after.filter((item) => !take(sameFile.get(item.file + "\0" + item.kind + "\0" + item.id)));

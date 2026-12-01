@@ -55,11 +55,13 @@ weakening, retries, mocking the subject under test, coverage and lint
 suppressions, CI workflow semantics, submodule contents, skip or only options
 that reach a test call indirectly (built by a function, spread, or merged),
 markers built at run time or reached through more than one helper level, a
-helper in another file, or a fixture in an unchanged conftest.py, skip
-conditions whose inputs are imported from another file, tests named at run
-time (.each titles built from data, computed names), tag-based deselection (a
-test gaining a tag a harness setting already excludes), and gate ledger
-tampering (.lucy/ is git-ignored; gate-check's approval binding covers it).
+helper in another file or called through an object other than self, this,
+cls, $this, or a Go test's receiver, or a fixture in an unchanged
+conftest.py, skip conditions whose inputs are imported from another file,
+tests named at run time (.each titles built from data, computed names),
+tag-based deselection (a test gaining a tag a harness setting already
+excludes), and gate ledger tampering (.lucy/ is git-ignored; gate-check's
+approval binding covers it).
 
 exit codes: 0 clean, 1 findings, 2 unknown.`;
 

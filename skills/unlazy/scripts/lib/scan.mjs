@@ -19,8 +19,10 @@
 // Kotlin, Scala, Swift), JS template literals with their ${} holes, triple
 // quotes (Python, Java, Kotlin, Groovy, Scala, Swift, Elixir, CoffeeScript),
 // Go, Rust, C#, Swift, and C++ raw strings, C# verbatim strings, Ruby and PHP
-// heredocs, Ruby =begin comments, and CoffeeScript ### comments. An image whose
-// scan ends inside one of them is reported in `open` and must not be used.
+// heredocs, Ruby =begin comments, CoffeeScript ### comments, and JSX elements
+// (in .js, .jsx, .mjs, .cjs, and .tsx files), whose text children are
+// literals and whose tags and {} holes are code. An image whose scan ends
+// inside one of them is reported in `open` and must not be used.
 //
 // The code a line yields is final: it must not be blanked again with a quote
 // pairing pattern, because a Rust lifetime or label keeps its apostrophe.
@@ -48,6 +50,7 @@ const SLASH = { family: "slash", slash: true, nested: false, hash: null, sq: "ch
 const HASH = { family: "hash", slash: false, nested: false, hash: "comment", sq: "string", bt: null, triples: [], regex: null };
 const LANGS = {
   js: { ...SLASH, sq: "string", bt: "template", regex: JS_KEYWORDS, shebang: true },
+  jsx: { ...SLASH, sq: "string", bt: "template", regex: JS_KEYWORDS, shebang: true, jsx: true },
   go: { ...SLASH, bt: "raw", go: true },
   rust: { ...SLASH, nested: true, rustRaw: true },
   java: { ...SLASH, triples: [TRIPLE_ESC("\"\"\"")] },
@@ -71,6 +74,11 @@ const EXTENSIONS = {
   py: "python", pyi: "python", rb: "ruby", rake: "ruby", sh: "shell", bash: "shell", zsh: "shell",
   coffee: "coffee", ex: "elixir", exs: "elixir",
 };
+
+// Extensions whose JS may hold JSX. TypeScript's .ts, .mts, and .cts cannot
+// (there `<T>x` is a type assertion), and .vue and .svelte files hold markup
+// around their scripts, so they are read as plain JS.
+const JSX_EXTENSIONS = new Set(["js", "jsx", "mjs", "cjs", "tsx"]);
 
 // The scanner language for a path, or null for the line-local fallback.
 export function languageOf(path) {
@@ -163,6 +171,7 @@ class Scanner {
         while (i < line.length) {
           if (this.mode) i = this.inMode(line, i, o);
           else if (this.stack.length && this.stack[this.stack.length - 1].kind === "template") i = this.inTemplate(line, i, o);
+          else if (this.stack.length && this.stack[this.stack.length - 1].kind === "jsx") i = this.inJsx(line, i, o);
           else i = this.code(line, i, o);
         }
         if (this.mode && this.mode.kind === "string") this.mode.buf.push("\n");
@@ -178,7 +187,7 @@ class Scanner {
     let open = null;
     if (this.mode) open = { construct: this.mode.name, line: this.mode.line };
     else if (this.heredoc) open = { construct: "heredoc", line: this.heredoc.queue[0].line };
-    else if (this.stack.length) open = { construct: "template literal", line: this.stack[0].line };
+    else if (this.stack.length) open = { construct: this.stack[0].kind === "jsx" ? "JSX element" : "template literal", line: this.stack[0].line };
     if (lang.go && /_test\.go$/.test(this.path)) this.constraints();
     return { family: lang.family, open, lines: this.lines, raw };
   }
@@ -406,6 +415,105 @@ class Scanner {
     return doc.php && !this.heredoc ? end : -1;
   }
 
+  // A JSX tag opening at the `<` at i: the end of its name (just past the `<`
+  // for a fragment), or -1. In code position (`first`), a TSX generic arrow
+  // (`<T,>`, `<T extends U>`, `<const T,>`) and a name followed by anything a
+  // tag cannot hold are not tags.
+  jsxTagStart(line, i, first) {
+    let j = i + 1;
+    if (line[j] === ">") return j;
+    if (!isIdentStart(line.charCodeAt(j))) return -1;
+    while (j < line.length && (isIdentPart(line.charCodeAt(j)) || line[j] === "." || line[j] === ":" || line[j] === "-")) j++;
+    if (!first) return j;
+    let k = j;
+    while (k < line.length && isSpace(line.charCodeAt(k))) k++;
+    if (k >= line.length) return j;
+    const c = line[k];
+    if (c === ">" || c === "/" || c === "{") return j;
+    if (!isIdentStart(line.charCodeAt(k))) return -1;
+    if (k > j && (/^extends(?![\w$])/.test(line.slice(k, k + 8)) || line.slice(i + 1, j) === "const")) return -1;
+    return k > j ? j : -1;
+  }
+
+  openJsx(o, line, i, end) {
+    this.stack.push({ kind: "jsx", phase: "tag", line: this.n + 1 });
+    this.emit(o, line.slice(i, end), i);
+    this.prev = { t: "punct", v: "<" };
+    return end;
+  }
+
+  // Inside a JSX element: its tag (attributes, strings, {} holes, comments),
+  // its text children (one literal per run of text on a line), or its
+  // closing tag.
+  inJsx(line, i, o) {
+    const frame = this.stack[this.stack.length - 1];
+    const ch = line[i];
+    const openHole = (at) => {
+      this.stack.push({ kind: "jsxHole", depth: 0 });
+      this.emit(o, "{", at);
+      this.prev = { t: "punct", v: "{" };
+      return at + 1;
+    };
+    if (frame.phase === "close") {
+      const k = line.indexOf(">", i);
+      if (k < 0) { this.emit(o, line.slice(i), i); return line.length; }
+      this.emit(o, line.slice(i, k + 1), i);
+      this.stack.pop();
+      this.prev = { t: "str" };
+      return k + 1;
+    }
+    if (frame.phase === "tag") {
+      if (isSpace(line.charCodeAt(i))) {
+        let j = i + 1;
+        while (j < line.length && isSpace(line.charCodeAt(j))) j++;
+        o.chunks.push(line.slice(i, j));
+        return j;
+      }
+      if (ch === "/" && line[i + 1] === ">") {
+        this.emit(o, "/>", i);
+        this.stack.pop();
+        this.prev = { t: "str" };
+        return i + 2;
+      }
+      if (ch === ">") { this.emit(o, ">", i); frame.phase = "text"; return i + 1; }
+      if (ch === "{") return openHole(i);
+      if (ch === "\"" || ch === "'") return this.lineString(o, line, i, i + 1, ch, false);
+      if (ch === "/" && line[i + 1] === "/") { this.comment(o, line.slice(i + 2)); return line.length; }
+      if (ch === "/" && line[i + 1] === "*") return this.openBlock(o, i + 2, "*/", false);
+      let j = i + 1;
+      if (isIdentPart(line.charCodeAt(i))) while (j < line.length && isIdentPart(line.charCodeAt(j))) j++;
+      this.emit(o, line.slice(i, j), i);
+      return j;
+    }
+    // Text: up to a hole, a closing tag, or a child tag.
+    let j = i;
+    while (j < line.length) {
+      const c = line[j];
+      if (c === "{") break;
+      if (c === "<" && (line[j + 1] === "/" || this.jsxTagStart(line, j, false) >= 0)) break;
+      j++;
+    }
+    const run = line.slice(i, j);
+    const text = run.trim();
+    if (text) {
+      const lead = run.length - run.trimStart().length;
+      if (lead) o.chunks.push(run.slice(0, lead));
+      this.literal(o, i + lead, text);
+      const trail = run.length - run.trimEnd().length;
+      if (trail) o.chunks.push(run.slice(run.length - trail));
+    } else if (run) {
+      o.chunks.push(run);
+    }
+    if (j >= line.length) return j;
+    if (line[j] === "{") return openHole(j);
+    if (line[j + 1] === "/") {
+      this.emit(o, "</", j);
+      frame.phase = "close";
+      return j + 2;
+    }
+    return this.openJsx(o, line, j, this.jsxTagStart(line, j, false));
+  }
+
   code(line, i, o) {
     const lang = this.lang;
     const c = line.charCodeAt(i);
@@ -547,6 +655,10 @@ class Scanner {
       }
       this.miss();
     }
+    if (ch === "<" && lang.jsx && !this.operandBefore()) {
+      const end = this.jsxTagStart(line, i, true);
+      if (end >= 0) return this.openJsx(o, line, i, end);
+    }
     if (ch === "<" && lang.phpHeredoc) {
       PHP_HEREDOC.lastIndex = i;
       const m = PHP_HEREDOC.exec(line);
@@ -608,10 +720,16 @@ class Scanner {
     }
     if (ch === "{" || ch === "}") {
       const top = this.stack[this.stack.length - 1];
-      if (top && top.kind === "hole") {
+      if (top && (top.kind === "hole" || top.kind === "jsxHole")) {
         if (ch === "{") top.depth++;
-        else if (top.depth === 0) return this.closeHole(top, line, i, o);
-        else top.depth--;
+        else if (top.depth > 0) top.depth--;
+        else if (top.kind === "hole") return this.closeHole(top, line, i, o);
+        else {
+          this.stack.pop();
+          this.emit(o, "}", i);
+          this.prev = { t: "punct", v: "}" };
+          return i + 1;
+        }
       }
     }
     if ((ch === "+" || ch === "-") && line[i + 1] === ch) {
@@ -639,7 +757,9 @@ export function scan(text, path) {
     });
     return { family: "line", language: null, lines, raw, open: null };
   }
-  const result = new Scanner(raw, LANGS[language], String(path)).run();
+  const ext = String(path).split("/").pop().split(".").pop().toLowerCase();
+  const lang = language === "js" && JSX_EXTENSIONS.has(ext) ? LANGS.jsx : LANGS[language];
+  const result = new Scanner(raw, lang, String(path)).run();
   return { ...result, language };
 }
 

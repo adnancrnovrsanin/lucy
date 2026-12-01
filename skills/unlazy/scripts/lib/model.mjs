@@ -317,15 +317,35 @@ class Image {
 
   lineEnd(n) { return this.starts[n + 1] - 1; }
 
-  // The value of the string placeholder whose first quote is at `offset`.
+  // The value of the string placeholder whose first quote is at `offset`: the
+  // k-th value of its line, k being the placeholders left of it. Each line's
+  // placeholder columns are found once and searched, so a line holding many
+  // strings costs linear time, not a rescan per placeholder.
   stringAt(offset) {
     const n = this.lineOf(offset);
-    const code = this.lines[n].code;
-    let k = 0;
+    const cols = this.placeholders(n);
     const col = offset - this.starts[n];
-    for (let i = code.indexOf("\"\""); i >= 0 && i < col; i = code.indexOf("\"\"", i + 2)) k++;
-    const s = this.lines[n].strings[k];
+    let lo = 0;
+    let hi = cols.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cols[mid] < col) lo = mid + 1; else hi = mid;
+    }
+    const s = this.lines[n].strings[lo];
     return s === undefined ? "" : s;
+  }
+
+  placeholders(n) {
+    if (!this.placeholderCache) this.placeholderCache = new Map();
+    let cols = this.placeholderCache.get(n);
+    if (cols === undefined) {
+      const code = this.lines[n].code;
+      const found = [];
+      for (let i = code.indexOf("\"\""); i >= 0; i = code.indexOf("\"\"", i + 2)) found.push(i);
+      cols = Int32Array.from(found);
+      this.placeholderCache.set(n, cols);
+    }
+    return cols;
   }
 
   // Flat text [a, b) with each string placeholder replaced by its JSON value.
@@ -348,6 +368,19 @@ class Image {
     for (let i = slice.indexOf("\"\""); i >= 0; i = slice.indexOf("\"\"", i + 2)) values.push(JSON.stringify(this.stringAt(a + i)));
     let k = 0;
     return squeeze(slice).replace(/""/g, () => values[k++] || "\"\"");
+  }
+
+  // A line's normalized code as a key: past LINE_KEY characters, a digest of
+  // it, so many markers on one long line do not each carry the line.
+  lineKey(n) {
+    if (!this.keyCache) this.keyCache = new Map();
+    let key = this.keyCache.get(n);
+    if (key === undefined) {
+      key = this.lineNorm(n);
+      if (key.length > LINE_KEY) key = "#" + createHash("sha1").update(key).digest("hex").slice(0, 16);
+      this.keyCache.set(n, key);
+    }
+    return key;
   }
 
   lineNorm(n) {
@@ -1081,15 +1114,23 @@ class Model {
   }
 
   // True when a bracket opened on line n at or after `at` stays open past it.
+  // Each line's last such bracket is found once, so many heads on one line
+  // cost linear time.
   opensPast(n, at) {
-    const { img } = this;
-    const end = img.lineEnd(n);
-    for (let i = at; i < end; i++) {
-      const c = img.flat[i];
-      if ((c === "(" || c === "[" || c === "{") && (img.partner[i] < 0 || img.partner[i] > end)) return true;
-    }
     if (this.lang === "ruby" || this.lang === "coffee" || this.lang === "python") return true;
-    return false;
+    const { img } = this;
+    if (!this.lastOpenPast) this.lastOpenPast = new Map();
+    let last = this.lastOpenPast.get(n);
+    if (last === undefined) {
+      const end = img.lineEnd(n);
+      last = -1;
+      for (let i = end - 1; i >= img.starts[n]; i--) {
+        const c = img.flat[i];
+        if ((c === "(" || c === "[" || c === "{") && (img.partner[i] < 0 || img.partner[i] > end)) { last = i; break; }
+      }
+      this.lastOpenPast.set(n, last);
+    }
+    return last >= at;
   }
 
   addDecl(head, n, items, run) {
@@ -1131,16 +1172,33 @@ class Model {
     return false;
   }
 
-  // The innermost declaration containing offset `at` on line n.
+  // The innermost declaration containing offset `at` on line n: of the heads
+  // on the line before `at` whose body holds it, the one starting last (on a
+  // tie, the one added last), else the line's enclosing declaration.
   containerAt(n, at) {
+    const heads = this.headsOn.get(n);
+    if (!heads) return this.innermost[n];
     let best = -1;
-    let bestAt = -1;
-    for (const index of this.headsOn.get(n) || EMPTY) {
-      const d = this.decls[index];
-      if (d.at >= at || d.at < bestAt) continue;
-      if (d.bodyOpen >= 0 && d.bodyOpen < at && (d.bodyClose < 0 || at < d.bodyClose)) { best = index; bestAt = d.at; }
+    if (heads.length <= SWEEP_FROM) {
+      let bestAt = -1;
+      for (const index of heads) {
+        const d = this.decls[index];
+        if (d.at >= at || d.at < bestAt) continue;
+        if (d.bodyOpen >= 0 && d.bodyOpen < at && (d.bodyClose < 0 || at < d.bodyClose)) { best = index; bestAt = d.at; }
+      }
+    } else {
+      best = this.sweepOf(n, heads).query(at);
     }
     return best >= 0 ? best : this.innermost[n];
+  }
+
+  // A line holding many heads answers containerAt with a sweep, so the cost
+  // stays near linear in the heads however they are packed.
+  sweepOf(n, heads) {
+    if (!this.sweeps) this.sweeps = new Map();
+    let sweep = this.sweeps.get(n);
+    if (!sweep) { sweep = new Sweep(this.decls, heads); this.sweeps.set(n, sweep); }
+    return sweep;
   }
 
   // -------------------------------------------------------- markers
@@ -1284,12 +1342,31 @@ class Model {
   // The guard conditions of a statement at `at` on line n, outermost first:
   // every enclosing guard line within its container, then same-line guards.
   guards(n, at, container) {
-    const { img } = this;
-    const out = [];
     const stopLine = container >= 0 ? this.decls[container].line : -1;
+    const out = [...this.lineGuards(n, stopLine)];
+    out.push(...this.sameLineGuards(n, at));
+    return out;
+  }
+
+  // The enclosing guard lines of line n, up to stopLine. A line at n's column
+  // passed on the way up has the same answer, so answers are remembered and a
+  // block of many sibling statements costs linear time.
+  lineGuards(n, stopLine) {
+    const { img } = this;
+    if (!this.guardMemo) this.guardMemo = new Map();
+    const memo = this.guardMemo;
+    const key = (k) => k + "|" + stopLine;
+    if (memo.has(key(n))) return memo.get(key(n));
+    let out = [];
+    const siblings = [n];
     let limit = img.lines[n].column;
+    let initial = true; // limit is still line n's column
     for (let k = n - 1; k > stopLine && limit > 0; k--) {
       const line = img.lines[k];
+      if (initial && line.column === limit) {
+        if (memo.has(key(k))) { out = memo.get(key(k)); break; }
+        siblings.push(k);
+      }
       if (line.column < 0 || line.column >= limit) continue;
       let target = k;
       const code = line.code.trim();
@@ -1304,11 +1381,12 @@ class Model {
         if (target <= stopLine) break;
       } else if (!leading && this.continues(k)) continue;
       limit = img.lines[target].column;
+      initial = false;
       const guard = this.guardAt(target);
       if (guard !== null) out.unshift(guard);
       k = target;
     }
-    out.push(...this.sameLineGuards(n, at));
+    for (const k of siblings) memo.set(key(k), out);
     return out;
   }
 
@@ -1507,6 +1585,7 @@ class Model {
       for (let j = at; j < lineEnd; j++) {
         const c = img.flat[j];
         if ((c === "(" || c === "[" || c === "{") && img.partner[j] > j) { j = img.partner[j]; continue; }
+        if (c === ";") break; // the statement ends: a later if guards another one
         const t = /^(if|unless)\b/.exec(img.flat.slice(j, j + 7));
         if (!t || /[\w$.]/.test(img.flat[j - 1])) continue;
         let to = lineEnd;
@@ -1567,39 +1646,61 @@ class Model {
 
   // The nearest line above n that encloses it: a smaller column, not a
   // continuation; a line of leading closers is read as the line it closes.
+  // A line at the same column above n, skipped on the way, has the same
+  // answer, so answers are remembered and a block of many sibling lines costs
+  // linear time.
   enclosingLine(n) {
     const { img } = this;
     let limit = img.lines[n].column;
     if (limit < 0) return -1;
+    if (!this.enclosingMemo) this.enclosingMemo = new Map();
+    const memo = this.enclosingMemo;
+    if (memo.has(n)) return memo.get(n);
+    const siblings = [n];
+    let result = -1;
     for (let k = n - 1; k >= 0; k--) {
       const line = img.lines[k];
+      if (line.column === limit) {
+        if (memo.has(k)) { result = memo.get(k); break; }
+        siblings.push(k);
+      }
       if (line.column < 0 || line.column >= limit) continue;
       const leading = /^\s*([)\]}]+)/.exec(line.code);
       if (leading && !GUARD.test(line.code.slice(leading[0].length).trim())) {
         const opener = img.partner[img.starts[k] + leading[0].length - 1];
         if (opener < 0) continue;
-        return img.lineOf(opener);
+        result = img.lineOf(opener);
+        break;
       }
       if (!leading && this.continues(k)) continue;
-      return k;
+      result = k;
+      break;
     }
-    return -1;
+    for (const k of siblings) memo.set(k, result);
+    return result;
   }
 
   // -------------------------------------------------------- names and calls
 
+  // A qualified name is the names of the enclosing groups and tests, the
+  // receiver, and the name, joined by " > ". Each declaration's path of
+  // enclosing names is built from its parent's (a parent always comes first),
+  // and a path longer than QNAME_PATH characters is replaced by a digest of
+  // itself, so deep nesting costs linear time and space while equal paths stay
+  // equal.
   qualify() {
-    for (const d of this.decls) {
-      if (d.kind !== "test" && d.kind !== "group") { d.qname = null; continue; }
-      if (d.name === null) { d.qname = null; continue; }
-      const path = [];
-      for (let k = d.parent; k >= 0; k = this.decls[k].parent) {
-        const p = this.decls[k];
-        if (p.kind === "group" || p.kind === "test") path.unshift(p.name === null ? "?" : p.name);
+    const paths = new Array(this.decls.length).fill(null); // null: no enclosing names
+    const join = (above, name) => (above === null ? "" : above + " > ") + name;
+    for (let i = 0; i < this.decls.length; i++) {
+      const d = this.decls[i];
+      const above = d.parent >= 0 && d.parent < i ? paths[d.parent] : null;
+      paths[i] = above;
+      if (d.kind === "group" || d.kind === "test") {
+        const joined = join(above, d.name === null ? "?" : d.name);
+        paths[i] = joined.length > QNAME_PATH ? "#" + createHash("sha1").update(joined).digest("hex").slice(0, 16) : joined;
       }
-      if (d.receiver) path.push(d.receiver);
-      path.push(d.name);
-      d.qname = path.join(" > ");
+      if ((d.kind !== "test" && d.kind !== "group") || d.name === null) { d.qname = null; continue; }
+      d.qname = join(d.receiver ? join(above, d.receiver) : above, d.name);
     }
   }
 
@@ -1614,7 +1715,15 @@ class Model {
       const found = new Set();
       const re = /[A-Za-z_$][\w$]*/g;
       const text = img.flat.slice(from, to);
-      for (let m = re.exec(text); m; m = re.exec(text)) if (helpers.has(m[0]) && m[0] !== d.name) found.add(m[0]);
+      // A Go method test reaches its suite's helpers through its receiver.
+      const goReceiver = this.lang === "go" ? (/^func\s*\(\s*([A-Za-z_]\w*)/.exec(img.flat.slice(d.at, d.at + 100)) || [])[1] : undefined;
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        const name = m[0];
+        if (!helpers.has(name) || name === d.name || found.has(name)) continue;
+        const object = memberObject(text, m.index);
+        if (object !== null && !SELF_OBJECTS.has(object) && object !== goReceiver) continue;
+        found.add(name);
+      }
       d.calls = [...found];
     }
   }
@@ -1641,8 +1750,8 @@ class Model {
       if (seen.has(id)) continue;
       seen.add(id);
       const ownerLine = typeof mk.owner === "number" ? this.decls[mk.owner].line : -1;
-      let key = img.lineNorm(mk.line) + "|" + img.lineNorm(this.enclosingLine(mk.line));
-      if (mk.form === "annotation") key += "|" + img.lineNorm(mk.target >= 0 ? mk.target : ownerLine);
+      let key = img.lineKey(mk.line) + "|" + img.lineKey(this.enclosingLine(mk.line));
+      if (mk.form === "annotation") key += "|" + img.lineKey(mk.target >= 0 ? mk.target : ownerLine);
       markers.push({
         kind: mk.kind, form: mk.form, line: mk.line + 1, owner: mk.owner, via: mk.via, conditional, condition,
         text: (img.raw[mk.line] || "").trim(), key,
@@ -1652,6 +1761,110 @@ class Model {
     return {
       language: img.language, family: img.family, decls, markers, constraints: this.constraints, bindings: bindings(img, this),
     };
+  }
+}
+
+// The objects through which a test calls a helper of its own file as a method.
+const SELF_OBJECTS = new Set(["self", "this", "cls", "$this"]);
+
+// For a name at `at` in `text`: null when it is not a member access, else the
+// identifier before its `.` or `->` ("" when that is not an identifier, as
+// in `f().load` or `db?.load`).
+function memberObject(text, at) {
+  let j = at - 1;
+  while (j >= 0 && /\s/.test(text[j])) j--;
+  if (text[j] === ".") j--;
+  else if (text[j] === ">" && text[j - 1] === "-") j -= 2;
+  else return null;
+  while (j >= 0 && /\s/.test(text[j])) j--;
+  let k = j;
+  while (k >= 0 && /[\w$]/.test(text[k])) k--;
+  return text.slice(k + 1, j + 1);
+}
+
+// containerAt scans a line's heads directly up to this many; past it, a sweep.
+const SWEEP_FROM = 64;
+// A qualified name's path of enclosing names past this length is a digest.
+const QNAME_PATH = 1000;
+// A marker key's line past this length is a digest.
+const LINE_KEY = 256;
+
+// A binary heap ordered by `before(a, b)` (a comes out first).
+class Heap {
+  constructor(before) { this.before = before; this.items = []; }
+  get size() { return this.items.length; }
+  top() { return this.items[0]; }
+  push(x) {
+    const a = this.items;
+    a.push(x);
+    for (let i = a.length - 1; i > 0;) {
+      const p = (i - 1) >> 1;
+      if (!this.before(a[i], a[p])) break;
+      [a[i], a[p]] = [a[p], a[i]];
+      i = p;
+    }
+  }
+  pop() {
+    const a = this.items;
+    const top = a[0];
+    const last = a.pop();
+    if (a.length) {
+      a[0] = last;
+      for (let i = 0; ;) {
+        const l = 2 * i + 1;
+        const r = l + 1;
+        let m = i;
+        if (l < a.length && this.before(a[l], a[m])) m = l;
+        if (r < a.length && this.before(a[r], a[m])) m = r;
+        if (m === i) break;
+        [a[i], a[m]] = [a[m], a[i]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}
+
+// Answers containerAt for one line's heads, exactly as the direct scan does,
+// for queries that mostly rise. A head becomes a candidate once the query
+// passes both its start and its body's opener (pending, ordered by that
+// point), and is dropped for good once the query reaches its body's closer;
+// the candidate starting last wins. A query below the previous one, or a head
+// added that should already have been a candidate, starts the sweep over.
+class Sweep {
+  constructor(decls, heads) {
+    this.decls = decls;
+    this.heads = heads; // the line's head list, shared, so later heads appear
+    this.reset();
+  }
+
+  reset() {
+    const { decls } = this;
+    this.pending = new Heap((a, b) => a.key < b.key);
+    this.active = new Heap((a, b) => a.at > b.at || (a.at === b.at && a.pos > b.pos));
+    this.seen = 0;
+    this.last = -Infinity;
+    this.ingest(decls);
+  }
+
+  ingest(decls) {
+    for (; this.seen < this.heads.length; this.seen++) {
+      const d = decls[this.heads[this.seen]];
+      if (d.bodyOpen < 0) continue;
+      const entry = { pos: this.seen, at: d.at, key: Math.max(d.at, d.bodyOpen), close: d.bodyClose };
+      if (entry.key < this.last) return false;
+      this.pending.push(entry);
+    }
+    return true;
+  }
+
+  query(q) {
+    if (q < this.last || !this.ingest(this.decls)) this.reset();
+    this.last = q;
+    const { pending, active } = this;
+    while (pending.size && pending.top().key < q) active.push(pending.pop());
+    while (active.size && active.top().close >= 0 && active.top().close <= q) active.pop();
+    return active.size ? this.heads[active.top().pos] : -1;
   }
 }
 

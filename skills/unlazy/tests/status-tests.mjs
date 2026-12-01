@@ -686,6 +686,44 @@ test("speed: thousands of tests and markers compare in well under a second", () 
   assert.ok(elapsed < 1000, "took " + elapsed + " ms");
 });
 
+// One line holding 40,000 skip statements: every marker's signature held the
+// whole line, so comparing cost time quadratic in the line.
+test("speed: one line of 40,000 skip statements compares in well under a second", () => {
+  const line = "it('a', () => { " + "if (a) this.skip(); ".repeat(40000) + "});";
+  const pre = image("tests/one.test.js", [line]);
+  const post = image("tests/one.test.js", [line, "it('b', () => {});"]);
+  const started = Date.now();
+  const { findings } = compare([{ path: "tests/one.test.js", oldPath: "tests/one.test.js", pre, post }]);
+  const elapsed = Date.now() - started;
+  assert.deepEqual(findings, []);
+  assert.ok(elapsed < 1000, "took " + elapsed + " ms");
+});
+
+// 40,000 markers on one line that cover no matched test and have no owner, so
+// they pair by the model's key of their line: each pairing walked its list
+// from the front past the items already used, and each key held the line.
+test("speed: 40,000 ownerless markers on one line pair in well under a second", () => {
+  const rows = ["const cases = [" + "{ skip: true }, ".repeat(40000) + "];", "it('runs', () => {});"];
+  const pre = image("tests/table.test.js", rows);
+  const post = image("tests/table.test.js", [...rows, "it('more', () => {});"]);
+  const started = Date.now();
+  const { findings } = compare([{ path: "tests/table.test.js", oldPath: "tests/table.test.js", pre, post }]);
+  const elapsed = Date.now() - started;
+  assert.deepEqual(findings, []);
+  assert.ok(elapsed < 1000, "took " + elapsed + " ms");
+});
+
+// Long marker lines are compared by digest; the verdicts must not change.
+test("signatures: a long marker line pairs and differs as a short one does", () => {
+  const pad = "x".repeat(400);
+  const runPair = (p) => run([
+    { path: "tests/a.test.js", pre: ["it('a', () => { if (a) this.skip(); g('" + p + "'); });", "it('c', () => {});"],
+      post: ["it('a', () => { if (a) this.skip(); g('" + p + "'); });", "it('c', () => { if (b) this.skip(); h('" + p + "'); });"] },
+  ]);
+  assert.deepEqual(runPair(pad).map((f) => f.split(pad).join("")), runPair(""));
+  assert.equal(runPair(pad).length, 1);
+});
+
 // ------------------------------------------------------------- runner
 
 const selected = tests.filter((t) => t.name.includes(filter));

@@ -1225,6 +1225,98 @@ test("speed: a large test file models in well under two seconds per family", () 
   }
 });
 
+// One long line of strings must cost linear time wherever it sits: as a
+// module-level binding (digested for condition inputs), in a test body, and in
+// a skip condition. Finding the value of each placeholder once rescanned the
+// line, so 40,000 strings in a binding took about 13 s.
+test("speed: one line of 60,000 strings models in well under two seconds", () => {
+  const words = Array.from({ length: 60000 }, (_, i) => JSON.stringify("w" + i)).join(", ");
+  for (const [path, text] of [
+    ["tests/words.test.js", `const WORDS = [${words}];\nit("x", () => {\n  expect(WORDS.length).toBe(1);\n});\n`],
+    ["tests/test_words.py", `WORDS = [${words}]\n@pytest.mark.skipif(f([${words}]), reason="r")\ndef test_x():\n    assert WORDS\n`],
+  ]) {
+    const image = scan(text, path);
+    const started = Date.now();
+    const result = model(image, path);
+    const elapsed = Date.now() - started;
+    assert.ok(result.bindings.WORDS, path);
+    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
+  }
+});
+
+// The same for one line packed with test calls or statement markers: whether
+// a head's body stays open, which head contains a position, and the trailing
+// Python or Ruby guard were each found by a walk of the rest of the line.
+test("speed: one line of 40,000 test calls or skip statements models in well under two seconds", () => {
+  for (const [path, text, check] of [
+    ["tests/its.test.js", "it(\"a\", () => {}); ".repeat(40000) + "\n", (r) => r.decls.length === 40000],
+    ["tests/skips.test.js", "it(\"a\", () => { " + "if (a) this.skip(); ".repeat(40000) + "});\n", (r) => r.markers.length === 40000],
+    ["tests/test_skips.py", "def test_x():\n    " + "pytest.skip(\"x\"); ".repeat(40000) + "\n", (r) => r.markers.length === 40000],
+    ["tests/nested.test.js", "describe(\"g\", () => { " + "[".repeat(20000) + "it(\"a\", () => {}); ".repeat(20000) + "]".repeat(20000) + " });\n",
+      (r) => r.decls.length === 20001 && r.decls[20000].parent === 0],
+    // Qualified names of 20,000 nested groups once cost cubic time.
+    ["tests/deep.test.js", "describe(\"g\", () => { ".repeat(20000) + "it(\"a\", () => {});" + " });".repeat(20000) + "\n",
+      (r) => r.decls.length === 20001 && r.decls[20000].qname.endsWith(" > g > a") && r.decls[20000].qname.length < 2000],
+    // 40,000 sibling statement lines in one block: each walked up past all
+    // the siblings above it for its guards and its enclosing line.
+    ["tests/block.test.js", "it(\"a\", () => {\n" + "  if (a) this.skip();\n".repeat(40000) + "});\n",
+      (r) => r.markers.length === 40000 && r.markers[39999].condition === "a" && r.markers[39999].key === "if(a)this.skip();|it(\"a\",()=>{"],
+    ["tests/test_block.py", "def test_x():\n    if b:\n" + "        if a: pytest.skip(\"x\")\n".repeat(40000),
+      (r) => r.markers.length === 40000 && r.markers[39999].condition === "(b)&&(a)" && r.markers[39999].key === "if a:pytest.skip(\"x\")|if b:"],
+  ]) {
+    const image = scan(text, path);
+    const started = Date.now();
+    const result = model(image, path);
+    const elapsed = Date.now() - started;
+    assert.ok(check(result), path);
+    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
+  }
+});
+
+// A test calls a helper by its bare name, or as a method through self, this,
+// cls, $this, or a Go test's receiver. A member of another object that shares
+// the name (json.load beside a local load()) is not a call of it.
+test("calls: member access of another object is not a helper call", () => {
+  const calls = (path, lines) => { const r = build(path, lines); return r.decls.filter((d) => d.kind === "test").map((d) => d.name + ":" + d.calls.join(",")); };
+  assert.deepEqual(calls("tests/test_io.py", [
+    "def load(name):", "    pytest.skip(\"x\")", "def test_a():", "    data = json.load(open(\"s.json\"))", "def test_b():", "    data = load(\"s.json\")",
+    "def test_c(load):", "    pass", "class TestK:", "    def load(self):", "        self.skipTest(\"x\")", "    def test_d(self):", "        self.load()",
+    "    def test_e(self):", "        other . load()",
+  ]), ["test_a:", "test_b:load", "test_c:load", "test_d:load", "test_e:"]);
+  assert.deepEqual(calls("tests/a.test.js", ["function reset() { this.skip(); }", "it('a', () => { db.reset(); });", "it('b', () => { reset(); });",
+    "it('c', function () { this.reset(); });", "it('d', () => { db?.reset(); });"]), ["a:", "b:reset", "c:reset", "d:"]);
+  assert.deepEqual(calls("tests/MathTest.php", ["<?php", "class MathTest extends TestCase {", "  private function guard(): void { $this->markTestSkipped('x'); }",
+    "  public function testA(): void { $this->guard(); }", "  public function testB(): void { $other->guard(); }", "}"]), ["testA:guard", "testB:"]);
+  assert.deepEqual(calls("pkg/s_test.go", ["package pkg", "func (s *Suite) needDB() { s.T().Skip() }", "func (s *Suite) TestA() { s.needDB() }",
+    "func (s *Suite) TestB() { other.needDB() }", "func TestC(t *testing.T) { needDB() }"]), ["TestA:needDB", "TestB:", "TestC:needDB"]);
+});
+
+// Past 64 heads on a line, containerAt sweeps. Statement rules are read one
+// after another, so a later rule's marker can sit left of an earlier one's:
+// the sweep must start over rather than answer from heads it dropped.
+test("owners: a line of many tests owns markers found out of order", () => {
+  const tests = Array.from({ length: 70 }, (_, k) => "it(\"t" + k + "\", (t) => { " + (k === 3 ? "t.skip(); " : k === 60 ? "this.skip(); " : "") + "});");
+  const result = build("tests/many.test.js", ["describe(\"g\", () => { " + tests.join(" ") + " });"]);
+  assert.deepEqual(result.markers.map((m) => showMarker(result, m)), ["skip/statement 1 g > t60", "skip/statement 1 g > t3"]);
+});
+
+test("guards: a trailing Python or Ruby if guards only its own statement", () => {
+  const py = build("tests/test_g.py", ["def test_a():", "    pytest.skip(\"x\"); y = 1 if a else 2", "def test_b():", "    pytest.skip(\"x\") if a else None"]);
+  assert.deepEqual(py.markers.map((m) => showMarker(py, m)), ["skip/statement 2 test_a", "skip/statement 4 test_b if a"]);
+  const rb = build("test/g_test.rb", ["class GTest < Minitest::Test", "  def test_a", "    skip; x = 1 if a", "  end", "  def test_b", "    skip if a", "  end", "end"]);
+  assert.deepEqual(rb.markers.map((m) => showMarker(rb, m)), ["skip/statement 3 GTest > test_a", "skip/statement 6 GTest > test_b if a"]);
+});
+
+test("bindings: a digest keeps each string's value in its place", () => {
+  const a = build("tests/a.test.js", ["const W = [\"a\", \"b\", \"c\"];", "it('x', () => {});"]);
+  const b = build("tests/a.test.js", ["const W = [\"a\", \"c\", \"b\"];", "it('x', () => {});"]);
+  const c = build("tests/a.test.js", ["const W = [\"a\", \"b\", \"c\"];", "it('x', () => {});"]);
+  assert.notEqual(a.bindings.W, b.bindings.W);
+  assert.equal(a.bindings.W, c.bindings.W);
+  const cond = build("tests/test_c.py", ["@pytest.mark.skipif(f(\"a\", \"b\") and g(\"c\"), reason=\"r\")", "def test_x(): pass"]);
+  assert.equal(cond.markers[0].condition, "f(\"a\",\"b\")and g(\"c\")");
+});
+
 // ------------------------------------------------------------- runner
 
 const selected = tests.filter((t) => t.name.includes(filter));

@@ -85,7 +85,8 @@ const CODE_CASES = [
     "const n = 10 / 2 / 5; const m = this.x / 2 / 1; const o = obj.return / 2 / 1;",
     "const p = {} / 2 / 1;",
   ]],
-  ["js a regex never spans a line: an unclosed one is re-read as division", "tests/Button.test.tsx", [
+  // A .ts file: in .tsx the same lines are JSX (see the jsx cases below).
+  ["js a regex never spans a line: an unclosed one is re-read as division", "tests/Button.test.ts", [
     "render(<a>x</a>);",
     "render(<p>Don't save</p>);",
     "it.only('saves', () => {",
@@ -141,6 +142,72 @@ const CODE_CASES = [
     "",
     "${1}${2}",
     "(\"\", ({ a }) => {});",
+  ]],
+
+  // ---- JSX: text children are literals, not comments or templates; tags and
+  // {} holes are code. In .js, .jsx, .mjs, .cjs, and .tsx files only.
+  ["jsx text holding slash-star and a backtick (F13)", "tests/Help.test.tsx", [
+    "const Help = () => <p>Matches src/*.js files</p>;",
+    "const Kbd = () => <p>Press <kbd>`</kbd> to open the console</p>;",
+    "it.only('x', () => {});",
+  ], [
+    "const Help = () => <p>\"\"</p>;",
+    "const Kbd = () => <p>\"\" <kbd>\"\"</kbd> \"\"</p>;",
+    "it.only(\"\", () => {});",
+  ]],
+  ["jsx text across lines, holes, attributes, fragments, and self-closing tags", "tests/a.test.jsx", [
+    "render(",
+    "  <div className=\"a /* b\" data-x='it.only(' onClick={() => go(a > b)}>",
+    "    Use **/*.js, don't",
+    "    {items.map((i) => <li key={i}>{i} `x</li>)}",
+    "    <>it.only('frag')</>",
+    "    <Foo.Bar {...props} />{/* skip it */}",
+    "    <img src=\"C:\\\" /* it.only('c') */ alt='x' />",
+    "  </div>",
+    ");",
+    "it.only('y');",
+  ], [
+    "render(",
+    "  <div className=\"\" data-x=\"\" onClick={() => go(a > b)}>",
+    "    \"\"",
+    "    {items.map((i) => <li key={i}>{i} \"\"</li>)}",
+    "    <>\"\"</>",
+    "    <Foo.Bar {...props} />{}",
+    "    <img src=\"\"  alt=\"\" />",
+    "  </div>",
+    ");",
+    "it.only(\"\");",
+  ]],
+  ["jsx after return, ternaries, and logical operators; comparisons stay code", "tests/a.test.js", [
+    "function C() { return ok ? <A>a/*</A> : <B>`</B>; }",
+    "const d = show && <p>x/*</p>;",
+    "if (a < b) it.only('z');",
+    "for (let i = 0; i <n; i++) x();",
+    "if (x <y >z) it.only('q');",
+  ], [
+    "function C() { return ok ? <A>\"\"</A> : <B>\"\"</B>; }",
+    "const d = show && <p>\"\"</p>;",
+    "if (a < b) it.only(\"\");",
+    "for (let i = 0; i <n; i++) x();",
+    "if (x <y >z) it.only(\"\");",
+  ]],
+  ["tsx generic arrows are code, not tags", "tests/a.test.tsx", [
+    "const id = <T,>(x: T) => x;",
+    "const k = <T extends object>(x: T) => x; // a /* b",
+    "const c = <const T,>(x: T) => x; // `",
+    "it.only('t');",
+  ], [
+    "const id = <T,>(x: T) => x;",
+    "const k = <T extends object>(x: T) => x;",
+    "const c = <const T,>(x: T) => x;",
+    "it.only(\"\");",
+  ]],
+  ["ts type assertions are not JSX", "tests/a.test.ts", [
+    "const x = <any>y; // `",
+    "it.only('t');",
+  ], [
+    "const x = <any>y;",
+    "it.only(\"\");",
   ]],
 
   // ---- line-bounded quotes: a stray quote poisons one line at most.
@@ -498,6 +565,8 @@ const OPEN_CASES = [
   ["js template", "tests/a.test.js", ["x();", "const s = `a", "it.only('x')"], "template literal", 2],
   ["js template hole", "tests/a.test.js", ["const s = `a ${b(", "it.only('x')"], "template literal", 1],
   ["js block comment", "tests/a.test.js", ["/* a", "it.only('x')"], "block comment", 1],
+  ["jsx element", "tests/a.test.jsx", ["x();", "const a = <div>", "it.only('x')"], "JSX element", 2],
+  ["jsx hole", "tests/a.test.tsx", ["const a = <div>{f(", "it.only('x')"], "JSX element", 1],
   ["rust nested block comment", "src/lib.rs", ["/* a /* b */", "#[ignore]"], "block comment", 1],
   ["rust raw string", "src/lib.rs", ["let s = r##\"a\"#", "#[ignore]"], "raw string", 1],
   ["go raw string", "a_test.go", ["s := `a", "t.Skip()"], "raw string", 1],
@@ -711,6 +780,8 @@ const PATHOLOGICAL = [
   ["groovy unclosed slashy strings", "ASpec.groovy", "x = " + "/[".repeat(400000)],
   ["js nested template holes on one line", "a.test.js", "x = " + "`${".repeat(200000) + "}`".repeat(200000)],
   ["js nested template holes across lines", "a.test.js", "x = " + "`${\n".repeat(100000) + "}`\n".repeat(100000)],
+  ["jsx nested tags and holes", "a.test.tsx", "x = " + "<a b={".repeat(100000) + "<i>/* `</i>" + "}/>".repeat(100000)],
+  ["jsx text with many child-tag lookalikes", "a.test.jsx", "x = <p>" + "a <b ".repeat(200000) + "</p>"],
 ];
 for (const [name, path, text] of PATHOLOGICAL) {
   test("speed: " + name + " stay linear", () => {
@@ -725,8 +796,9 @@ test("fuzz: no input throws, loses lines, or leaves a bad column", () => {
   let seed = 12345;
   const random = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
   const pieces = ["'", "\"", "`", "\"\"\"", "'''", "/", "/*", "*/", "//", "#", "#[", "${", "}", "{", "\\", "\n", "<<~E", "<<<E", "E",
-    "%w(", "?x", "r#\"", "\"#", "@\"", "$\"", "~r/", "=begin", "=end", "###", "it.only(", " ", "a", "1", "(", ")", "[", "]", "\u00e9", "\ud83d\ude00"];
-  const paths = ["a.test.js", "a.go", "a.rs", "A.java", "A.kt", "A.groovy", "A.scala", "A.cs", "A.swift", "A.php", "a.cpp", "a.py", "a.rb", "a.sh", "a.coffee", "a.exs", "a.dart"];
+    "%w(", "?x", "r#\"", "\"#", "@\"", "$\"", "~r/", "=begin", "=end", "###", "it.only(", " ", "a", "1", "(", ")", "[", "]", "\u00e9", "\ud83d\ude00",
+    "<", "<p>", "</p>", "/>", ">", "<>", "</>", "=", "return "];
+  const paths = ["a.test.js", "a.test.tsx", "a.jsx", "a.go", "a.rs", "A.java", "A.kt", "A.groovy", "A.scala", "A.cs", "A.swift", "A.php", "a.cpp", "a.py", "a.rb", "a.sh", "a.coffee", "a.exs", "a.dart"];
   for (let k = 0; k < 600; k++) {
     let text = "";
     const length = 1 + Math.floor(random() * 60);

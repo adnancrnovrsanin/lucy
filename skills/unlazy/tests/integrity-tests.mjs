@@ -1697,6 +1697,7 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /shadowed/);
   assert.match(out, /condition/);
   assert.match(out, /more than one helper level/);
+  assert.match(out, /called through an object other than self, this,\s+cls, \$this, or a Go test's receiver/);
   assert.match(out, /imported from another file/);
   assert.match(out, /tag-based deselection/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
