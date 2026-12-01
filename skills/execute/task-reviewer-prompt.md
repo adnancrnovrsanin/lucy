@@ -38,8 +38,9 @@ Subagent (general-purpose):
     **Diff file:** [DIFF_FILE]
 
     Read the diff file once. It contains the commit list, a stat summary,
-    and the full diff with surrounding context, and it is your view of the
-    change. The diff's context lines ARE the changed files: do not Read a
+    a Test integrity section (a report of tests deleted, skipped, or
+    weakened in this range), and the full diff with surrounding context,
+    and it is your view of the change. The diff's context lines ARE the changed files: do not Read a
     changed file separately unless a hunk you must judge is cut off
     mid-function, and say so in your report. Do not re-run git commands.
     If the diff file is missing, fetch the diff yourself:
@@ -132,6 +133,11 @@ Subagent (general-purpose):
     **Tests:**
     - Do the new and changed tests verify real behavior, not mocks?
     - Are the task's edge cases covered?
+    - Read the package's Test integrity section. Each error it lists (a
+      test file deleted, a skip or focus marker added, an assertion
+      commented out) is Important unless the brief asks for that change.
+      Weigh each warning against the diff and report the ones that
+      weaken a test. If the section says it was not run, say so.
 
     **Structure:**
     - Does each file have one clear responsibility with a well-defined interface?

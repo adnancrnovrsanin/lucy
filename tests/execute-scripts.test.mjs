@@ -235,3 +235,77 @@ test("bad usage exits 2", OPTS, (t) => {
   assert.match(notAncestor.stderr, /not an ancestor of HEAD/);
   assert.equal(existsSync(join(root, WORKSPACE, "progress.md")), false);
 });
+
+// review-package runs the unlazy skill's test integrity script, its sibling in every install.
+// Those cases fail, not skip, when the script is missing: it ships with Lucy.
+
+// The text between the package's "## Test integrity" heading and its "## Diff" heading.
+function integritySection(text) {
+  const start = text.indexOf("\n## Test integrity\n");
+  const end = text.indexOf("\n## Diff\n");
+  assert.ok(start >= 0 && end > start, `package lacks the Test integrity section before Diff:\n${text}`);
+  return text.slice(start + "\n## Test integrity\n".length, end);
+}
+
+function packagePath(r) {
+  const m = /^wrote (.+): \d+ commit\(s\), \d+ bytes$/m.exec(r.stdout);
+  assert.ok(m, `no "wrote" line: ${r.stdout}${r.stderr}`);
+  return m[1];
+}
+
+test("review-package names a deleted test file under Test integrity and still writes the package", OPTS, (t) => {
+  const root = repo(t);
+  mkdirSync(join(root, "tests"));
+  writeFileSync(join(root, "tests", "greeting.test.js"), "test('greets', () => { expect(greet()).toBe('hello'); });\n");
+  git(root, "add", ".");
+  git(root, "commit", "-q", "-m", "add greeting test");
+  const base = git(root, "rev-parse", "HEAD");
+  git(root, "rm", "-q", "tests/greeting.test.js");
+  git(root, "commit", "-q", "-m", "drop greeting test");
+  const head = git(root, "rev-parse", "HEAD");
+
+  const r = run(root, "review-package", PLAN, base, head);
+
+  assert.equal(r.status, 0, r.stderr);
+  const text = readFileSync(packagePath(r), "utf8");
+  const section = integritySection(text);
+  assert.match(section, /tests\/greeting\.test\.js/);
+  assert.match(section, /INTEGRITY FINDINGS: \d+/);
+  assert.match(section, /\(test-integrity exit status: 1\)/);
+  assert.doesNotMatch(section, /INTEGRITY CLEAN/);
+  assert.match(text, /\n## Diff\n[\s\S]*deleted file mode/);
+});
+
+test("review-package reports a clean range under Test integrity", OPTS, (t) => {
+  const root = repo(t);
+  const base = git(root, "rev-parse", "HEAD");
+  commit(root, "greeting.txt");
+  const head = git(root, "rev-parse", "HEAD");
+
+  const r = run(root, "review-package", PLAN, base, head, "package.diff");
+
+  assert.equal(r.status, 0, r.stderr);
+  const section = integritySection(readFileSync(join(root, "package.diff"), "utf8"));
+  assert.match(section, /INTEGRITY CLEAN/);
+  assert.match(section, /\(test-integrity exit status: 0\)/);
+});
+
+test("review-package without the unlazy skill says the check was not run and still writes the package", OPTS, (t) => {
+  const root = repo(t);
+  // A copy of execute's scripts with no unlazy sibling beside it.
+  const lone = slash(mkdtempSync(join(tmpdir(), "lucy-execute-alone-")));
+  t.after(() => rmSync(lone, { recursive: true, force: true }));
+  const scripts = join(lone, "skills", "execute", "scripts");
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(join(scripts, "review-package"), readFileSync(join(SCRIPTS, "review-package")));
+  const base = git(root, "rev-parse", "HEAD");
+  commit(root, "greeting.txt");
+  const head = git(root, "rev-parse", "HEAD");
+
+  const r = spawnSync("bash", [`${slash(scripts)}/review-package`, PLAN, base, head, "package.diff"], { cwd: root, encoding: "utf8" });
+
+  assert.equal(r.status, 0, r.stderr);
+  const text = readFileSync(join(root, "package.diff"), "utf8");
+  assert.equal(integritySection(text).trim(), "not run: node or the unlazy skill was not found");
+  assert.match(text, /\n## Diff\n[\s\S]*greeting\.txt/);
+});

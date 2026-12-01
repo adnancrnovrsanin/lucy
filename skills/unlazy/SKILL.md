@@ -79,6 +79,7 @@ Remember that the checker proves only the declared command oracle. It cannot inf
 - Review consequential manual gates with evidence proportional to risk. Try to make the riskiest outcome runnable, but do not claim that manual status and risk generally correlate.
 - Prefer portable Node scripts. Do not assume `grep`, `tail`, or `tr` exists on stock Windows.
 - Re-run with the same declared shell and required toolchain. Treat an environment mismatch as a failed verification, not as evidence.
+- When a test suite is the oracle, consider adding the opt-in `scripts/test-integrity.mjs` gate, so the suite cannot pass because a test was deleted or skipped. Its template is in the local `references/gates.md`.
 - Lint the ledger before working it, so an oracle that cannot fail is caught at authoring time rather than certified at report time:
 
 ```

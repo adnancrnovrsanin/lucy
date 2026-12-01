@@ -35,7 +35,9 @@ Subagent (general-purpose):
     **Diff file:** [DIFF_FILE]
 
     Read the diff file once. It contains the fix commits, a stat summary,
-    and the fix diff with surrounding context. Do not re-run git commands.
+    a Test integrity section (a report of tests deleted, skipped, or
+    weakened in the fix range), and the fix diff with surrounding context.
+    Do not re-run git commands.
     If the diff file is missing, fetch the diff yourself:
     `git diff --stat [FIX_BASE_SHA]..[HEAD_SHA]` and
     `git diff [FIX_BASE_SHA]..[HEAD_SHA]`.
@@ -70,6 +72,13 @@ Subagent (general-purpose):
     confirm their report. Run a test only when reading the code raises a
     specific doubt that no existing run answers, and then a focused test,
     never a package-wide suite.
+
+    Read the package's Test integrity section. Each error it lists (a test
+    file deleted, a skip or focus marker added, an assertion commented
+    out) is Important new breakage unless the brief asks for that change.
+    Weigh each warning against the fix diff and report the ones that
+    weaken a test. A fix that makes a finding pass by weakening its test
+    leaves that finding NOT ADDRESSED.
 
     ## Output format
 

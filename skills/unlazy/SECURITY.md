@@ -57,6 +57,21 @@ A sealed wave proves only that the host returned a distinct native start handle 
 
 Unlazy does not intentionally collect telemetry or send approval, gate, or hook-state records to a service. A `CHECK:` command can perform its own network or logging activity because it is arbitrary code.
 
+## Test integrity script and untrusted repositories
+
+`scripts/test-integrity.mjs` reads git history and the working tree to report weakened tests. It never runs a test, never runs a `CHECK:`, and writes no file in the repository; its one write is a private copy of the index in a temporary directory, removed when it exits. Lucy's finish skill runs it without asking on whatever repository it is in, and execute's review packages run it on every review, so it is written to be safe on a checkout you do not trust:
+
+- It calls git with an argument list through `spawnSync`, never through a shell. It refuses a `--base` or `--head` value that starts with `-` and passes refs after `--end-of-options`, so a ref cannot reach git as an option.
+- Every git call carries `-c core.fsmonitor=false`, because a repository-configured fsmonitor runs a command on working-tree diffs, and `-c core.quotepath=false`, so non-ASCII paths arrive unescaped.
+- Every diff carries `--no-ext-diff` and `--no-textconv`, so a repository's external diff driver or textconv filter never runs, plus `--no-color` and fixed `a/` and `b/` prefixes, so repository config cannot reshape the output it parses. Content diffs also carry `--text`, so a NUL byte or a `binary` or `-diff` attribute cannot hide a file from the scan.
+- In working-tree mode git runs with `GIT_INDEX_FILE` pointing at the private index copy. `git add --intent-to-add` (with `--literal-pathspecs`, paths on stdin) and `git update-index --no-skip-worktree` and `--no-assume-unchanged` touch only that copy, so the real index, its staged changes, and its flags are never written.
+- Paths go back to git as `:(literal)` pathspecs, and listings use `-z`.
+- Output is bounded: a 64 MiB buffer per git call, and hunks fetched only for test, Rust, and harness files and deleted test files. A file over 20,000 changed lines is diffed in a call of its own; one whose diff still exceeds the buffer is reported as not scanned, an error for a test file by name. A conftest.py is read from disk only when `lstat` shows a regular file, so a symlink cannot point the read outside the repository.
+- Paths and matched lines are repository-controlled. At print time their terminal control, Unicode line-separator, and bidirectional-override characters are escaped, their length is capped, and the verdict words inside them are broken, so no finding line can print `INTEGRITY CLEAN`.
+- An unexpected failure exits `2` with `INTEGRITY UNKNOWN`, never `1`, which callers read as findings, and never `0`.
+
+This is hardening, not a sandbox. git resolves from the inherited `PATH`, and the script trusts the git binary it finds. No git hook runs, because none of the commands it calls (rev-parse, symbolic-ref, merge-base, diff, ls-files, add, update-index, read-tree, cat-file, config) invokes one. The report is evidence from pattern matches, not proof that the tests are intact; `--help` lists what it does not check.
+
 ## Reporting a vulnerability
 
-This copy is frozen at upstream commit 473d4b8 and fixes are ported by hand. For a defect in the scripts, check the upstream repository (Leonxlnx/unlazy) first and open a minimal reproduction there. For a defect in the Lucy adaptation (paths, hook registration, the vendored tests), open an issue in the Lucy repository. Omit sensitive details until a private channel exists.
+This copy is frozen at upstream commit 473d4b8 and fixes are ported by hand. For a defect in the scripts, check the upstream repository (Leonxlnx/unlazy) first and open a minimal reproduction there. For a defect in the Lucy adaptation (paths, hook registration, the vendored tests) or in the Lucy-authored `scripts/test-integrity.mjs`, open an issue in the Lucy repository. Omit sensitive details until a private channel exists.

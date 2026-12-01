@@ -20,6 +20,7 @@ const SCRIPTS = [
   "scripts/gate-lint.mjs",
   "scripts/dispatch-check.mjs",
   "scripts/stop-hook.mjs",
+  "scripts/test-integrity.mjs",
   "scripts/lib/gates.mjs",
   "scripts/lib/dispatch.mjs",
   "scripts/lib/check-supervisor.mjs",
@@ -31,6 +32,7 @@ const SCRIPTS = [
   "tests/stress-tests.mjs",
   "tests/lint-tests.mjs",
   "tests/contract-tests.mjs",
+  "tests/integrity-tests.mjs",
   "tests/self-check.mjs",
 ];
 

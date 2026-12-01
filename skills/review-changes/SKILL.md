@@ -52,6 +52,7 @@ Placeholders:
 - `[PLAN_OR_REQUIREMENTS]`: the spec source from step 2, or `no spec available`
 - `[BASE_SHA]`: the fixed point, resolved
 - `[HEAD_SHA]`: the ending commit
+- `[UNLAZY DIRECTORY]`: the unlazy skill's absolute directory, the sibling of this skill's directory; the reviewer runs its test integrity check when no review package was handed over
 
 **4. Act on feedback.**
 

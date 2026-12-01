@@ -7,7 +7,7 @@ description: "Use when implementation is complete and tests pass, or the user sa
 
 ## Overview
 
-**Core principle:** Verify tests, prove the ledgers, count unpromoted artifacts, detect the environment, present options, execute the choice, clean up.
+**Core principle:** Verify tests, prove the ledgers, count unpromoted artifacts, detect the environment, check test integrity, present options, execute the choice, clean up.
 
 ## Step 1: Verify tests
 
@@ -55,6 +55,22 @@ The base branch is whatever this work forked from, usually named in the
 plan, the conversation, or the branch's upstream. If it is not already
 known, ask: "This branch split from <your best guess>. Is that correct?"
 Confirm before merging: merging into the wrong base is expensive to undo.
+
+## Step 3b: Check test integrity
+
+A green suite can hide a test that was deleted or skipped. With the base branch confirmed, run this from the repository root:
+
+```bash
+node "<this skill's directory>/../unlazy/scripts/test-integrity.mjs" --base <base-branch>
+```
+
+It compares the work against the merge base, uncommitted and untracked files included, and changes nothing. Read its output:
+
+- `INTEGRITY CLEAN` with no warnings: add nothing.
+- Errors or warnings: list each one above the menu under `Test integrity findings (judge before integrating):`.
+- `INTEGRITY UNKNOWN`, or no Node on this machine: add one line above the menu, `Test integrity not checked: <reason>`.
+
+A finding removes no menu option and does not stop this skill. The script reports; the user decides whether the weakened test was intended.
 
 ## Step 4: Present options
 
@@ -226,5 +242,6 @@ place. If your platform provides a workspace-exit tool, use it.
 | "This other worktree looks stale, I'll clean it too" | Clean up only worktrees under `.worktrees/` or `worktrees/`. Everything else belongs to the host. |
 | "Removal refused, so `--force` is just finishing the cleanup" | The refusal means files exist only in that worktree. `--force` destroys them permanently. Show the user and ask. |
 | "The merged-result failure is probably flaky" | A failing merged result stops everything. Branch and worktree stay put while you investigate. |
+| "The skip was temporary, no need to mention it" | A skip that ships hides a failing test. List it above the menu and let the user decide. |
 | "The base branch is obviously main" | Confirm the fork point or ask. Merging into the wrong base is expensive to undo. |
 | "The push was rejected, force-push will fix it" | A rejected push means the remote moved. Investigate; force-push only on the user's explicit request. |

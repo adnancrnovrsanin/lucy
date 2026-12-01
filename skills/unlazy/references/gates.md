@@ -123,6 +123,21 @@ Make a ledger require its own quality by linting as a gate:
   EVIDENCE: pending
 ```
 
+### Check test integrity
+
+A suite can pass because a test was deleted or skipped, and every test gate then passes with it. `scripts/test-integrity.mjs` reports that kind of weakening in the changes since a base ref. Errors: a test file deleted or renamed out of the test pattern, a skip or focus marker added (`.skip`, `.only`, `xit`, `fit`, `@Disabled`, `@Ignore`, `pytest.mark.skip`, `t.Skip`, `#[ignore]`), an assertion commented out. Warnings: fewer assertions in a kept test file, a test declaration removed, a snapshot changed, a harness or config change that hides failures. It resolves the merge base itself and includes uncommitted and untracked files, so the check is one portable command with no shell substitution. It never runs a test.
+
+It prints `INTEGRITY CLEAN` only when it found no error, exits `1` with `INTEGRITY FINDINGS: <N>` when it did, and `--strict` makes warnings fail too. An empty range, where nothing changed since the base, prints `INTEGRITY UNKNOWN` and exits `2`, so the gate cannot pass on the base branch itself. `--help` lists the kinds of weakening it does not detect.
+
+The gate is opt-in. Add it when the work changes code that has tests and nothing in the task should weaken them:
+
+- [ ] G1: no test was weakened on this branch
+  CHECK: node "<skill-dir>/scripts/test-integrity.mjs" --base <base-branch>
+  EXPECT: INTEGRITY CLEAN
+  EVIDENCE: pending
+
+Fill in `<skill-dir>` with this skill's absolute directory and `<base-branch>` with the branch the work forked from when you write the ledger. Some legitimate test work fails this gate: a test file deleted, or merged into another file under new test names, while the code it covered stays; a test file renamed so its name no longer marks it as a test; an inspect fixture deleted; a skip the task asked for. Warnings do not fail it: a snapshot update, a removed test declaration, fewer assertions, or a test deleted with its source prints `INTEGRITY CLEAN (<N> warning(s))` and passes unless the CHECK adds `--strict`. When legitimate work fails the gate, keep the gate and close it with `ABANDON: G1 <reason>`, a visible handoff. Never edit the command or the expectation to make it pass. Approval binds the exact command, absolute path included, so a plugin update that moves the skill directory needs the gate approved again.
+
 ## Abandonment
 
 Use abandonment only when a required outcome is genuinely impossible within the authorized task. Keep the original gate, add one non-empty reason, and name the abandonment in the final report. An abandonment is a terminal visible handoff, not a passing check: `gate-check` prints `HANDOFF REQUIRED` and exits `1` even when every non-abandoned gate is met. The Stop hook allows the session to end but emits a bounded handoff message containing qualified ids, not free-form reasons. Never promote an abandoned child through a parent `ALL MET` oracle or describe the task as fully complete.

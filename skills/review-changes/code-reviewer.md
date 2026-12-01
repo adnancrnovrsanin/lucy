@@ -109,6 +109,14 @@ Subagent (general-purpose):
     - Edge cases covered?
     - Integration tests where they matter?
     - All tests passing?
+    - Was any test weakened? When you were handed a review package, read
+      its Test integrity section. Otherwise run
+      `node "[UNLAZY DIRECTORY]/scripts/test-integrity.mjs" --base [BASE_SHA] --head [HEAD_SHA]`
+      from the repository root; it reads git history and changes nothing.
+      A test file deleted, a skip or focus marker added, or an assertion
+      commented out is Critical unless the spec asks for it. Weigh each
+      warning against the diff. If the report says it was not run or
+      prints `INTEGRITY UNKNOWN`, say so in your report.
 
     **Production readiness:**
     - Migration strategy if schema changed?
@@ -196,6 +204,7 @@ Subagent (general-purpose):
 - `[PLAN_OR_REQUIREMENTS]`: the spec source (a `.lucy/specs/` or `.lucy/plans/` path, a task brief, an issue) or `no spec available`
 - `[BASE_SHA]`: the fixed point, resolved to a SHA
 - `[HEAD_SHA]`: ending commit
+- `[UNLAZY DIRECTORY]`: the unlazy skill's absolute directory, the sibling of this skill's directory
 
 **Reviewer returns:** Strengths, Standards (Critical / Important / Minor), Spec (Critical / Important / Minor, or "no spec available"), Recommendations, Assessment
 

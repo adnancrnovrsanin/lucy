@@ -31,7 +31,7 @@ Lane choice, Setup (worktree, ledger, pre-flight scan), each task through the ch
 
 **Models:** read [model-selection.md](model-selection.md) before your first dispatch. Three of its rules apply to every dispatch: always name the model explicitly, since an omitted one inherits your session's most expensive model; the final whole-branch review runs on the most capable available model; fix rounds 4 and 5 run at least one tier above the implementer that got stuck.
 
-**Review packages:** every reviewer reads its diff from a file. Run this skill's `scripts/review-package PLAN_FILE BASE HEAD`; it writes the commit list, stat summary, and full diff with context to a uniquely named file and prints the path, which you pass to the reviewer. Without bash, redirect `git log --oneline`, `git diff --stat`, and `git diff -U10` for the range into one uniquely named file. BASE is the commit you recorded before the work being reviewed, never `HEAD~1`, which silently drops all but the last commit of a multi-commit task. The output never enters your own context.
+**Review packages:** every reviewer reads its diff from a file. Run this skill's `scripts/review-package PLAN_FILE BASE HEAD`; it writes the commit list, stat summary, test integrity report, and full diff with context to a uniquely named file and prints the path, which you pass to the reviewer. Without bash, redirect `git log --oneline`, `git diff --stat`, and `git diff -U10` for the range into one uniquely named file. BASE is the commit you recorded before the work being reviewed, never `HEAD~1`, which silently drops all but the last commit of a multi-commit task. The output never enters your own context.
 
 ## Lane choice
 

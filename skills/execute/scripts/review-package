@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Generate a review package: commit list, stat summary, and the net
-# diff with extended context, written to a file the reviewer reads in one
-# call. Using the recorded per-task BASE (not HEAD~1) keeps multi-commit
-# tasks intact.
+# Generate a review package: commit list, stat summary, the unlazy skill's
+# test integrity report, and the net diff with extended context, written to
+# a file the reviewer reads in one call. Using the recorded per-task BASE
+# (not HEAD~1) keeps multi-commit tasks intact.
 #
 # Usage: review-package PLAN_FILE BASE HEAD [OUTFILE]
 # Default OUTFILE: <repo-root>/.lucy/runs/<plan-basename>/review-<base7>..<head7>.diff
@@ -22,10 +22,14 @@ head=$3
 git rev-parse --verify --quiet "$base" >/dev/null || { echo "bad BASE: $base" >&2; exit 2; }
 git rev-parse --verify --quiet "$head" >/dev/null || { echo "bad HEAD: $head" >&2; exit 2; }
 
+here="$(cd "$(dirname "$0")" && pwd)"
+# The unlazy skill is this skill's sibling in every install layout.
+integrity="$here/../../unlazy/scripts/test-integrity.mjs"
+
 if [ $# -eq 4 ]; then
   out=$4
 else
-  dir=$("$(cd "$(dirname "$0")" && pwd)/sdd-workspace" "$plan")
+  dir=$("$here/sdd-workspace" "$plan")
   out="$dir/review-$(git rev-parse --short "$base")..$(git rev-parse --short "$head").diff"
 fi
 
@@ -37,6 +41,17 @@ fi
   echo
   echo "## Files changed"
   git diff --stat "${base}..${head}"
+  echo
+  echo "## Test integrity"
+  # The report is advisory: findings (exit 1) and an unknown result (exit 2)
+  # are printed for the reviewer and never abort the package.
+  if command -v node >/dev/null 2>&1 && [ -f "$integrity" ]; then
+    status=0
+    node "$integrity" --base "$base" --head "$head" 2>&1 || status=$?
+    echo "(test-integrity exit status: ${status})"
+  else
+    echo "not run: node or the unlazy skill was not found"
+  fi
   echo
   echo "## Diff"
   git diff -U10 "${base}..${head}"
