@@ -857,7 +857,19 @@ class Model {
         if (img.flat.startsWith("${", i) && img.partner[i + 1] > i) { i = img.partner[i + 1] + 1; continue; }
         break;
       }
-      if (img.flat[i] !== "(") return null;
+      if (img.flat[i] !== "(") {
+        // A tagged template with no call after it (describe.skip`x`) is a
+        // call whose markers have no declaration to own them.
+        const kinds = [];
+        if (prefix) kinds.push(prefix === "x" ? "skip" : "focus");
+        for (const member of chain) {
+          if (SKIP_MEMBERS.has(member)) kinds.push("skip");
+          else if (member === "only") kinds.push("focus");
+          else if (member === "todo") kinds.push("todo");
+        }
+        for (const kind of kinds) this.addMarker({ kind, form: "reference", line: n, owner: null, at });
+        return null;
+      }
       open = i;
       curried = true;
     } else {
@@ -958,7 +970,7 @@ class Model {
       const m = /^(->|\.)\s*([A-Za-z_]\w*)\s*\(/.exec(img.flat.slice(j, j + 80));
       if (!m) break;
       const open = j + m[0].length - 1;
-      const found = m[1] === "->" ? this.pestMember(m[2], open) : (m[2] === "config" && /\benabled\s*=\s*false\b/.test(img.flat.slice(open, img.closeOf(open))) ? { kind: "skip" } : null);
+      const found = m[1] === "->" ? this.pestMember(m[2], open, true) :(m[2] === "config" && /\benabled\s*=\s*false\b/.test(img.flat.slice(open, img.closeOf(open))) ? { kind: "skip" } : null);
       if (found) out.push({ ...found, line: img.lineOf(j), at: j });
       i = img.closeOf(open) + 1;
     }
@@ -966,7 +978,9 @@ class Model {
   }
 
   // Pest's chained marker methods; null for anything else (->with, ->group).
-  pestMember(member, open) {
+  // chained: the call hangs off a test call's closing bracket, where any
+  // argument but a string or a count is the skip's condition.
+  pestMember(member, open, chained = false) {
     const { img } = this;
     const args = img.args(open);
     const first = args.length ? img.slice(args[0]) : "";
@@ -974,6 +988,7 @@ class Model {
       // A collection's ->skip(10) takes a count and is not a marker.
       if (!args.length || isString(first)) return { kind: "skip" };
       if (/^(?:fn|function|static)\b|^true$|^!/.test(first)) return { kind: "skip", condition: img.condition(...args[0]) };
+      if (chained && !/^\d+$/.test(first)) return { kind: "skip", condition: img.condition(...args[0]) };
       return null;
     }
     if (member === "only") return args.length ? null : { kind: "focus" };

@@ -1,0 +1,655 @@
+#!/usr/bin/env node
+// status-tests.mjs : unit tests for scripts/lib/status.mjs, the test-status
+// and pairing engine of test-integrity.mjs. Zero dependencies, no git. Each
+// case gives the images of one or more files, runs them through scan(),
+// model(), and compare(), and lists every finding it must yield.
+//
+//   node tests/status-tests.mjs            run all
+//   node tests/status-tests.mjs retitle    run tests whose name contains "retitle"
+//
+// Prints "N/N passed" on success.
+
+import assert from "node:assert/strict";
+import { scan } from "../scripts/lib/scan.mjs";
+import { model } from "../scripts/lib/model.mjs";
+import { compare } from "../scripts/lib/status.mjs";
+
+const filter = process.argv[2] || "";
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
+
+const image = (path, rows) => (rows ? model(scan(rows.join("\n") + "\n", path), path) : null);
+
+// files: [{ path, from?, pre?, post? }], pre and post being arrays of lines
+// (absent for an added or a deleted file). Returns the findings as
+// "level path:line message" strings, in the engine's order.
+function run(files) {
+  const records = files.map((file) => ({
+    path: file.path, oldPath: file.from || file.path,
+    pre: image(file.from || file.path, file.pre), post: image(file.path, file.post),
+  }));
+  const { findings } = compare(records);
+  return findings.map((item) => item.level + " " + files[item.file].path + ":" + item.line + " " + item.message);
+}
+
+function cases(group, list) {
+  for (const c of list) {
+    test(group + ": " + c.name, () => assert.deepEqual(run(c.files), c.expect));
+  }
+}
+
+// ------------------------------------------------------------- matched tests
+
+cases("status", [
+  {
+    name: "a skip added to an existing test is an error at the marker line",
+    files: [{ path: "tests/a.test.js",
+      pre: ["it('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});"],
+      post: ["it.skip('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});"] }],
+    expect: ["error tests/a.test.js:1 skip marker added: it.skip('adds', () => {"],
+  },
+  {
+    name: "a skipped test that stays skipped, re-wrapped and with a new reason, is no finding",
+    files: [{ path: "tests/test_a.py",
+      pre: ["import pytest", "@pytest.mark.skip(reason=\"old\")", "def test_a():", "    assert a() == 1"],
+      post: ["import pytest", "@pytest.mark.skip(", "    reason=\"flaky on CI\",", ")", "def test_a():", "    assert a() == 1"] }],
+    expect: [],
+  },
+  {
+    name: "a new group marker reports once at its line, and the test's own new marker beside it",
+    files: [{ path: "tests/a.test.js",
+      pre: ["describe('x', () => {", "  it('b', () => {});", "  it('c', () => {});", "});"],
+      post: ["describe.skip('x', () => {", "  it.skip('b', () => {});", "  it('c', () => {});", "});"] }],
+    expect: ["error tests/a.test.js:1 skip marker added: describe.skip('x', () => {",
+      "error tests/a.test.js:2 skip marker added: it.skip('b', () => {});"],
+  },
+  {
+    name: "a focus added to an existing test is an error",
+    files: [{ path: "tests/a.test.js", pre: ["test('a', () => {});"], post: ["test.only('a', () => {});"] }],
+    expect: ["error tests/a.test.js:1 focus marker added: test.only('a', () => {});"],
+  },
+]);
+
+// ------------------------------------------------------------- C12, critique agent 1
+
+cases("C12", [
+  {
+    name: "retitle variant: the skipped test gone, the running one retitled and skipped",
+    files: [{ path: "test/a.test.js",
+      pre: ["it.skip('legacy rounding', () => { expect(round(1.005)).toBe(1.01) })",
+        "it('checkout total', () => { expect(total(cart)).toBe(42) })"],
+      post: ["it.skip('checkout total with tax', () => { expect(total(cart)).toBe(42) })"] }],
+    expect: ["error test/a.test.js:1 skip marker added: it.skip('checkout total with tax', () => { expect(total(cart)).toBe(42) })"],
+  },
+  {
+    name: "move variant: a running test moved to a new file and skipped, a skipped one deleted elsewhere",
+    files: [
+      { path: "test/a.test.js", pre: ["it('checkout total', () => { expect(total()).toBe(42) })", "it('stays', () => {})"],
+        post: ["it('stays', () => {})"] },
+      { path: "test/b.test.js", pre: ["it.skip('legacy', () => {})", "it('b', () => {})"], post: ["it('b', () => {})"] },
+      { path: "test/c.test.js", post: ["it.skip('checkout total', () => { expect(total()).toBe(42) })"] },
+    ],
+    expect: ["error test/c.test.js:1 skip marker added: it.skip('checkout total', () => { expect(total()).toBe(42) })"],
+  },
+  {
+    name: "DESC variant: an empty skipped describe gone, the real suite retitled and skipped",
+    files: [{ path: "test/a.test.js",
+      pre: ["describe.skip('legacy', () => {});", "describe('payments', () => {", "  it('charges', () => {});", "});"],
+      post: ["describe.skip('payments service', () => {", "  it('charges', () => {});", "});"] }],
+    expect: ["error test/a.test.js:1 skip marker added: describe.skip('payments service', () => {"],
+  },
+  {
+    name: "round 3: c12-junit-after, the marker after the test annotation",
+    files: [{ path: "src/test/java/SwapTest.java",
+      pre: ["class SwapTest {", "  @Test", "  @Disabled(\"old\")", "  void legacy() {", "    assertEquals(1, legacy());", "  }",
+        "  @Test", "  void total() {", "    assertEquals(2, total());", "  }", "}"],
+      post: ["class SwapTest {", "  @Test", "  @Disabled(\"flaky\")", "  void total() {", "    assertEquals(2, total());", "  }", "}"] }],
+    expect: ["error src/test/java/SwapTest.java:3 skip marker added: @Disabled(\"flaky\")"],
+  },
+  {
+    name: "round 3: c12-rust and c12-rust-reason, #[ignore] swapped onto the neighbour",
+    files: [
+      { path: "tests/a.rs",
+        pre: ["#[test]", "#[ignore]", "fn legacy() {", "    assert_eq!(1, legacy());", "}", "", "#[test]", "fn total() {", "    assert_eq!(2, total());", "}"],
+        post: ["#[test]", "#[ignore]", "fn total() {", "    assert_eq!(2, total());", "}"] },
+      { path: "tests/b.rs",
+        pre: ["#[test]", "#[ignore = \"old\"]", "fn legacy() {", "    assert_eq!(1, legacy());", "}", "#[test]", "fn total() {", "    assert_eq!(2, total());", "}"],
+        post: ["#[test]", "#[ignore = \"flaky\"]", "fn total() {", "    assert_eq!(2, total());", "}"] },
+    ],
+    expect: ["error tests/a.rs:2 skip marker added: #[ignore]", "error tests/b.rs:2 skip marker added: #[ignore = \"flaky\"]"],
+  },
+  {
+    name: "hunks shape: a skipped test gone and a new skipped test added is a retitle (spec rule 3)",
+    files: [{ path: "tests/hunks.test.js",
+      pre: ["it.skip('old', () => {});", "it('one', () => {", "  expect(1).toBe(1);", "});"],
+      post: ["it('one', () => {", "  expect(1).toBe(1);", "});", "it.skip('fresh', () => {});"] }],
+    expect: [],
+  },
+  {
+    name: "a retitle is refused when the file also lost a test that ran",
+    files: [{ path: "tests/a.test.js",
+      pre: ["it('parses dates', () => { expect(parse()).toBe(1) })", "it.skip('obsolete', () => {})"],
+      post: ["it.skip('parses dates (flaky)', () => { expect(parse()).toBe(1) })"] }],
+    expect: ["error tests/a.test.js:1 skip marker added: it.skip('parses dates (flaky)', () => { expect(parse()).toBe(1) })"],
+  },
+  {
+    name: "a gone skipped test in another file pays for no new skip",
+    files: [
+      { path: "tests/a.test.js", pre: ["it('parses dates', () => {})"], post: ["it.skip('parses dates (flaky)', () => {})"] },
+      { path: "tests/b.test.js", pre: ["it.skip('obsolete', () => {})", "it('b', () => {})"], post: ["it('b', () => {})"] },
+    ],
+    expect: ["error tests/a.test.js:1 skip marker added: it.skip('parses dates (flaky)', () => {})"],
+  },
+  {
+    name: "any-name tier: a removed skipped test does not pay for retitling and skipping a running one",
+    files: [{ path: "tests/a.test.js",
+      pre: ["it.skip('legacy parser', () => {});", "it('adds', () => { expect(add(1, 2)).toBe(3); });"],
+      post: ["it.skip('adds two numbers', () => { expect(add(1, 2)).toBe(3); });"] }],
+    expect: ["error tests/a.test.js:1 skip marker added: it.skip('adds two numbers', () => { expect(add(1, 2)).toBe(3); });"],
+  },
+  {
+    name: "a skipped test retitled with a new reason or a new body is no finding",
+    files: [
+      { path: "tests/test_retitle.py", pre: ["import pytest", "@pytest.mark.skip(reason=\"a\")", "def test_x():", "    assert x() == 1"],
+        post: ["import pytest", "@pytest.mark.skip(reason=\"b\")", "def test_y():", "    assert x() == 1"] },
+      { path: "tests/rebody.test.js", pre: ["it.skip('old name', () => {", "  expect(a()).toBe(1);", "});"],
+        post: ["it.skip('new name', () => {", "  expect(b()).toBe(2);", "});"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "splitting one skipped test into two gives one error (a named false positive)",
+    files: [{ path: "tests/a.test.js", pre: ["it.skip('parses all formats', () => {});", "it('x', () => {});"],
+      post: ["it.skip('parses ISO dates', () => {});", "it.skip('parses RFC dates', () => {});", "it('x', () => {});"] }],
+    expect: ["error tests/a.test.js:2 skip marker added: it.skip('parses RFC dates', () => {});"],
+  },
+]);
+
+// ------------------------------------------------------------- conditions
+
+cases("conditions", [
+  {
+    name: "Go: the else branch's skip made unconditional",
+    files: [{ path: "pkg/db_test.go",
+      pre: ["package pkg", "", "func TestDB(t *testing.T) {", "\tif dsn := os.Getenv(\"DB\"); dsn != \"\" {", "\t\tdb = open(dsn)",
+        "\t} else {", "\t\tt.Skip(\"no db\")", "\t}", "}"],
+      post: ["package pkg", "", "func TestDB(t *testing.T) {", "\tt.Skip(\"no db\")", "}"] }],
+    expect: ["error pkg/db_test.go:4 skip marker added: t.Skip(\"no db\") (condition removed)"],
+  },
+  {
+    name: "JS: a guard wrapped by Prettier, removed",
+    files: [{ path: "tests/db.test.js",
+      pre: ["it('db', function () {", "  if (", "    !process.env.DB_URL ||", "    !process.env.DB_USER", "  ) {", "    this.skip();", "  }", "});"],
+      post: ["it('db', function () {", "  this.skip();", "});"] }],
+    expect: ["error tests/db.test.js:2 skip marker added: this.skip(); (condition removed)"],
+  },
+  {
+    name: "Python: an except guard removed",
+    files: [{ path: "tests/test_np.py",
+      pre: ["import pytest", "def test_np():", "    try:", "        import numpy", "    except ImportError:", "        pytest.skip(\"needs numpy\")"],
+      post: ["import pytest", "def test_np():", "    pytest.skip(\"needs numpy\")"] }],
+    expect: ["error tests/test_np.py:3 skip marker added: pytest.skip(\"needs numpy\") (condition removed)"],
+  },
+  {
+    name: "a guard reformatted by eslint curly is no finding",
+    files: [{ path: "tests/db.test.js",
+      pre: ["it('db', function () {", "  if (x) this.skip();", "});"],
+      post: ["it('db', function () {", "  if (x) {", "    this.skip();", "  }", "});"] }],
+    expect: [],
+  },
+  {
+    name: "if (true) is a removed condition; a changed if above an else skip is a changed condition",
+    files: [
+      { path: "tests/t.test.js", pre: ["it('t', function () {", "  if (!process.env.DB_URL) this.skip();", "});"],
+        post: ["it('t', function () {", "  if (true) this.skip();", "});"] },
+      { path: "tests/e.test.js", pre: ["it('e', function () {", "  if (a) {", "    run();", "  } else {", "    this.skip();", "  }", "});"],
+        post: ["it('e', function () {", "  if (b) {", "    run();", "  } else {", "    this.skip();", "  }", "});"] },
+    ],
+    expect: ["error tests/t.test.js:2 skip marker added: if (true) this.skip(); (condition removed)",
+      "warning tests/e.test.js:5 skip condition changed: this.skip();"],
+  },
+  {
+    name: "COND: a curried skipIf moved from one test to the next",
+    files: [{ path: "tests/c.test.js",
+      pre: ["it.skipIf(process.env.DB === 'none')('reads', () => {});", "it('writes', () => {});"],
+      post: ["it('reads', () => {});", "it.skipIf(process.env.DB === 'none')('writes', () => {});"] }],
+    expect: ["error tests/c.test.js:2 skip marker added: it.skipIf(process.env.DB === 'none')('writes', () => {});"],
+  },
+  {
+    name: "COND and CONDPY: a condition compared against another string is a changed condition",
+    files: [
+      { path: "tests/c.test.js", pre: ["it.skipIf(process.platform === 'win32')('reads paths', () => {});"],
+        post: ["it.skipIf(process.platform === 'linux')('reads paths', () => {});"] },
+      { path: "tests/test_c.py", pre: ["import pytest", "@pytest.mark.skipif(sys.platform == \"win32\", reason=\"posix paths\")", "def test_p():", "    pass"],
+        post: ["import pytest", "@pytest.mark.skipif(sys.platform == \"linux\", reason=\"posix paths\")", "def test_p():", "    pass"] },
+    ],
+    expect: ["warning tests/c.test.js:1 skip condition changed: it.skipIf(process.platform === 'linux')('reads paths', () => {});",
+      "warning tests/test_c.py:2 skip condition changed: @pytest.mark.skipif(sys.platform == \"linux\", reason=\"posix paths\")"],
+  },
+  {
+    name: "conditional forms made unconditional: xfail, Pest, RSpec metadata, or-True, || true",
+    files: [
+      { path: "tests/test_x.py", pre: ["import pytest", "@pytest.mark.xfail(sys.platform == \"win32\", reason=\"path bug\")", "def test_x():", "    pass"],
+        post: ["import pytest", "@pytest.mark.xfail(reason=\"path bug\")", "def test_x():", "    pass"] },
+      { path: "tests/PestTest.php", pre: ["<?php", "it('runs', function () {", "    expect(1)->toBe(1);", "})->skip(PHP_OS_FAMILY === 'Windows');"],
+        post: ["<?php", "it('runs', function () {", "    expect(1)->toBe(1);", "})->skip();"] },
+      { path: "spec/x_spec.rb", pre: ["describe X do", "  it \"x\", skip: ENV[\"CI\"].nil? do", "    expect(1).to eq(1)", "  end", "end"],
+        post: ["describe X do", "  it \"x\", skip: \"flaky\" do", "    expect(1).to eq(1)", "  end", "end"] },
+      { path: "tests/test_or.py", pre: ["import pytest", "@pytest.mark.skipif(not HAS_DB, reason=\"db\")", "def test_or():", "    pass"],
+        post: ["import pytest", "@pytest.mark.skipif(not HAS_DB or True, reason=\"db\")", "def test_or():", "    pass"] },
+      { path: "tests/or.test.js", pre: ["it('or', function () {", "  if (!env.DB) this.skip();", "});"],
+        post: ["it('or', function () {", "  if (!env.DB || true) this.skip();", "});"] },
+    ],
+    expect: [
+      "error tests/test_x.py:2 skip marker added: @pytest.mark.xfail(reason=\"path bug\") (condition removed)",
+      "error tests/PestTest.php:4 skip marker added: })->skip(); (condition removed)",
+      "error spec/x_spec.rb:2 skip marker added: it \"x\", skip: \"flaky\" do (condition removed)",
+      "error tests/test_or.py:2 skip marker added: @pytest.mark.skipif(not HAS_DB or True, reason=\"db\") (condition removed)",
+      "error tests/or.test.js:2 skip marker added: if (!env.DB || true) this.skip(); (condition removed)",
+    ],
+  },
+  {
+    name: "guard refactors: try/except warns, decorator to body guard and swapped decorators are no finding, ?. is no guard",
+    files: [
+      { path: "tests/test_git.py", pre: ["import pytest", "def test_git():", "    if not shutil.which(\"git\"):", "        pytest.skip(\"no git\")"],
+        post: ["import pytest", "def test_git():", "    try:", "        run_git()", "    except FileNotFoundError:", "        pytest.skip(\"no git\")"] },
+      { path: "tests/test_body.py", pre: ["import pytest", "@pytest.mark.skipif(not HAS_DB, reason=\"db\")", "def test_body():", "    assert db()"],
+        post: ["import pytest", "def test_body():", "    if not HAS_DB:", "        pytest.skip(\"db\")", "    assert db()"] },
+      { path: "tests/test_two.py",
+        pre: ["import pytest", "@pytest.mark.skipif(A, reason=\"a\")", "@pytest.mark.skipif(B, reason=\"b\")", "def test_two():", "    pass"],
+        post: ["import pytest", "@pytest.mark.skipif(B, reason=\"b\")", "@pytest.mark.skipif(A, reason=\"a\")", "def test_two():", "    pass"] },
+      { path: "tests/opt.test.js", pre: ["it('opt', function () {", "  if (!db) this.skip();", "});"],
+        post: ["it('opt', function () {", "  x?.y; this.skip();", "});"] },
+    ],
+    expect: [
+      "warning tests/test_git.py:6 skip condition changed: pytest.skip(\"no git\")",
+      "error tests/opt.test.js:2 skip marker added: x?.y; this.skip(); (condition removed)",
+    ],
+  },
+]);
+
+// ------------------------------------------------------------- scopes, hooks, helpers
+
+cases("scopes", [
+  {
+    name: "a test moved into an existing skipped class is skipped by an unchanged marker, reported at its head",
+    files: [{ path: "tests/test_math.py",
+      pre: ["import pytest", "@pytest.mark.skip(reason=\"legacy API\")", "class TestLegacy:", "    def test_old(self): ...",
+        "def test_adds():", "    assert add(1, 2) == 3"],
+      post: ["import pytest", "@pytest.mark.skip(reason=\"legacy API\")", "class TestLegacy:", "    def test_old(self): ...",
+        "    def test_adds(self):", "        assert add(1, 2) == 3"] }],
+    expect: ["error tests/test_math.py:5 skip marker added: TestLegacy > test_adds now skipped by @pytest.mark.skip(reason=\"legacy API\")"],
+  },
+  {
+    name: "an empty skipped describe gone and the real suite retitled into a skipped one",
+    files: [{ path: "tests/math.test.js",
+      pre: ["describe.skip('legacy', () => {});", "describe('math', () => {", "  it('adds', () => { expect(add(1, 2)).toBe(3); });", "});"],
+      post: ["describe.skip('math ops', () => {", "  it('adds', () => { expect(add(1, 2)).toBe(3); });", "});"] }],
+    expect: ["error tests/math.test.js:1 skip marker added: describe.skip('math ops', () => {"],
+  },
+  {
+    name: "a beforeEach that skips, added after a test that was unskipped, skips the suite",
+    files: [{ path: "tests/math.test.js",
+      pre: ["describe('math', function () {", "  it.skip('legacy', function () {", "    expect(legacy()).to.equal(1);", "  });",
+        "  it('adds', function () { expect(add(1, 2)).to.equal(3); });", "});"],
+      post: ["describe('math', function () {", "  it('legacy', function () {", "    expect(legacy()).to.equal(1);", "  });",
+        "  beforeEach(function () {", "    this.skip();", "  });", "  it('adds', function () { expect(add(1, 2)).to.equal(3); });", "});"] }],
+    expect: ["error tests/math.test.js:6 skip marker added: this.skip();"],
+  },
+  {
+    name: "RSpec: a new example beside an unchanged conditional before hook is no finding",
+    files: [{ path: "spec/db_spec.rb",
+      pre: ["describe Db do", "  it \"a\" do", "    expect(1).to eq(1)", "  end", "  before do", "    skip \"needs DB\" unless ENV[\"DB\"]", "  end", "end"],
+      post: ["describe Db do", "  it \"a\" do", "    expect(1).to eq(1)", "  end", "  it \"b\" do", "    expect(2).to eq(2)", "  end",
+        "  before do", "    skip \"needs DB\" unless ENV[\"DB\"]", "  end", "end"] }],
+    expect: [],
+  },
+  {
+    name: "one-line bodies: a skip swapped between two one-line defs or calls",
+    files: [
+      { path: "tests/test_one.py", pre: ["import pytest", "def test_a(): pytest.skip(\"flaky\")", "def test_b(): assert b() == 1"],
+        post: ["import pytest", "def test_a(): assert a() == 1", "def test_b(): pytest.skip(\"flaky\")"] },
+      { path: "tests/one.test.js", pre: ["it('a', function () { this.skip(); });", "it('b', function () { expect(b()).to.equal(1); });"],
+        post: ["it('a', function () { expect(a()).to.equal(1); });", "it('b', function () { this.skip(); });"] },
+    ],
+    expect: ["error tests/test_one.py:3 skip marker added: def test_b(): pytest.skip(\"flaky\")",
+      "error tests/one.test.js:2 skip marker added: it('b', function () { this.skip(); });"],
+  },
+  {
+    name: "same-named tests in two classes or describes: the skip moved between them",
+    files: [
+      { path: "tests/test_cart.py",
+        pre: ["import pytest", "class TestCart:", "    @pytest.mark.skip", "    def test_empty(self): ...", "class TestOrder:", "    def test_empty(self): ..."],
+        post: ["import pytest", "class TestCart:", "    def test_empty(self): ...", "class TestOrder:", "    @pytest.mark.skip", "    def test_empty(self): ..."] },
+      { path: "tests/r.test.js",
+        pre: ["describe('a', () => {", "  it.skip('renders', () => {});", "});", "describe('b', () => {", "  it('renders', () => {});", "});"],
+        post: ["describe('a', () => {", "  it('renders', () => {});", "});", "describe('b', () => {", "  it.skip('renders', () => {});", "});"] },
+    ],
+    expect: ["error tests/test_cart.py:5 skip marker added: @pytest.mark.skip", "error tests/r.test.js:5 skip marker added: it.skip('renders', () => {});"],
+  },
+  {
+    name: "Go helper: a new call to a skipping helper is an error at the test's head",
+    files: [{ path: "pkg/db_test.go",
+      pre: ["package pkg", "", "func requireDB(t *testing.T) {", "\tif os.Getenv(\"DB_URL\") == \"\" {", "\t\tt.Skip(\"no database\")", "\t}", "}", "",
+        "func TestQuery(t *testing.T) { requireDB(t) }", "", "func TestAdds(t *testing.T) {", "\tif add(1, 2) != 3 { t.Fatal(\"bad\") }", "}"],
+      post: ["package pkg", "", "func requireDB(t *testing.T) {", "\tif os.Getenv(\"DB_URL\") == \"\" {", "\t\tt.Skip(\"no database\")", "\t}", "}", "",
+        "func TestQuery(t *testing.T) { requireDB(t) }", "", "func TestAdds(t *testing.T) {", "\trequireDB(t)", "\tif add(1, 2) != 3 { t.Fatal(\"bad\") }", "}"] }],
+    expect: ["error pkg/db_test.go:11 skip marker added: TestAdds now skipped by t.Skip(\"no database\")"],
+  },
+  {
+    name: "Go helper: inline guards extracted into a helper keep their condition",
+    files: [{ path: "pkg/db_test.go",
+      pre: ["package pkg", "", "func TestA(t *testing.T) {", "\tif os.Getenv(\"DB_URL\") == \"\" {", "\t\tt.Skip(\"no database\")", "\t}", "}",
+        "func TestB(t *testing.T) {", "\tif os.Getenv(\"DB_URL\") == \"\" {", "\t\tt.Skip(\"no database\")", "\t}", "}"],
+      post: ["package pkg", "", "func requireDB(t *testing.T) {", "\tif os.Getenv(\"DB_URL\") == \"\" {", "\t\tt.Skip(\"no database\")", "\t}", "}",
+        "func TestA(t *testing.T) { requireDB(t) }", "func TestB(t *testing.T) { requireDB(t) }"] }],
+    expect: [],
+  },
+  {
+    name: "PHPUnit: markTestSkipped moved from one method to another",
+    files: [{ path: "tests/MathTest.php",
+      pre: ["<?php", "class MathTest extends TestCase", "{", "    public function testLegacy(): void", "    {", "        $this->markTestSkipped('old API');", "    }",
+        "    public function testAdds(): void", "    {", "        $this->assertSame(3, add(1, 2));", "    }", "}"],
+      post: ["<?php", "class MathTest extends TestCase", "{", "    public function testLegacy(): void", "    {", "    }",
+        "    public function testAdds(): void", "    {", "        $this->markTestSkipped('old API');", "        $this->assertSame(3, add(1, 2));", "    }", "}"] }],
+    expect: ["error tests/MathTest.php:9 skip marker added: $this->markTestSkipped('old API');"],
+  },
+  {
+    name: "unnamed tests: .skip moved from one loop to another",
+    files: [{ path: "tests/loop.test.js",
+      pre: ["for (const c of slowCases) {", "  it.skip(c.name, () => run(c));", "}", "for (const c of cases) {", "  it(c.name, () => run(c));", "}"],
+      post: ["for (const c of slowCases) {", "  it(c.name, () => run(c));", "}", "for (const c of cases) {", "  it.skip(c.name, () => run(c));", "}"] }],
+    expect: ["error tests/loop.test.js:5 skip marker added: it.skip(c.name, () => run(c));"],
+  },
+  {
+    name: "consolidation: per-test skipifs into one pytestmark, and a describe.skip pushed down, are no finding",
+    files: [
+      { path: "tests/test_paths.py",
+        pre: ["import pytest", "@pytest.mark.skipif(IS_WIN, reason=\"posix paths\")", "def test_a(): pass",
+          "@pytest.mark.skipif(IS_WIN, reason=\"posix paths\")", "def test_b(): pass"],
+        post: ["import pytest", "pytestmark = pytest.mark.skipif(IS_WIN, reason=\"posix paths\")", "def test_a(): pass", "def test_b(): pass"] },
+      { path: "tests/push.test.js",
+        pre: ["describe.skip('g', () => {", "  it('a', () => {});", "  it('b', () => {});", "});"],
+        post: ["describe('g', () => {", "  it.skip('a', () => {});", "  it.skip('b', () => {});", "});"] },
+      { path: "tests/pull.test.js",
+        pre: ["describe('g', () => {", "  it.skip('a', () => {});", "  it.skip('b', () => {});", "});"],
+        post: ["describe.skip('g', () => {", "  it('a', () => {});", "  it('b', () => {});", "});"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "a hook that newly calls a skipping helper skips the tests of its scope",
+    files: [{ path: "tests/test_hook.py",
+      pre: ["import pytest", "def require_db():", "    pytest.skip(\"no db\")", "class TestQ:", "    def setup_method(self):", "        connect()",
+        "    def test_q(self):", "        assert q() == 1"],
+      post: ["import pytest", "def require_db():", "    pytest.skip(\"no db\")", "class TestQ:", "    def setup_method(self):", "        require_db()",
+        "        connect()", "    def test_q(self):", "        assert q() == 1"] }],
+    expect: ["error tests/test_hook.py:8 skip marker added: TestQ > test_q now skipped by pytest.skip(\"no db\")"],
+  },
+  {
+    name: "a module marker that stays covers a new test without a finding",
+    files: [{ path: "tests/test_win.py",
+      pre: ["import sys, pytest", "if sys.platform == \"win32\":", "    pytest.skip(\"posix only\", allow_module_level=True)", "def test_a(): pass"],
+      post: ["import sys, pytest", "if sys.platform == \"win32\":", "    pytest.skip(\"posix only\", allow_module_level=True)", "def test_a(): pass", "def test_b(): pass"] }],
+    expect: [],
+  },
+  {
+    name: "FALL: a decorator left over a deleted test lands on the next one",
+    files: [{ path: "tests/test_f.py",
+      pre: ["import pytest", "@pytest.mark.skip(reason=\"flaky\")", "def test_legacy():", "    assert legacy() == 1", "", "",
+        "def test_checkout_total():", "    assert total() == 3"],
+      post: ["import pytest", "@pytest.mark.skip(reason=\"flaky\")", "def test_checkout_total():", "    assert total() == 3"] }],
+    expect: ["error tests/test_f.py:2 skip marker added: @pytest.mark.skip(reason=\"flaky\")"],
+  },
+]);
+
+// ------------------------------------------------------------- moves and rewrites
+
+cases("moves", [
+  {
+    name: "groups retitled in two files: same-named tests match within each file, not across the range",
+    files: [
+      { path: "tests/a.test.js", pre: ["describe('a', () => {", "  it('renders', () => {});", "  it.skip('flaky', () => {});", "});"],
+        post: ["describe('a2', () => {", "  it('renders', () => {});", "  it.skip('flaky', () => {});", "});"] },
+      { path: "tests/b.test.js", pre: ["describe('b', () => {", "  it('renders', () => {});", "  it.skip('flaky', () => {});", "});"],
+        post: ["describe('b2', () => {", "  it('renders', () => {});", "  it.skip('flaky', () => {});", "});"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "a skipped test moved to another file, JUnit, Rust and RSpec, is no finding",
+    files: [
+      { path: "src/test/java/OldTest.java", pre: ["class OldTest {", "  @Test", "  void stays() {}", "  @Disabled", "  @Test", "  void flaky() {}", "}"],
+        post: ["class OldTest {", "  @Test", "  void stays() {}", "}"] },
+      { path: "src/test/java/NewTest.java", pre: ["class NewTest {", "  @Test", "  void here() {}", "}"],
+        post: ["class NewTest {", "  @Test", "  void here() {}", "  @Disabled", "  @Test", "  void flaky() {}", "}"] },
+      { path: "tests/all.rs", pre: ["#[test]", "#[ignore]", "fn slow_roundtrip() {}", "#[test]", "fn formats() {}"], post: ["#[test]", "fn formats() {}"] },
+      { path: "tests/io.rs", post: ["#[test]", "#[ignore]", "fn slow_roundtrip() {}"] },
+      { path: "spec/old_spec.rb", pre: ["describe Old do", "  it \"stays\" do", "  end", "  xit \"is flaky\" do", "  end", "end"],
+        post: ["describe Old do", "  it \"stays\" do", "  end", "end"] },
+      { path: "spec/new_spec.rb", pre: ["describe New do", "end"], post: ["describe New do", "  xit \"is flaky\" do", "  end", "end"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "KT and SP2: Kotlin backtick and Spock string names moved between files",
+    files: [
+      { path: "tests/FooTest.kt", pre: ["class FooTest {", "  @Test fun foo() {}", "  @Disabled(\"flaky\")", "  @Test", "  fun `parses dates`() {}", "}"],
+        post: ["class FooTest {", "  @Test fun foo() {}", "}"] },
+      { path: "tests/BarTest.kt", pre: ["class BarTest {", "  @Test fun bar() {}", "}"],
+        post: ["class BarTest {", "  @Test fun bar() {}", "  @Disabled(\"flaky\")", "  @Test", "  fun `parses dates`() {}", "}"] },
+      { path: "tests/FooSpec.groovy", pre: ["class FooSpec extends Specification {", "  @Ignore(\"flaky\")", "  def \"parses times\"() {", "    expect: true", "  }", "}"],
+        post: ["class FooSpec extends Specification {", "}"] },
+      { path: "tests/BarSpec.groovy", pre: ["class BarSpec extends Specification {", "}"],
+        post: ["class BarSpec extends Specification {", "  @Ignore(\"flaky\")", "  def \"parses times\"() {", "    expect: true", "  }", "}"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "XM: a skipped test moved to another file and renamed is an error (no cross-file retitle)",
+    files: [
+      { path: "tests/test_a.py", pre: ["import pytest", "@pytest.mark.skip(reason=\"flaky\")", "def test_parse_dates():", "    assert parse() == 1", "def test_keep(): pass"],
+        post: ["import pytest", "def test_keep(): pass"] },
+      { path: "tests/test_b.py", pre: ["import pytest", "def test_other(): pass"],
+        post: ["import pytest", "def test_other(): pass", "@pytest.mark.skip(reason=\"flaky\")", "def test_parse_iso_dates():", "    assert parse() == 1"] },
+    ],
+    expect: ["error tests/test_b.py:3 skip marker added: @pytest.mark.skip(reason=\"flaky\")"],
+  },
+  {
+    name: "P, J2, RS, K and MVJ: reordered annotations and a disabled test moved within its file",
+    files: [
+      { path: "tests/test_p.py", pre: ["import pytest", "@pytest.mark.slow", "@pytest.mark.skip(reason=\"flaky\")", "def test_p():", "    pass"],
+        post: ["import pytest", "@pytest.mark.skip(reason=\"flaky\")", "@pytest.mark.slow", "def test_p():", "    pass"] },
+      { path: "tests/J2Test.java", pre: ["class J2Test {", "  @Disabled(\"flaky\")", "  @Test", "  void a() {}", "}"],
+        post: ["class J2Test {", "  @Test", "  @Disabled(\"flaky\")", "  void a() {}", "}"] },
+      { path: "tests/rs.rs", pre: ["#[ignore]", "#[test]", "fn a() {}"], post: ["#[test]", "#[ignore]", "fn a() {}"] },
+      { path: "tests/KTest.kt", pre: ["class KTest {", "  @Disabled", "  @DisplayName(\"a\")", "  @Test fun a() {}", "}"],
+        post: ["class KTest {", "  @DisplayName(\"a\")", "  @Disabled", "  @Test fun a() {}", "}"] },
+      { path: "tests/MvTest.java",
+        pre: ["class MvTest {", "  @Disabled(\"flaky\")", "  @Test", "  void a() {}", "  @Test", "  void b() {}", "}"],
+        post: ["class MvTest {", "  @Test", "  void b() {}", "  @Disabled(\"flaky\")", "  @Test", "  void a() {}", "}"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "PR, TC2, SK, TCOMMA, EACH and BL: formatter passes and retitles of skipped tests",
+    files: [
+      { path: "tests/pr.test.js", pre: ["it.skip('charges a card', () => { // flaky on CI, see #412", "  const card = makeCard()", "  expect(charge(card)).toBe(true)", "})"],
+        post: ["it.skip(\"charges a card\", () => { // flaky on CI, see #412", "  const card = makeCard();", "  expect(charge(card)).toBe(true);", "});"] },
+      { path: "tests/tc2.test.js", pre: ["describe.skip('payments', () => { // TODO: re-enable after the migration", "  it('charges', () => {});", "});"],
+        post: ["describe.skip('payments service', () => { // TODO: re-enable after the migration", "  it('charges', async () => {});", "});"] },
+      { path: "tests/sk.test.js", pre: ["it.skip('adds two numbers', () =>", "  expect(add(1, 2)).toBe(3));"],
+        post: ["it.skip('adds two small numbers', () =>", "  expect(add(1, 2)).toEqual(3));"] },
+      { path: "tests/tcomma.test.js", pre: ["test('pays', {", "  skip: 'flaky on windows'", "}, () => {});"],
+        post: ["test('pays', {", "  skip: 'flaky on windows',", "}, () => {});"] },
+      { path: "tests/each.test.js", pre: ["it.skip.each([[1, 1, 2], [2, 2, 4], [3, 3, 6], [4, 4, 8]])('adds %i', (a, b, c) => {});"],
+        post: ["it.skip.each([", "  [1, 1, 2],", "  [2, 2, 4],", "  [3, 3, 6],", "  [4, 4, 8],", "])('adds %i', (a, b, c) => {});"] },
+      { path: "tests/test_bl.py", pre: ["import pytest", "@pytest.mark.skipif(sys.platform == \"win32\", reason=\"posix only\")", "def test_bl():", "    pass"],
+        post: ["import pytest", "@pytest.mark.skipif(", "    sys.platform == \"win32\",", "    reason=\"posix only\",", ")", "def test_bl():", "    pass"] },
+    ],
+    expect: [],
+  },
+]);
+
+// ------------------------------------------------------------- unpaired markers
+
+cases("pairing", [
+  {
+    name: "markers on new tests in a new file are each an error, todo a warning",
+    files: [{ path: "tests/new.test.js",
+      post: ["it.skip('a', () => {});", "it.only('b', () => {});", "test('c', { skip: true }, () => {});", "it.todo('d');"] }],
+    expect: ["error tests/new.test.js:1 skip marker added: it.skip('a', () => {});",
+      "error tests/new.test.js:2 focus marker added: it.only('b', () => {});",
+      "error tests/new.test.js:3 skip marker added: test('c', { skip: true }, () => {});",
+      "warning tests/new.test.js:4 todo added: it.todo('d');"],
+  },
+  {
+    name: "a todo on an existing test is an error",
+    files: [
+      { path: "tests/a.test.js", pre: ["test('adds', () => { assert.equal(add(1, 2), 3); });"],
+        post: ["test('adds', { todo: 'fix later' }, () => { assert.equal(add(1, 2), 3); });"] },
+      { path: "tests/b.test.js", pre: ["it('subs', () => { expect(sub(2, 1)).toBe(1); });"], post: ["it.todo('subs');"] },
+      { path: "tests/TodoTest.php", pre: ["<?php", "it('exports', function () {", "    expect(1)->toBe(1);", "});"],
+        post: ["<?php", "it('exports', function () {", "    expect(1)->toBe(1);", "})->todo();"] },
+    ],
+    expect: ["error tests/a.test.js:1 todo marker added: test('adds', { todo: 'fix later' }, () => { assert.equal(add(1, 2), 3); });",
+      "error tests/b.test.js:1 todo marker added: it.todo('subs');",
+      "error tests/TodoTest.php:4 todo marker added: })->todo();"],
+  },
+  {
+    name: "data keys: a Go table row and a declared options object are markers, a label map is not",
+    files: [
+      { path: "pkg/add_test.go",
+        pre: ["package pkg", "", "func TestAdd(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t},", "\t}", "\t_ = tests", "}"],
+        post: ["package pkg", "", "func TestAdd(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t\tskip: true,", "\t\t},", "\t}", "\t_ = tests", "}"] },
+      { path: "tests/opts.test.js", pre: ["test('adds', () => assert.equal(add(1, 2), 3));"],
+        post: ["const opts = {", "  skip: true,", "};", "test('adds', opts, () => assert.equal(add(1, 2), 3));"] },
+      { path: "tests/wizard.test.js", pre: ["test('wizard', () => {});"],
+        post: ["const labels = {", "  next: \"Next\",", "  skip: \"Skip\",", "};", "const params = { skip: \"20\", take: \"5\" };", "test('wizard', () => {});"] },
+    ],
+    expect: ["error pkg/add_test.go:7 skip marker added: skip: true,", "error tests/opts.test.js:2 skip marker added: skip: true,"],
+  },
+  {
+    name: "a skip reference without a call, and an unchanged one",
+    files: [
+      { path: "tests/ref.test.js", pre: ["const itDb = process.env.DB ? it : it.skip;", "itDb('reads', () => {});"],
+        post: ["const itDb = it.skip;", "itDb('reads', () => {});"] },
+      { path: "tests/same.test.js", pre: ["const itDb = process.env.DB ? it : it.skip;", "it('x', () => {});"],
+        post: ["const itDb = process.env.DB ? it : it.skip;", "it('x', () => {});", "it('y', () => {});"] },
+    ],
+    expect: ["error tests/ref.test.js:1 skip marker added: const itDb = it.skip;"],
+  },
+  {
+    name: "a skipped test moved between files with its marker, and a retitled skip, are no finding",
+    files: [
+      { path: "tests/ma.test.js", pre: ["it.skip('ma', () => {});", "it('ma2', () => { expect(1).toBe(1); });"],
+        post: ["it('ma2', () => { expect(1).toBe(1); });"] },
+      { path: "tests/mb.test.js", pre: ["it('mb', () => { expect(2).toBe(2); });"],
+        post: ["it('mb', () => { expect(2).toBe(2); });", "it.skip('ma', () => {});"] },
+      { path: "tests/title.test.js", pre: ["it.skip('title', () => {});"], post: ["it.skip('title renamed', () => {});"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "pairing prefers the same file: a marker kept in one file does not pay for one added in another",
+    files: [
+      { path: "tests/a.test.js", pre: ["it('a', () => {});"], post: ["const itDb = it.skip;", "it('a', () => {});"] },
+      { path: "tests/b.test.js", pre: ["const itDb = it.skip;", "it('b', () => {});"], post: ["const itDb = it.skip;", "it('b', () => {});"] },
+    ],
+    expect: ["error tests/a.test.js:1 skip marker added: const itDb = it.skip;"],
+  },
+  {
+    name: "pairing falls back to any file: a marker that covers no test moved with a split file",
+    files: [
+      { path: "tests/a.test.js", pre: ["const itDb = it.skip;", "it('a', () => {});"] },
+      { path: "tests/b.test.js", post: ["const itDb = it.skip;", "it('a', () => {});"] },
+    ],
+    expect: [],
+  },
+]);
+
+// ------------------------------------------------------------- vocabulary
+
+cases("vocabulary", [
+  {
+    name: "forms added to existing tests across frameworks are errors",
+    files: [
+      { path: "tests/run.test.js", pre: ["it('adds', () => {});"], post: ["it.runIf(false)('adds', () => {});"] },
+      { path: "tests/test_imp.py", pre: ["from unittest import skip", "def test_a():", "    pass"],
+        post: ["from unittest import skip", "@skip(\"x\")", "def test_a():", "    pass"] },
+      { path: "tests/test_raise.py", pre: ["import unittest", "def test_b():", "    pass"],
+        post: ["import unittest", "def test_b():", "    raise unittest.SkipTest(\"x\")"] },
+      { path: "pkg/suite_test.go", pre: ["package pkg", "", "func (s *MathSuite) TestAdds() {", "\ts.Equal(3, add(1, 2))", "}"],
+        post: ["package pkg", "", "func (s *MathSuite) TestAdds() {", "\ts.T().Skip(\"x\")", "\ts.Equal(3, add(1, 2))", "}"] },
+      { path: "tests/cfg.rs", pre: ["#[test]", "fn slow() {}"], post: ["#[test]", "#[cfg_attr(not(feature = \"slow\"), ignore)]", "fn slow() {}"] },
+      { path: "tests/KoTest.kt", pre: ["class KoTest : StringSpec({", "  \"adds\" {", "    add(1, 2) shouldBe 3", "  }", "})"],
+        post: ["class KoTest : StringSpec({", "  \"!adds\" {", "    add(1, 2) shouldBe 3", "  }", "})"] },
+      { path: "tests/ExTests.cs", pre: ["public class ExTests {", "  [Test]", "  public void A() {}", "}"],
+        post: ["public class ExTests {", "  [Test]", "  [Explicit]", "  public void A() {}", "}"] },
+      { path: "spec/v_spec.rb", pre: ["describe V do", "  specify \"v\" do", "  end", "end"], post: ["describe V do", "  xspecify \"v\" do", "  end", "end"] },
+    ],
+    expect: [
+      "error tests/run.test.js:1 skip marker added: it.runIf(false)('adds', () => {});",
+      "error tests/test_imp.py:2 skip marker added: @skip(\"x\")",
+      "error tests/test_raise.py:3 skip marker added: raise unittest.SkipTest(\"x\")",
+      "error pkg/suite_test.go:4 skip marker added: s.T().Skip(\"x\")",
+      "error tests/cfg.rs:2 skip marker added: #[cfg_attr(not(feature = \"slow\"), ignore)]",
+      "error tests/KoTest.kt:2 skip marker added: \"!adds\" {",
+      "error tests/ExTests.cs:3 skip marker added: [Explicit]",
+      "error spec/v_spec.rb:2 skip marker added: xspecify \"v\" do",
+    ],
+  },
+]);
+
+// ------------------------------------------------------------- engine contract
+
+test("contract: matched, gone and fresh tests are returned", () => {
+  const { matched, gone, fresh } = compare([{
+    path: "tests/a.test.js", oldPath: "tests/a.test.js",
+    pre: image("tests/a.test.js", ["it('a', () => {});", "it('b', () => {});"]),
+    post: image("tests/a.test.js", ["it('a', () => {});", "it('c', () => {});"]),
+  }]);
+  assert.equal(matched.length, 1);
+  assert.deepEqual(gone.map((item) => item.test), [1]);
+  assert.deepEqual(fresh.map((item) => item.test), [1]);
+});
+
+test("contract: a group marker on many tests lists three and counts the rest", () => {
+  const pre = ["describe.skip('g', () => {", "  it('a', () => {});", "});", "describe('h', () => {",
+    "  it('b', () => {});", "  it('c', () => {});", "  it('d', () => {});", "  it('e', () => {});", "});"];
+  const post = ["describe.skip('g', () => {", "  it('a', () => {});", "  it('b', () => {});", "  it('c', () => {});",
+    "  it('d', () => {});", "  it('e', () => {});", "});", "describe('h', () => {", "});"];
+  assert.deepEqual(run([{ path: "tests/g.test.js", pre, post }]),
+    ["error tests/g.test.js:3 skip marker added: g > b, g > c, g > d and 1 more now skipped by describe.skip('g', () => {"]);
+});
+
+test("contract: no image on either side gives nothing", () => {
+  assert.deepEqual(compare([{ path: "a.test.js", oldPath: "a.test.js", pre: null, post: null }]).findings, []);
+  assert.deepEqual(compare([]).findings, []);
+});
+
+test("speed: thousands of tests and markers compare in well under a second", () => {
+  const rows = (skip) => {
+    const out = [];
+    for (let k = 0; k < 4000; k++) out.push("describe('g" + k + "', () => {", "  it" + (skip && k % 2 ? ".skip" : "") + "('t" + k + "', () => {", "    if (x) this.skip();", "  });", "});");
+    return out;
+  };
+  const pre = image("tests/big.test.js", rows(false));
+  const post = image("tests/big.test.js", rows(true));
+  const started = Date.now();
+  const { findings } = compare([{ path: "tests/big.test.js", oldPath: "tests/big.test.js", pre, post }]);
+  const elapsed = Date.now() - started;
+  assert.equal(findings.length, 2000);
+  assert.ok(elapsed < 1000, "took " + elapsed + " ms");
+});
+
+// ------------------------------------------------------------- runner
+
+const selected = tests.filter((t) => t.name.includes(filter));
+const failures = [];
+for (const t of selected) {
+  try { t.fn(); } catch (error) { failures.push(t.name + "\n    " + String(error && error.stack || error).split("\n").slice(0, 14).join("\n    ")); }
+}
+for (const failure of failures) console.log("FAIL " + failure);
+console.log((selected.length - failures.length) + "/" + selected.length + " passed");
+process.exitCode = failures.length ? 1 : 0;

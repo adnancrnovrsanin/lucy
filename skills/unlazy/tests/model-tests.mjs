@@ -400,6 +400,22 @@ cases("js", [
   },
 ]);
 
+cases("js", [
+  {
+    // Stage 6: the line rules reported a marked tagged template; the model
+    // keeps it as a marker with no declaration owner, which rule 3 pairs.
+    name: "a marked tagged template with no call after it is a marker with no owner; an unmarked one is nothing",
+    path: "tests/tagged.test.js",
+    lines: [
+      "describe.skip`tagged ${1}`;",
+      "it.only`focused`;",
+      "describe`plain`;",
+      "test.each`a | b`('rows %s', () => {});",
+    ],
+    markers: ["skip/reference 1 none", "focus/reference 2 none"],
+  },
+]);
+
 // ------------------------------------------------------------- Python
 
 cases("python", [
@@ -955,6 +971,21 @@ cases("php", [
     ],
     markers: ["skip/call 4 adds", "skip/call 5 subs", "skip/call 6 muls if fn()=>PHP_OS_FAMILY===\"Windows\"", "skip/call 7 divs if skipOnWindows()",
       "focus/call 8 mods", "todo/call 9 pows"],
+  },
+  {
+    // Stage 5: a chained ->skip( whose argument is not a string is a
+    // condition (spec, Conditions), whatever its shape; a count stays none.
+    name: "Pest: a chained ->skip(condition) of any shape is conditional, a chained count is not a marker",
+    path: "tests/Feature/OsTest.php",
+    lines: [
+      "<?php",
+      "it('runs', function () {",
+      "    expect(1)->toBe(1);",
+      "})->skip(PHP_OS_FAMILY === 'Windows');",
+      "test('waits', fn () => 1)->skip(getenv('CI'), 'slow on CI');",
+      "test('counts', fn () => 1)->skip(10);",
+    ],
+    markers: ["skip/call 4 runs if PHP_OS_FAMILY===\"Windows\"", "skip/call 5 waits if getenv(\"CI\")"],
   },
 ]);
 

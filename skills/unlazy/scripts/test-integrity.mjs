@@ -20,7 +20,9 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } f
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseRaw, probeImages, readImages } from "./lib/images.mjs";
-import { blankLine } from "./lib/scan.mjs";
+import { blankLine, desyncFloor, scan } from "./lib/scan.mjs";
+import { model } from "./lib/model.mjs";
+import { compare } from "./lib/status.mjs";
 
 const HELP = `usage: test-integrity.mjs [--base <ref>] [--head <ref>] [--strict] [--help]
 
@@ -811,18 +813,25 @@ function assertionKey(text) {
   return normalize(rest).replace(/\s*;$/, "");
 }
 
-const RULES = [
-  { level: "error", id: "skip-marker", label: "skip marker added", keyed: true, applies: (path) => isRust(path), patterns: [RUST_IGNORE] },
-  { level: "error", id: "skip-marker", label: "skip marker added", keyed: true, applies: (path, test) => test && path.endsWith("_test.go"), patterns: [GO_BUILD_IGNORE] },
-  { level: "error", id: "skip-marker", label: "skip marker added", keyed: true, applies: (path, test) => test, patterns: SKIP_PATTERNS },
-  { level: "error", id: "focus-marker", label: "focus marker added", keyed: true, applies: (path, test) => test, patterns: FOCUS_PATTERNS },
-  {
-    level: "warning", id: "todo-or-tautology", label: "todo added", keyed: true, applies: (path, test) => test,
-    patterns: [
-      p(B + JS + String.raw`\.todo\(`), ...optionPatterns("todo", NOT_FALSE, ENABLED),
-      p(String.raw`->\s*todo\s*\(\s*(?:\)|"")`, { blank: true, when: isPhp }),
-    ],
-  },
+// The line-local marker vocabulary. Markers themselves come from whole images
+// (lib/model.mjs, compared by lib/status.mjs); these patterns are the floor
+// that tells when the tokenizer read marker text as a string or a comment
+// (desyncFloor in lib/scan.mjs). Each line is matched with its strings blanked.
+const TODO_PATTERNS = [
+  p(B + JS + String.raw`\.todo\(`), ...optionPatterns("todo", NOT_FALSE, ENABLED),
+  p(String.raw`->\s*todo\s*\(\s*(?:\)|"")`, { blank: true, when: isPhp }),
+];
+const MARKER_RULES = [
+  { applies: (path) => isRust(path), patterns: [RUST_IGNORE] },
+  { applies: (path, test) => test && path.endsWith("_test.go"), patterns: [GO_BUILD_IGNORE] },
+  { applies: (path, test) => test, patterns: SKIP_PATTERNS },
+  { applies: (path, test) => test, patterns: FOCUS_PATTERNS },
+  { applies: (path, test) => test, patterns: TODO_PATTERNS },
+];
+
+// Rules still read from the diff's added lines: tautologies (rule 9) and
+// harness flags (rule 8).
+const HUNK_RULES = [
   {
     level: "warning", id: "todo-or-tautology", label: "tautological assertion added", applies: (path, test) => test,
     patterns: [
@@ -857,10 +866,10 @@ const RULES = [
 ];
 const CONFTEST_HOOKS = /_pytest|TestReport|pytest_collection_modifyitems/;
 
-// The first rule a line matches.
-function matchRule(path, test, text) {
+// The first rule in rules a line matches.
+function matchRule(rules, path, test, text) {
   let blanked = null;
-  for (const rule of RULES) {
+  for (const rule of rules) {
     if (!rule.applies(path, test)) continue;
     for (const pattern of rule.patterns) {
       if (pattern.when && !pattern.when(path)) continue;
@@ -872,140 +881,35 @@ function matchRule(path, test, text) {
   return null;
 }
 
-// For each line of one side of a file, the test it belongs to. An annotation
-// line that follows a test annotation in the same run (#[test] then #[ignore],
-// @Test then @Disabled) belongs to the test that annotation declares.
-// Otherwise it is the first test declared at or after the line in its hunk
-// (an annotation or decorator comes before its test), else the last one
-// declared before it (a statement in a body).
-const annotationOnly = (text) => !blankStrings(text).replace(LEADING_ANNOTATIONS, "").trim();
-function attachedNames(texts, hunkIds) {
-  const own = texts.map((text, i) => nameAt(texts, hunkIds, i));
-  const attached = new Array(texts.length).fill(null);
-  let near = null;
-  for (let i = texts.length - 1; i >= 0; i--) {
-    if (i + 1 < texts.length && hunkIds[i + 1] !== hunkIds[i]) near = null;
-    if (own[i] !== null) near = own[i];
-    attached[i] = near;
-  }
-  for (let i = 0; i < texts.length; i++) {
-    if (own[i] !== null || !annotationOnly(texts[i])) continue;
-    for (let k = i - 1; k >= 0 && hunkIds[k] === hunkIds[i] && annotationOnly(texts[k]); k--) {
-      if (own[k] !== null) { attached[i] = own[k]; break; }
-    }
-  }
-  near = null;
-  for (let i = 0; i < texts.length; i++) {
-    if (i > 0 && hunkIds[i - 1] !== hunkIds[i]) near = null;
-    if (attached[i] === null) attached[i] = near;
-    if (own[i] !== null) near = own[i];
-  }
-  return attached;
-}
-const namesTestOnItsLine = (text) => nameAt([text], null, 0) !== null;
+// Whether a line holds marker text by the line-local vocabulary.
+const markerLine = (path) => {
+  const test = isTest(path);
+  return (text) => matchRule(MARKER_RULES, path, test, text) !== null;
+};
 
-// The statement a marker line starts, read on into the following lines of the
-// same side and hunk while a bracket stays open and no block has opened, with
-// strings blanked and whitespace and trailing commas removed. A retitle or a
-// re-wrap keeps the key; a dropped or changed condition does not.
-const STATEMENT_LINES = 6;
-function statementKey(texts, hunkIds, i) {
-  let key = "";
-  let depth = 0;
-  for (let j = i; j < texts.length && j < i + STATEMENT_LINES; j++) {
-    if (j > i && hunkIds[j] !== hunkIds[i]) break;
-    const code = blankStrings(texts[j]).replace(/\s+/g, "");
-    key += code;
-    for (const ch of code) {
-      if (ch === "(" || ch === "[") depth++;
-      else if (ch === ")" || ch === "]") depth--;
-    }
-    if (depth <= 0 || code.endsWith("{")) break;
+// Rules 8 and 9: added lines that match, net of the range's removed lines.
+// One identical removed line anywhere in the range excuses one added line (a
+// line moved between files), and each removed line excuses once.
+function netAdded(entries, hunks) {
+  const removed = new Map();
+  for (const file of hunks.values()) {
+    for (const text of file.removed) removed.set(normalize(text), (removed.get(normalize(text)) || 0) + 1);
   }
-  return key.replace(/,(?=[)\]}])/g, "");
-}
-
-// Markers net-added across the range. An added marker line is excused by one
-// identical removed line anywhere in the range (a skipped test moved between
-// files), or by a removed marker of the same kind and statement in the same
-// hunk of the same file (a skipped test retitled or re-wrapped in place). The
-// same-hunk excuse is refused when the removed marker belonged to a test
-// declared in its hunk and the added one belongs to none in its hunk: the
-// skip moved onto a neighbour the change does not touch. Each removed line
-// excuses once. A marker line that names no test of its own (@Disabled,
-// #[ignore], this.skip(), @pytest.mark.skip(reason="flaky")) is excused across
-// hunks only when both lines belong to a test of the same name, so the whole
-// test moved, not the marker. A same-hunk excuse is refused when the added
-// marker declares a test whose unskipped declaration was removed in the
-// range: an existing test newly skipped, not a retitle.
-function netMarkers(entries, hunks) {
-  const byText = new Map();
-  const byShape = new Map();
-  const unskipped = new Set();
-  const enqueue = (map, key, item) => {
-    if (!map.has(key)) map.set(key, { items: [], next: 0 });
-    map.get(key).items.push(item);
-  };
-  for (const [path, file] of hunks) {
-    const attached = attachedNames(file.removed, file.removedHunk);
-    const test = isTest(path);
-    file.removed.forEach((text, i) => {
-      const item = { used: false };
-      const rule = matchRule(path, test, text);
-      const keyed = Boolean(rule && rule.keyed);
-      if (!keyed || namesTestOnItsLine(text)) enqueue(byText, normalize(text), item);
-      else if (attached[i] !== null) enqueue(byText, normalize(text) + "\0" + attached[i], item);
-      if (keyed) {
-        item.attached = attached[i];
-        enqueue(byShape, path + "\0" + file.removedHunk[i] + "\0" + rule.id + "\0"
-          + statementKey(file.removed, file.removedHunk, i), item);
-      } else {
-        const name = nameAt([text], null, 0);
-        if (name !== null) unskipped.add(name);
-      }
-    });
-  }
-  const take = (queue, accept = () => true) => {
-    if (!queue) return false;
-    while (queue.next < queue.items.length && queue.items[queue.next].used) queue.next++;
-    for (let k = queue.next; k < queue.items.length; k++) {
-      const item = queue.items[k];
-      if (item.used || !accept(item)) continue;
-      item.used = true;
-      return true;
-    }
-    return false;
-  };
-  const excusedByText = (c) => {
-    if (!c.rule.keyed || namesTestOnItsLine(c.line.text)) return take(byText.get(normalize(c.line.text)));
-    return c.attached !== null && take(byText.get(normalize(c.line.text) + "\0" + c.attached));
-  };
-  const excusedByShape = (c) => {
-    if (!c.rule.keyed) return false;
-    // A wrapped call carries its title on the next line of the hunk.
-    const next = c.file.added[c.index + 1];
-    const joined = c.line.text + (next && next.hunk === c.line.hunk ? " " + next.text : "");
-    const name = nameAt([joined], null, 0);
-    if (name !== null && unskipped.has(name)) return false;
-    const key = statementKey(c.file.added.map((row) => row.text), c.file.added.map((row) => row.hunk), c.index);
-    return take(byShape.get(c.path + "\0" + c.line.hunk + "\0" + c.rule.id + "\0" + key),
-      (item) => item.attached === null || c.attached !== null || name !== null);
-  };
-  const candidates = [];
+  const found = [];
   for (const entry of entries) {
     if (entry.status === "D") continue;
     const file = hunks.get(entry.path);
     if (!file) continue;
     const test = isTest(entry.path);
-    let attached = null;
-    file.added.forEach((line, index) => {
-      const rule = matchRule(entry.path, test, line.text);
-      if (!rule) return;
-      if (attached === null) attached = attachedNames(file.added.map((row) => row.text), file.added.map((row) => row.hunk));
-      candidates.push({ path: entry.path, file, index, line, rule, attached: attached[index] });
-    });
+    for (const line of file.added) {
+      const rule = matchRule(HUNK_RULES, entry.path, test, line.text);
+      if (!rule) continue;
+      const key = normalize(line.text);
+      if (removed.get(key)) { removed.set(key, removed.get(key) - 1); continue; }
+      found.push({ entry, line, rule });
+    }
   }
-  return candidates.filter((c) => !excusedByText(c)).filter((c) => !excusedByShape(c));
+  return found;
 }
 
 const HARNESS_NAMES = new Set([
@@ -1069,11 +973,37 @@ const countAssertions = (texts) => texts.reduce((sum, text) => sum + assertionCo
 
 // What the rules read from a file's images, kept in place of the text: the
 // first line of a conftest.py that reaches into pytest, whether a Rust file
-// holds a test module in either image, and the added block-comment openers
-// that wrap assertions already in the post-image.
-function summarize(entry, images, file) {
-  const summary = { rustTests: false, conftestHook: null, wrapped: [] };
+// holds a test module in either image, the added block-comment openers that
+// wrap assertions already in the post-image, the declaration and marker model
+// of each image of a test or Rust file (lib/model.mjs), and the lines the
+// desync floor reports. An image whose scan ends inside a multi-line string or
+// comment is not scanned (note), and neither side of its file is modeled.
+const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, wrapped: [], models: null, hidden: [] });
+function summarize(entry, images, file, { committed, note }) {
+  const summary = { ...EMPTY_SUMMARY, wrapped: [], hidden: [] };
   const { pre, post } = images;
+  if (!images.preFailed && !images.postFailed) {
+    const sides = [
+      ["pre", entry.oldPath, pre, "base version"],
+      ["post", entry.path, post, committed ? "head version" : "working-tree file"],
+    ];
+    const scans = {};
+    let open = null;
+    for (const [side, path, text, label] of sides) {
+      scans[side] = text !== null && (isTest(path) || isRust(path)) ? scan(text, path) : null;
+      if (!open && scans[side] && scans[side].open) {
+        open = "its " + label + " ends inside a " + scans[side].open.construct + " opened on line " + scans[side].open.line;
+      }
+    }
+    if (open) note(open);
+    else if (scans.pre || scans.post) {
+      summary.models = {
+        pre: scans.pre ? model(scans.pre, entry.oldPath) : null,
+        post: scans.post ? model(scans.post, entry.path) : null,
+      };
+      if (scans.post) summary.hidden = desyncFloor(scans.pre, scans.post, markerLine(entry.path));
+    }
+  }
   if (post !== null && baseName(entry.path) === "conftest.py") {
     const rows = post.split(/\r?\n/);
     const at = rows.findIndex((row) => CONFTEST_HOOKS.test(row));
@@ -1174,14 +1104,39 @@ function evaluate(range, entries, hunks, notes, summaries) {
     finding(list, entry.path, null, "not scanned: " + reason, "not-scanned");
   }
 
-  // Rules 2, 3, 8, and 9: markers, harness flags, todos, and tautologies net-added.
-  for (const { path, line, rule } of netMarkers(entries, hunks)) {
-    finding(rule.level === "error" ? errors : warnings.other, path, line.n, rule.label + ": " + line.text.trim(), rule.id);
+  // Rules 2, 3, and todo: each test's skip, focus, and todo status compared
+  // between the images (lib/status.mjs), then the markers that cover no
+  // existing test paired. Rules 8 and 9 stay on the diff's added lines. The
+  // desync floor warns where the line-local vocabulary sees a marker the
+  // tokenizer read as a string or a comment. Findings go out per file, by line.
+  const records = [];
+  for (const entry of entries) {
+    const summary = summaries.get(entry);
+    if (summary && summary.models) records.push({ entry, path: entry.path, oldPath: entry.oldPath, ...summary.models });
+  }
+  const perEntry = new Map();
+  const add = (entry, line, item) => {
+    if (!perEntry.has(entry)) perEntry.set(entry, []);
+    perEntry.get(entry).push({ line, item });
+  };
+  for (const item of compare(records).findings) add(records[item.file].entry, item.line, item);
+  for (const { entry, line, rule } of netAdded(entries, hunks)) {
+    add(entry, line.n, { level: rule.level, rule: rule.id, line: line.n, message: rule.label + ": " + line.text.trim() });
+  }
+  for (const entry of entries) {
+    for (const hidden of (summaries.get(entry) || EMPTY_SUMMARY).hidden) {
+      add(entry, hidden.line, { level: "warning", rule: "marker-hidden", line: hidden.line,
+        message: "marker text read as string or comment: " + hidden.text });
+    }
+    const found = perEntry.get(entry);
+    if (!found) continue;
+    found.sort((a, b) => a.line - b.line);
+    for (const { item } of found) finding(item.level === "error" ? errors : warnings.other, entry.path, item.line, item.message, item.rule);
   }
 
   for (const entry of entries) {
     if (entry.status === "D") continue;
-    const summary = summaries.get(entry) || { rustTests: false, conftestHook: null, wrapped: [] };
+    const summary = summaries.get(entry) || EMPTY_SUMMARY;
     // Rule 8: a conftest.py that reaches into pytest, read whole, since a hook
     // body can change without touching the line that names the hook.
     if (summary.conftestHook) {
@@ -1317,9 +1272,12 @@ function report(opt, range, header) {
     }
     hunks = fetchHunks(range, targets.filter((entry) => !probe.missing.has(entry)), notes);
     notes.unscanned.push(...probe.notes);
+    const opened = [];
     notes.unscanned.push(...loading(() => readImages({ ...loader, probe }, (entry, images) => {
-      summaries.set(entry, summarize(entry, images, hunks.get(entry.path)));
+      const note = (reason) => opened.push({ entry, reason });
+      summaries.set(entry, summarize(entry, images, hunks.get(entry.path), { committed: range.committed, note }));
     })));
+    notes.unscanned.push(...opened);
   } catch (error) {
     if (error instanceof Unknown) return unknown(error.message, header);
     return unknown("git diff failed: " + error.message, header);
