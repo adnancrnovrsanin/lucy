@@ -64,6 +64,8 @@ A green suite can hide a test that was deleted or skipped. With the base branch 
 node "<this skill's directory>/../unlazy/scripts/test-integrity.mjs" --base <base-branch>
 ```
 
+Pass `origin/<base-branch>` instead when no local `<base-branch>` exists or the local one is behind `origin/<base-branch>`: a missing ref gives `INTEGRITY UNKNOWN`, and a stale local base widens the range to commits that are not this work's.
+
 It compares the work against the merge base, uncommitted and untracked files included, and changes nothing. Read its output:
 
 - `INTEGRITY CLEAN` with no warnings: add nothing.

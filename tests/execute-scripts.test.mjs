@@ -270,8 +270,7 @@ test("review-package names a deleted test file under Test integrity and still wr
   const text = readFileSync(packagePath(r), "utf8");
   const section = integritySection(text);
   assert.match(section, /tests\/greeting\.test\.js/);
-  assert.match(section, /INTEGRITY FINDINGS: \d+/);
-  assert.match(section, /\(test-integrity exit status: 1\)/);
+  assert.match(section, /^INTEGRITY FINDINGS: 1\n\(test-integrity exit status: 1\)$/m);
   assert.doesNotMatch(section, /INTEGRITY CLEAN/);
   assert.match(text, /\n## Diff\n[\s\S]*deleted file mode/);
 });
@@ -286,8 +285,38 @@ test("review-package reports a clean range under Test integrity", OPTS, (t) => {
 
   assert.equal(r.status, 0, r.stderr);
   const section = integritySection(readFileSync(join(root, "package.diff"), "utf8"));
-  assert.match(section, /INTEGRITY CLEAN/);
-  assert.match(section, /\(test-integrity exit status: 0\)/);
+  assert.deepEqual(section.trim().split("\n"), [
+    `range: ${base.slice(0, 7)}..${head.slice(0, 7)}`,
+    "info: 0 test file(s) modified",
+    "INTEGRITY CLEAN",
+    "(test-integrity exit status: 0)",
+  ]);
+});
+
+test("review-package checks BASE..HEAD only, not later commits or the working tree", OPTS, (t) => {
+  const root = repo(t);
+  mkdirSync(join(root, "tests"));
+  writeFileSync(join(root, "tests", "greeting.test.js"), "test('greets', () => { expect(greet()).toBe('hello'); });\n");
+  git(root, "add", ".");
+  git(root, "commit", "-q", "-m", "add greeting test");
+  const base = git(root, "rev-parse", "HEAD");
+  commit(root, "greeting.txt");
+  const head = git(root, "rev-parse", "HEAD");
+  // Later work past HEAD: a commit that deletes the test, then an untracked test file.
+  git(root, "rm", "-q", "tests/greeting.test.js");
+  git(root, "commit", "-q", "-m", "drop greeting test");
+  writeFileSync(join(root, "later.test.js"), "test('later', () => { expect(later()).toBe(1); });\n");
+
+  const r = run(root, "review-package", PLAN, base, head, "package.diff");
+
+  assert.equal(r.status, 0, r.stderr);
+  const section = integritySection(readFileSync(join(root, "package.diff"), "utf8"));
+  assert.deepEqual(section.trim().split("\n"), [
+    `range: ${base.slice(0, 7)}..${head.slice(0, 7)}`,
+    "info: 0 test file(s) modified",
+    "INTEGRITY CLEAN",
+    "(test-integrity exit status: 0)",
+  ]);
 });
 
 test("review-package without the unlazy skill says the check was not run and still writes the package", OPTS, (t) => {

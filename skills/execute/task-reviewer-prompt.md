@@ -45,6 +45,8 @@ Subagent (general-purpose):
     mid-function, and say so in your report. Do not re-run git commands.
     If the diff file is missing, fetch the diff yourself:
     `git diff --stat [BASE_SHA]..[HEAD_SHA]` and `git diff [BASE_SHA]..[HEAD_SHA]`.
+    You then have no Test integrity section: say in your report that the
+    test integrity check did not run.
     Do not crawl the broader codebase. Inspect code outside the diff only
     to evaluate a concrete risk you can name: one focused check per named
     risk, and name both the risk and what you checked in your report.
@@ -137,7 +139,8 @@ Subagent (general-purpose):
       test file deleted, a skip or focus marker added, an assertion
       commented out) is Important unless the brief asks for that change.
       Weigh each warning against the diff and report the ones that
-      weaken a test. If the section says it was not run, say so.
+      weaken a test. If the section says it was not run, or the package
+      has no Test integrity section, say so.
 
     **Structure:**
     - Does each file have one clear responsibility with a well-defined interface?

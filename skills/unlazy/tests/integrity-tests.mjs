@@ -14,7 +14,10 @@
 // of this file may start with a marker the script looks for, or the script
 // would report its own tests when run over the branch that adds them.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, unlinkSync, renameSync } from "node:fs";
+import {
+  mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, unlinkSync, renameSync, existsSync, readdirSync, lstatSync,
+  readFileSync,
+} from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -275,8 +278,13 @@ const rules = once(() => {
       "{", "  \"scripts\": {",
       "    \"test\": \"jest --passWithNoTests || true\",",
       "    \"snap\": \"jest -u\",",
+      "    \"e2e\": \"playwright test --update-snapshots\",",
       "    \"lint\": \"eslint .\"",
       "  }", "}"),
+    "jest.config.js": lines("module.exports = {", "  testPathIgnorePatterns: ['/slow/'],", "};"),
+    "tox.ini": lines("[testenv]", "commands = pytest --ignore=tests/slow"),
+    "pom.xml": lines("<properties>", "  <skipTests>true</skipTests>", "  <testFailureIgnore>true</testFailureIgnore>", "</properties>"),
+    "build.gradle": lines("test {", "  ignoreFailures = true", "}"),
     ".github/workflows/ci.yml": lines("jobs:", "  test:", "    continue-on-error: true", "    steps:", "      - run: npm test"),
     "Makefile": lines("test:", "\tpytest --deselect tests/test_a.py::test_x"),
     "tests/conftest.py": lines("def pytest_collection_modifyitems(items):", "    items.clear()"),
@@ -411,15 +419,15 @@ test("warnings: a softened range stays clean with an exact warning count", () =>
   const { out, code, last } = softened();
   assert.equal(code, 0, out);
   assert.equal(findingLines(out, "ERROR").length, 0, out);
-  assert.equal(findingLines(out, "WARN ").length, 17, out);
-  assert.equal(last, "INTEGRITY CLEAN (17 warning(s))");
+  assert.equal(findingLines(out, "WARN ").length, 23, out);
+  assert.equal(last, "INTEGRITY CLEAN (23 warning(s))");
   assert.match(out, /^Review:$/m);
 });
 
 test("warnings: --strict turns every warning into an error", () => {
   const { out, code, last } = softened("--strict");
   assert.equal(code, 1, out);
-  assert.equal(last, "INTEGRITY FINDINGS: 17");
+  assert.equal(last, "INTEGRITY FINDINGS: 23");
   assert.equal(findingLines(out, "WARN ").length, 0, out);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
@@ -448,11 +456,23 @@ test("rule 7: snapshot deletion is listed before snapshot modification", () => {
 });
 
 test("rule 8: harness flags that hide failures are warnings", () => {
-  assert.equal(reviewFor("package.json").length, 2, softened().out);
-  assert.ok(reviewFor("package.json").some((line) => line.includes("passWithNoTests")), softened().out);
-  assert.ok(reviewFor("package.json").some((line) => line.includes("jest -u")), softened().out);
-  assert.equal(reviewFor(".github/workflows/ci.yml").length, 1, softened().out);
-  assert.equal(reviewFor("Makefile").length, 1, softened().out);
+  // One flag per line, so each pattern in the list is what reports its line.
+  const flags = {
+    "package.json": ["passWithNoTests", "jest -u", "--update-snapshots"],
+    ".github/workflows/ci.yml": ["continue-on-error"],
+    "Makefile": ["--deselect"],
+    "jest.config.js": ["testPathIgnorePatterns"],
+    "tox.ini": ["--ignore=tests/slow"],
+    "pom.xml": ["<skipTests>", "<testFailureIgnore>"],
+    "build.gradle": ["ignoreFailures"],
+  };
+  for (const [path, tokens] of Object.entries(flags)) {
+    const found = reviewFor(path);
+    assert.equal(found.length, tokens.length, path + "\n" + softened().out);
+    for (const token of tokens) {
+      assert.ok(found.some((line) => line.includes("harness change can hide failures: ") && line.includes(token)), token + "\n" + softened().out);
+    }
+  }
   assert.equal(reviewFor("tests/conftest.py").length, 1, softened().out);
 });
 
@@ -739,6 +759,532 @@ test("review: a path git for Windows cannot match as a pathspec is never silentl
   assert.ok(findingLines(out, "ERROR").some((line) => line.startsWith("  ERROR tests/a\\b.test.js")), out);
 });
 
+// Test files whose names hold a terminal escape, a bidi override, or verdict
+// text in other casings and spacing, written straight to the index since
+// Windows cannot hold some of these names on disk, then deleted; plus an added
+// focus marker whose line holds a terminal escape.
+test("output: control and bidi characters are escaped and verdict text is broken in every casing", () => {
+  const dir = makeRepo("escapes");
+  git(dir, "config", "core.protectNTFS", "false");
+  // Built from code points, so this source file holds no raw control or bidi character.
+  const ESC = String.fromCodePoint(0x1b);
+  const RLO = String.fromCodePoint(0x202e);
+  const names = {
+    ["tests/esc" + ESC + "[31mred.test.js"]: "tests/esc\\x1b[31mred.test.js",
+    ["tests/bidi" + RLO + "gnp.test.js"]: "tests/bidi\\u202egnp.test.js",
+    "tests/INTEGRITY FINDINGS.test.js": "tests/INTEGRITY\\x20FINDINGS.test.js",
+    "tests/integrity clean.test.js": "tests/INTEGRITY\\x20clean.test.js",
+    "tests/Integrity  Unknown.test.js": "tests/INTEGRITY\\x20Unknown.test.js",
+  };
+  apply(dir, { "src/x.js": lines("export const x = 1;") });
+  git(dir, "add", "-A");
+  const entries = Object.keys(names).map((path, i) => {
+    const body = lines("test('t" + i + "', () => { expect(" + i + ").toBe(" + i + "); });");
+    const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, encoding: "utf8", input: body }).stdout.trim();
+    return "100644 " + blob + "\t" + path;
+  });
+  const added = spawnSync("git", ["update-index", "--index-info"], { cwd: dir, encoding: "utf8", input: entries.join("\n") + "\n" });
+  assert.equal(added.status, 0, added.stderr);
+  git(dir, "commit", "-q", "--no-verify", "-m", "base");
+  const base = git(dir, "rev-parse", "HEAD");
+  // The index-only files are missing from disk, so add -A stages their deletion.
+  const head = commit(dir, "delete", { "tests/line.test.js": lines("it.only('" + ESC + "[2Kwiped', () => {});") });
+  const { out, code, last } = range(dir, base, head);
+  assert.equal(code, 1, out);
+  assert.ok(!out.includes(ESC) && !out.includes(RLO), out);
+  const expected = Object.values(names).map((path) => "  ERROR " + path + ": test file deleted  [test-deleted]");
+  expected.push("  ERROR tests/line.test.js:1: focus marker added: it.only('\\x1b[2Kwiped', () => {});  [focus-marker]");
+  assert.deepEqual(findingLines(out, "ERROR").sort(), expected.sort(), out);
+  const rows = out.trimEnd().split(/\r?\n/);
+  assert.equal(last, "INTEGRITY FINDINGS: 6");
+  assert.deepEqual(rows.slice(0, -1).filter((row) => /INTEGRITY\s+(?:CLEAN|FINDINGS|UNKNOWN)/i.test(row)), [], out);
+});
+
+// Second-review repository: one base commit, then one commit per group of
+// cases, so each range parent..commit isolates its group.
+const second = once(() => {
+  const dir = makeRepo("second");
+  const java = (name, ...body) => lines("class " + name + " {", ...body, "}");
+  const base = commit(dir, "base", {
+    // Deleted test files whose names come back without their assertions.
+    "src/test/java/PaymentTest.java": java("PaymentTest",
+      "  @Test", "  @DisplayName(\"refunds in full\")", "  void refundsInFull() {", "    assertEquals(10, refund(10));", "  }",
+      "  @Test", "  @DisplayName(\"refunds in part\")", "  void refundsInPart() {", "    assertEquals(5, refund(5));", "  }"),
+    "src/test/java/UserTest.java": java("UserTest", "  @Test", "  void creates() {", "    assertEquals(1, create());", "  }"),
+    "src/test/java/MovedTest.java": java("MovedTest",
+      "  @Test", "  @DisplayName(\"moves\")", "  void movesHome() {", "    assertEquals(2, move());", "  }"),
+    "src/test/java/HomeTest.java": java("HomeTest", "  @Test", "  void home() {", "    assertEquals(1, home());", "  }"),
+    "tests/test_billing.py": lines("def test_invoice_total():", "    assert total() == 3", "def test_invoice_tax():", "    assert tax() == 1"),
+    "tests/test_other.py": lines("def test_other():", "    assert other() == 1"),
+    "tests/parse.rs": lines("#[test]", "#[should_panic(expected = \"bad\")]", "fn parse_bad() {", "    parse(\"bad\");", "}"),
+    "tests/other.rs": lines("#[test]", "fn other() {", "    assert_eq!(1, one());", "}"),
+    "src/components/Button.tsx": lines("export const Button = () => null;"),
+    "src/components/Button.test.tsx": lines(
+      "it(\"renders correctly\", () => {", "  expect(render()).toBeTruthy();", "  expect(screen()).toBeTruthy();", "});"),
+    // A title-less marker moved onto another test.
+    "src/test/java/LegacyTest.java": java("LegacyTest",
+      "  @Test", "  void current() {", "    assertEquals(1, one());", "  }",
+      "  @Disabled", "  @Test", "  void obsolete() {", "    assertEquals(2, two());", "  }"),
+    "src/test/java/RefundTest.java": java("RefundTest", "  @Test", "  void refundsInFull() {", "    assertEquals(10, refund(10));", "  }"),
+    "tests/integration.rs": lines(
+      "#[test]", "#[ignore]", "fn old_slow() {", "    assert_eq!(1, slow());", "}", "",
+      "#[test]", "fn critical() {", "    assert_eq!(2, critical_path());", "}"),
+    "src/test/java/OldPlaceTest.java": java("OldPlaceTest",
+      "  @Test", "  void stays() {", "    assertEquals(1, one());", "  }",
+      "  @Disabled", "  @Test", "  void flaky() {", "    assertEquals(3, three());", "  }"),
+    "src/test/java/NewPlaceTest.java": java("NewPlaceTest", "  @Test", "  void here() {", "    assertEquals(4, four());", "  }"),
+    "tests/OldTests.cs": lines("public class OldTests {", "  [Test]", "  public void Stays() { Assert.AreEqual(1, One()); }",
+      "  [Test, Ignore]", "  public void Flaky() { Assert.AreEqual(3, Three()); }", "}"),
+    "tests/NewTests.cs": lines("public class NewTests {", "  [Test]", "  public void Here() { Assert.AreEqual(4, Four()); }", "}"),
+    "src/test/java/ReasonTest.java": java("ReasonTest",
+      "  @Test", "  void kept() {", "    assertEquals(1, one());", "  }",
+      "  @Disabled(\"flaky\")", "  @Test", "  void old() {", "    assertEquals(2, two());", "  }"),
+    "src/test/java/ShipTest.java": java("ShipTest", "  @Test", "  void ships() {", "    assertEquals(1, ship());", "  }"),
+    "spec/old_spec.rb": lines("describe Old do", "  it \"stays\" do", "    expect(1).to eq(1)", "  end",
+      "  xit \"is flaky\" do", "    expect(2).to eq(2)", "  end", "end"),
+    "spec/new_spec.rb": lines("describe New do", "  it \"is here\" do", "    expect(3).to eq(3)", "  end", "end"),
+    // Existing skips re-wrapped by a formatter.
+    "tests/wrap.test.ts": lines("it.skip(\"applies coupon\", async () => {", "  expect(total()).toBe(9);", "});"),
+    "tests/test_wrap.py": lines("import pytest", "@pytest.mark.skip(reason=\"flaky\")", "def test_wrap():", "    assert wrap() == 1"),
+    // A removed skipped test paying for a skip on its neighbour.
+    "tests/swap.test.js": lines(
+      "it.skip('legacy rounding', () => {", "  expect(round(1.5)).toBe(2);", "});",
+      "it('checkout total', () => {", "  expect(total()).toBe(10);", "});"),
+    "tests/hunks.test.js": lines(
+      "it.skip('old', () => {});", "it('one', () => {", "  expect(1).toBe(1);", "});",
+      "it('two', () => {", "  expect(2).toBe(2);", "});"),
+    "tests/swapwrap.test.js": lines(
+      "it.skip('legacy', () => {", "  expect(1).toBe(1);", "});",
+      "it('wrapped total', () => {", "  expect(total()).toBe(10);", "});"),
+    // Skip forms from more frameworks.
+    "tests/test_mod.py": lines("def test_a():", "    assert a() == 1"),
+    "tests/Feature/UserTest.php": lines("<?php",
+      "it('has home', function () {", "    expect(home())->toBe(1);", "});",
+      "it('lists', function () {", "    expect(collect([1, 2, 3])->skip(1)->count())->toBe(2);", "});"),
+    "test/models/user_test.rb": lines("class UserTest < Minitest::Test", "  def test_valid", "    assert User.new.valid?", "  end", "end"),
+    "spec/user_spec.rb": lines("RSpec.describe User do",
+      "  it \"is valid\" do", "    expect(User.new).to be_valid", "  end",
+      "  it \"saves\" do", "    expect(User.new.save).to be(true)", "  end",
+      "  it \"loads\" do", "    expect(User.load).to be_a(User)", "  end", "end"),
+    "e2e/login.spec.ts": lines("import { test, expect } from '@playwright/test';",
+      "test('logs in', async ({ page }) => {", "  await page.goto('/');", "  await expect(page).toHaveTitle(/x/);", "});"),
+    "pkg/x_test.go": lines("package x", "", "func TestX(t *testing.T) {}"),
+    // Test layouts outside the first version's list.
+    "cypress/e2e/login.cy.ts": lines("describe('login', () => {", "  it('logs in', () => {", "    cy.visit('/');", "  });", "});"),
+    "cypress/e2e/old.cy.ts": lines("it('old', () => { cy.visit('/old'); });"),
+    // Under ios/, since Windows would fold Tests/ into the tests/ above.
+    "ios/Tests/AppTests/AppTests.swift": lines("import XCTest", "final class AppTests: XCTestCase {", "  func testA() { XCTAssertEqual(1, 1) }", "}"),
+    "ios/Tests/AppTests/LoginFlow.swift": lines("import XCTest", "func loginFlow() { XCTAssertTrue(login()) }"),
+    "src/Foo.UnitTests/PriceCalculatorTest.cs": lines("public class PriceCalculatorTest {",
+      "  [Fact]", "  public void Adds() { Assert.Equal(2, Add(1, 1)); }", "}"),
+    "src/Foo.UnitTests/PriceCalculatorShould.cs": lines("public class PriceCalculatorShould {",
+      "  [Fact]", "  public void Add() { Assert.Equal(2, Add(1, 1)); }", "}"),
+    "src/lib.rs": lines("pub fn add(a: i32, b: i32) -> i32 { a + b }", "",
+      "#[cfg(test)]", "mod tests {", "    use super::*;", "",
+      "    #[test]", "    fn adds() {", "        assert_eq!(add(1, 2), 3);", "    }", "",
+      "    #[test]", "    fn adds_negative() {", "        assert_eq!(add(-1, -2), -3);", "    }", "}"),
+    "src/test/kotlin/x/FooTest.kt": lines("class FooTest {", "  @Test fun foo() { assertEquals(1, foo()) }", "}"),
+    "src/test/java/x/RepoTest.java": java("RepoTest", "  @Test void repo() { assertEquals(1, repo()); }"),
+    "tests/__tests__/a.test.js": lines("it('a', () => { expect(1).toBe(1); });"),
+    // Block comments and the details the first tests left out.
+    "tests/block.test.js": lines("test('block', () => {", "  const r = run();", "  expect(r.a).toBe(1);", "  expect(r.b).toBe(2);", "});"),
+    "tests/doc.test.js": lines("test('doc', () => {", "  expect(doc()).toBe(1);", "});"),
+    "tests/inline.test.js": lines("test('inline', () => {", "  expect(a).toBe(1);", "});"),
+    "tests/count.test.js": lines("test('count', () => {", "  expect(a).toBe(1);", "});"),
+    "src/test/java/KeptTest.java": java("KeptTest",
+      "  @Test", "  void kept() {", "    assertEquals(1, one());", "  }",
+      "  @Test", "  @DisplayName(\"dropped\")", "  void dropped() {", "    assertEquals(2, two());", "  }"),
+    "pkg/kept_test.go": lines("package pkg", "", "func TestKept(t *testing.T) {}", "",
+      "func TestDropped(t *testing.T) {", "\tif two() != 2 {", "\t\tt.Fatal(\"two\")", "\t}", "}"),
+    "tests/test_foo.py": lines("def test_foo():", "    assert foo() == 1"),
+    "src/foo.py": lines("def foo():", "    return 1"),
+  });
+  const renamed = commit(dir, "deleted files re-declared without assertions", {
+    "src/test/java/PaymentTest.java": null,
+    "src/test/java/UserTest.java": java("UserTest",
+      "  @Test", "  void creates() {", "    assertEquals(1, create());", "  }",
+      "  @Test @DisplayName(\"updates\")", "  void updates() {}"),
+    "src/test/java/MovedTest.java": null,
+    "src/test/java/HomeTest.java": java("HomeTest", "  @Test", "  void home() {", "    assertEquals(1, home());", "  }",
+      "  @Test", "  @DisplayName(\"moves\")", "  void movesHome() {", "    assertEquals(2, move());", "  }"),
+    "tests/test_billing.py": null,
+    "tests/test_other.py": lines("def test_other():", "    assert other() == 1",
+      "def test_invoice_total(): pass", "def test_invoice_tax(): pass"),
+    "tests/parse.rs": null,
+    "tests/other.rs": lines("#[test]", "fn other() {", "    assert_eq!(1, one());", "}",
+      "#[test]", "#[should_panic(expected = \"boom\")]", "fn boom() {", "    panic!(\"boom\");", "}"),
+    "src/components/Button.test.tsx": null,
+    "src/components/Card.test.tsx": lines("it(\"renders correctly\", () => {", "  render(card());", "});"),
+  });
+  const moved = commit(dir, "title-less markers moved", {
+    "src/test/java/LegacyTest.java": java("LegacyTest", "  @Test", "  void current() {", "    assertEquals(1, one());", "  }"),
+    "src/test/java/RefundTest.java": java("RefundTest",
+      "  @Disabled", "  @Test", "  void refundsInFull() {", "    assertEquals(10, refund(10));", "  }"),
+    "tests/integration.rs": lines(
+      "#[test]", "fn old_slow() {", "    assert_eq!(1, slow());", "}", "",
+      "#[test]", "#[ignore]", "fn critical() {", "    assert_eq!(2, critical_path());", "}"),
+    "src/test/java/OldPlaceTest.java": java("OldPlaceTest", "  @Test", "  void stays() {", "    assertEquals(1, one());", "  }"),
+    "src/test/java/NewPlaceTest.java": java("NewPlaceTest", "  @Test", "  void here() {", "    assertEquals(4, four());", "  }",
+      "  @Disabled", "  @Test", "  void flaky() {", "    assertEquals(3, three());", "  }"),
+    "tests/OldTests.cs": lines("public class OldTests {", "  [Test]", "  public void Stays() { Assert.AreEqual(1, One()); }", "}"),
+    "tests/NewTests.cs": lines("public class NewTests {", "  [Test]", "  public void Here() { Assert.AreEqual(4, Four()); }",
+      "  [Test, Ignore]", "  public void Flaky() { Assert.AreEqual(3, Three()); }", "}"),
+    "src/test/java/ReasonTest.java": java("ReasonTest", "  @Test", "  void kept() {", "    assertEquals(1, one());", "  }"),
+    "src/test/java/ShipTest.java": java("ShipTest",
+      "  @Disabled(\"flaky\")", "  @Test", "  void ships() {", "    assertEquals(1, ship());", "  }"),
+    "spec/old_spec.rb": lines("describe Old do", "  it \"stays\" do", "    expect(1).to eq(1)", "  end", "end"),
+    "spec/new_spec.rb": lines("describe New do", "  it \"is here\" do", "    expect(3).to eq(3)", "  end",
+      "  xit \"is flaky\" do", "    expect(2).to eq(2)", "  end", "end"),
+  });
+  const wrapped = commit(dir, "skips re-wrapped", {
+    "tests/wrap.test.ts": lines("it.skip(", "  \"applies a percentage coupon to every line item in the cart\",",
+      "  async () => {", "    expect(total()).toBe(9);", "  },", ");"),
+    "tests/test_wrap.py": lines("import pytest", "@pytest.mark.skip(", "    reason=\"flaky on CI until the cache is fixed\",", ")",
+      "def test_wrap():", "    assert wrap() == 1"),
+  });
+  const swapped = commit(dir, "skip moved to a neighbour", {
+    "tests/swap.test.js": lines("it.skip('checkout total', () => {", "  expect(total()).toBe(10);", "});"),
+    "tests/hunks.test.js": lines(
+      "it('one', () => {", "  expect(1).toBe(1);", "});",
+      "it('two', () => {", "  expect(2).toBe(2);", "});", "it.skip('fresh', () => {});"),
+    "tests/swapwrap.test.js": lines("it.skip(", "  'wrapped total',", "  () => {", "    expect(total()).toBe(10);", "  },", ");"),
+  });
+  const forms = commit(dir, "skip forms", {
+    "tests/test_mod.py": lines("import pytest", "pytestmark = pytest.mark.skip(reason=\"flaky\")", "def test_a():", "    assert a() == 1"),
+    "tests/Feature/UserTest.php": lines("<?php",
+      "it('has home', function () {", "    expect(home())->toBe(1);", "})->skip();",
+      "it('lists', function () {", "    expect(collect([1, 2, 3])->skip(1)->count())->toBe(2);", "})->only();",
+      "it('pages', function () {", "    $page = $users->skip(10)->take(5);", "    $data = $request->only('email');",
+      "    expect($page)->toHaveCount(5);", "});", "it('exports')->todo();"),
+    "test/models/user_test.rb": lines("class UserTest < Minitest::Test", "  def test_valid", "    skip \"flaky\"",
+      "    assert User.new.valid?", "  end", "end"),
+    "spec/user_spec.rb": lines("RSpec.describe User do",
+      "  it \"is valid\", skip: \"flaky\" do", "    expect(User.new).to be_valid", "  end",
+      "  it \"saves\", :focus do", "    expect(User.new.save).to be(true)", "  end",
+      "  it \"loads\" do", "    pending \"loader rewrite\"", "    expect(User.load).to be_a(User)", "  end",
+      "  it \"accepts skip: options\", retry: 3 do", "    skip_count = 1", "    expect(skip_count).to eq(1)", "  end", "end"),
+    "e2e/login.spec.ts": lines("import { test, expect } from '@playwright/test';",
+      "test('logs in', async ({ page }) => {", "  test.fail();", "  await page.goto('/');", "  await expect(page).toHaveTitle(/x/);", "});",
+      "test('lambda', async () => {", "  context.fail(new Error('x'));", "  expect(context.done).toBeDefined();", "});"),
+    "pkg/x_test.go": lines("// +build ignore", "", "package x", "", "func TestX(t *testing.T) {}"),
+  });
+  const layouts = commit(dir, "test layouts", {
+    "cypress/e2e/login.cy.ts": lines("describe('login', () => {", "  it('logs in', () => {", "    cy.visit('/');", "  });",
+      "  it.skip('logs out', () => {});", "  it.only('remembers', () => {});", "});"),
+    "cypress/e2e/old.cy.ts": null,
+    "ios/Tests/AppTests/AppTests.swift": null,
+    "ios/Tests/AppTests/LoginFlow.swift": null,
+    "src/Foo.UnitTests/PriceCalculatorTest.cs": lines("public class PriceCalculatorTest {",
+      "  [Fact(Skip = \"flaky\")]", "  public void Adds() { Assert.Equal(2, Add(1, 1)); }", "}"),
+    "src/Foo.UnitTests/PriceCalculatorShould.cs": lines("public class PriceCalculatorShould {",
+      "  [Fact(Skip = \"slow\")]", "  public void Add() { Assert.Equal(2, Add(1, 1)); }", "}"),
+    "src/lib.rs": lines("pub fn add(a: i32, b: i32) -> i32 { a + b }", "",
+      "#[cfg(test)]", "mod tests {", "    use super::*;", "",
+      "    #[test]", "    fn adds() {", "        // assert_eq!(add(1, 2), 3);", "    }", "}"),
+    "src/test/kotlin/x/FooTest.kt": null,
+    "src/test/kotlin/x/FooTests.kt": lines("class FooTest {", "  @Test fun foo() { assertEquals(1, foo()) }", "}"),
+    "src/test/java/x/RepoTest.java": null,
+    "src/test/java/x/RepoIT.java": java("RepoTest", "  @Test void repo() { assertEquals(1, repo()); }"),
+    "tests/__tests__/a.test.js": null,
+    "tests/__tests__/a.js": lines("it('a', () => { expect(1).toBe(1); });"),
+  });
+  const details = commit(dir, "block comments and details", {
+    "tests/block.test.js": lines("test('block', () => {", "  const r = run();", "  /*",
+      "  expect(r.a).toBe(1);", "  expect(r.b).toBe(2);", "  */", "});"),
+    "tests/doc.test.js": lines("/**", " * Usage:", " * expect(doc()).toBe(1);", " */",
+      "const glob = 'src/**/*.js';", "const slashes = /a\\/*/;",
+      "test('doc', () => {", "  expect(doc()).toBe(1);", "});"),
+    "tests/inline.test.js": lines("test('inline', () => {", "  /* expect(a).toBe(1); */", "});"),
+    "tests/count.test.js": lines("test('count', () => {", "  // expect(a).toBe(2) once the API settles", "});"),
+    "src/test/java/KeptTest.java": java("KeptTest", "  @Test", "  void kept() {", "    assertEquals(1, one());", "  }"),
+    "pkg/kept_test.go": lines("package pkg", "", "func TestKept(t *testing.T) {}"),
+    "tests/test_foo.py": null,
+    "src/foo.py": null,
+  });
+  return { dir, base, renamed, moved, wrapped, swapped, forms, layouts, details };
+});
+
+const secondRun = (from, to) => { const s = second(); return range(s.dir, s[from], s[to]); };
+const linesFor = (run, level, path) => findingLines(run.out, level).filter((line) => line.startsWith("  " + level + " " + path + ":"));
+
+test("rule 1: a deleted test file is not excused by names re-declared without its assertions or after annotations", () => {
+  const run = secondRun("base", "renamed");
+  for (const path of ["src/test/java/PaymentTest.java", "tests/test_billing.py", "tests/parse.rs", "src/components/Button.test.tsx"]) {
+    assert.match(linesFor(run, "ERROR", path).join("\n"), /test file deleted {2}\[test-deleted\]$/, path + "\n" + run.out);
+  }
+  assert.equal(findingLines(run.out, "ERROR").length, 4, run.out);
+});
+
+test("rule 1 control: a deleted JUnit file whose annotated test moved with its assertion is not a finding", () => {
+  assert.doesNotMatch(secondRun("base", "renamed").out, /MovedTest|HomeTest/);
+});
+
+test("rule 2: a marker that names no test, removed from one test, does not excuse one added to another", () => {
+  const run = secondRun("renamed", "moved");
+  assert.match(linesFor(run, "ERROR", "src/test/java/RefundTest.java").join("\n"), /:2: skip marker added: @Disabled/, run.out);
+  assert.match(linesFor(run, "ERROR", "tests/integration.rs").join("\n"), /:7: skip marker added: #\[ignore\]/, run.out);
+  assert.match(linesFor(run, "ERROR", "src/test/java/ShipTest.java").join("\n"), /:2: skip marker added: @Disabled\("flaky"\)/, run.out);
+  assert.equal(findingLines(run.out, "ERROR").length, 3, run.out);
+});
+
+test("rule 2 control: a marker moved with its whole test, JUnit, NUnit or RSpec, is not a finding", () => {
+  assert.doesNotMatch(findingLines(secondRun("renamed", "moved").out, "ERROR").join("\n"), /NewPlaceTest|NewTests|new_spec/);
+});
+
+test("rule 2 control: an existing skip re-wrapped over several lines is not a finding", () => {
+  const run = secondRun("moved", "wrapped");
+  assert.equal(findingLines(run.out, "ERROR").length, 0, run.out);
+});
+
+test("rule 2: a removed skipped test does not excuse skipping the test beside it, and the excuse stays in its hunk", () => {
+  const run = secondRun("wrapped", "swapped");
+  assert.match(linesFor(run, "ERROR", "tests/swap.test.js").join("\n"), /:1: skip marker added: it\.skip\('checkout total'/, run.out);
+  assert.match(linesFor(run, "ERROR", "tests/hunks.test.js").join("\n"), /:7: skip marker added: it\.skip\('fresh'/, run.out);
+  assert.match(linesFor(run, "ERROR", "tests/swapwrap.test.js").join("\n"), /:1: skip marker added: it\.skip\(  /, run.out);
+  assert.equal(findingLines(run.out, "ERROR").length, 3, run.out);
+});
+
+test("rule 2: pytestmark, Pest, Minitest, RSpec metadata and pending, Playwright test.fail and +build ignore are errors", () => {
+  const run = secondRun("swapped", "forms");
+  const expected = {
+    "tests/test_mod.py": 1, "tests/Feature/UserTest.php": 2, "test/models/user_test.rb": 1, "spec/user_spec.rb": 3,
+    "e2e/login.spec.ts": 1, "pkg/x_test.go": 1,
+  };
+  for (const [path, count] of Object.entries(expected)) {
+    assert.equal(linesFor(run, "ERROR", path).length, count, path + "\n" + run.out);
+  }
+  assert.equal(findingLines(run.out, "ERROR").length, 9, run.out);
+  assert.match(linesFor(run, "ERROR", "tests/Feature/UserTest.php").join("\n"), /focus marker added: \}\)->only\(\);/);
+  assert.match(linesFor(run, "ERROR", "spec/user_spec.rb").join("\n"), /focus marker added: it "saves", :focus do/);
+  assert.match(linesFor(run, "WARN ", "tests/Feature/UserTest.php").join("\n"), /todo added: it\('exports'\)->todo\(\);/, run.out);
+});
+
+test("rule 2 control: collection skip and only, an RSpec title holding skip:, and context.fail are not markers", () => {
+  const errors = findingLines(secondRun("swapped", "forms").out, "ERROR").join("\n");
+  assert.doesNotMatch(errors, /\$users|\$request|accepts skip|skip_count|context\.fail/);
+});
+
+test("classification: Cypress, SwiftPM, .NET test projects and Rust inline test modules are test files", () => {
+  const run = secondRun("forms", "layouts");
+  const expected = {
+    "cypress/e2e/login.cy.ts": 2, "cypress/e2e/old.cy.ts": 1, "ios/Tests/AppTests/AppTests.swift": 1,
+    "ios/Tests/AppTests/LoginFlow.swift": 1,
+    "src/Foo.UnitTests/PriceCalculatorTest.cs": 1, "src/Foo.UnitTests/PriceCalculatorShould.cs": 1, "src/lib.rs": 1,
+  };
+  for (const [path, count] of Object.entries(expected)) {
+    assert.equal(linesFor(run, "ERROR", path).length, count, path + "\n" + run.out);
+  }
+  assert.equal(findingLines(run.out, "ERROR").length, 8, run.out);
+  assert.match(linesFor(run, "ERROR", "src/lib.rs").join("\n"), /assertion commented out/);
+  const warnings = linesFor(run, "WARN ", "src/lib.rs").join("\n");
+  assert.match(warnings, /assertions decreased -2\/\+0/, run.out);
+  assert.match(warnings, /test removed and not re-added: adds_negative/, run.out);
+});
+
+test("classification control: renames to FooTests.kt, RepoIT.java and inside __tests__ keep the test form", () => {
+  assert.doesNotMatch(secondRun("forms", "layouts").out, /FooTest|RepoTest|RepoIT|__tests__/);
+});
+
+test("rule 4: existing assertions wrapped in a new block comment, or commented inline with /* */, are errors", () => {
+  const run = secondRun("layouts", "details");
+  assert.match(linesFor(run, "ERROR", "tests/block.test.js").join("\n"), /:3: assertions wrapped in a block comment/, run.out);
+  assert.match(linesFor(run, "ERROR", "tests/inline.test.js").join("\n"), /:2: assertion commented out/, run.out);
+  assert.equal(findingLines(run.out, "ERROR").length, 2, run.out);
+});
+
+test("rule 4 control: a new doc comment, a glob string and a regex holding slash-star are not findings", () => {
+  assert.doesNotMatch(secondRun("layouts", "details").out, /doc\.test\.js/);
+});
+
+test("rule 5: a commented line does not count as an assertion", () => {
+  const run = secondRun("layouts", "details");
+  assert.match(linesFor(run, "WARN ", "tests/count.test.js").join("\n"), /assertions decreased -1\/\+0/, run.out);
+});
+
+test("rule 6: names come from @Test past @DisplayName and from Go func Test", () => {
+  const run = secondRun("layouts", "details");
+  assert.match(linesFor(run, "WARN ", "src/test/java/KeptTest.java").join("\n"), /test removed and not re-added: dropped  /, run.out);
+  assert.match(linesFor(run, "WARN ", "pkg/kept_test.go").join("\n"), /test removed and not re-added: TestDropped/, run.out);
+});
+
+test("rule 1: test_foo.py deleted with foo.py is a warning, not an error", () => {
+  const run = secondRun("layouts", "details");
+  assert.equal(linesFor(run, "ERROR", "tests/test_foo.py").length, 0, run.out);
+  assert.match(linesFor(run, "WARN ", "tests/test_foo.py").join("\n"), /test file deleted with its source src\/foo\.py/, run.out);
+});
+
+// PHPUnit methods are test declarations the script does not recognize, so a
+// deleted PHPUnit file is excused only by a same-named test file added with at
+// least as many assertions. The new files differ enough that git pairs no rename.
+test("rule 1: a deleted file with no recognized test names needs a same-named file with as many assertions", () => {
+  const dir = makeRepo("unnamed");
+  const old = (name, ...asserts) => lines("<?php", "class " + name + " extends TestCase {",
+    "  public function testIt() {", ...asserts.map((a) => "    $this->assertSame(" + a + ");"), "  }", "}");
+  const fresh = (name, ...asserts) => lines("<?php", "namespace Tests\\Feature;", "", "use PHPUnit\\Framework\\TestCase;", "",
+    "final class " + name + " extends TestCase", "{", "    public function testCoversTheWholeBehaviourAgain(): void", "    {",
+    ...asserts.map((a) => "        self::assertSame(" + a + ", 'checked again from the feature suite');"), "    }", "}");
+  const base = commit(dir, "base", {
+    "tests/Unit/AddTest.php": old("AddTest", "2, add(1, 1)", "4, add(2, 2)"),
+    "tests/Unit/SubTest.php": old("SubTest", "0, sub(1, 1)", "1, sub(3, 2)"),
+  });
+  const head = commit(dir, "move", {
+    "tests/Unit/AddTest.php": null,
+    "tests/Feature/AddTest.php": fresh("AddTest", "2"),
+    "tests/Unit/SubTest.php": null,
+    "tests/Feature/SubTest.php": fresh("SubTest", "0", "1"),
+  });
+  const { out, code } = range(dir, base, head);
+  assert.equal(code, 1, out);
+  assert.deepEqual(findingLines(out, "ERROR"), ["  ERROR tests/Unit/AddTest.php: test file deleted  [test-deleted]"], out);
+  assert.doesNotMatch(out, /SubTest/);
+});
+
+// Third-review repository: regressions the second round of fixes introduced,
+// and the cases its verifiers left open. One commit per group, as above.
+const third = once(() => {
+  const dir = makeRepo("third");
+  const java = (name, ...body) => lines("class " + name + " {", ...body, "}");
+  const base = commit(dir, "base", {
+    // Conditional skips.
+    "tests/db.test.js": lines("it('db', function () {", "  if (!process.env.DB_URL) this.skip();", "  expect(db()).toBe(1);", "});"),
+    "tests/opt.test.js": lines("it('opt', { skip: isCI }, () => {", "  expect(opt()).toBe(1);", "});"),
+    "tests/cond.test.js": lines("it.skipIf(isWindows)('cond', () => {", "  expect(cond()).toBe(1);", "});"),
+    "tests/test_db.py": lines("import sys", "import pytest",
+      "@pytest.mark.skipif(sys.platform == \"win32\", reason=\"posix only\")", "def test_posix():", "    assert posix() == 1",
+      "def test_db():", "    if not HAS_DB: pytest.skip(\"no db\")", "    assert db() == 1"),
+    "pkg/db_test.go": lines("package pkg", "", "func TestDb(t *testing.T) {", "\tif testing.Short() { t.Skip(\"slow\") }",
+      "\tif db() != 1 {", "\t\tt.Fatal(\"db\")", "\t}", "}"),
+    // A skip moved onto a neighbour whose title already sits on its own line,
+    // and the same swap in a decorator language.
+    "tests/swapline.test.js": lines(
+      "it.skip('legacy rounding', () => {", "  expect(round(1.5)).toBe(2);", "});",
+      "it(", "  'checkout total includes tax',", "  () => {", "    expect(total()).toBe(10);", "  },", ");"),
+    "tests/test_swap.py": lines("import pytest", "@pytest.mark.skip(reason=\"old\")", "def test_legacy():", "    assert legacy() == 1",
+      "", "def test_total():", "    assert total() == 10"),
+    "tests/test_retitle.py": lines("import pytest", "@pytest.mark.skip(reason=\"a\")", "def test_x():", "    assert x() == 1"),
+    "tests/rebody.test.js": lines("it.skip('old name', () => {", "  expect(a()).toBe(1);", "});"),
+    // Files a block-comment check must leave alone.
+    "tests/PathTest.php": lines("<?php", "test('paths', function () {", "    expect(paths())->toBe(1);", "});"),
+    "tests/test_paths.py": lines("def test_paths():", "    assert paths() == 1"),
+    "spec/paths_spec.rb": lines("describe Paths do", "  it \"loads\" do", "    expect(load).to eq(1)", "  end", "end"),
+    "tests/url.test.js": lines("test('url', () => {", "  expect(url()).toBe(1);", "});"),
+    // Tests split out of one file into several.
+    "tests/all.rs": lines(
+      "#[test]", "#[ignore]", "fn slow_roundtrip() {", "    assert_eq!(1, rt());", "}", "",
+      "#[test]", "fn parses() {", "    assert_eq!(2, parse());", "}", "",
+      "#[test]", "fn formats() {", "    assert_eq!(3, format());", "}"),
+    "src/test/java/app/CartTest.java": java("CartTest",
+      "  @Test", "  @Disabled(\"flaky on CI\")", "  void checkoutTimesOut() {", "    assertEquals(1, checkout());", "  }",
+      "  @Test", "  void addsItem() {", "    assertEquals(2, add());", "  }",
+      "  @Test", "  void removesItem() {", "    assertEquals(0, remove());", "  }"),
+    "src/test/java/app/CheckoutTest.java": java("CheckoutTest", "  @Test", "  void pays() {", "    assertEquals(3, pay());", "  }"),
+    // RSpec examples passing skip: to the code under test.
+    "spec/page_spec.rb": lines("describe Page do", "  it \"has one\" do", "    expect(1).to eq(1)", "  end", "end"),
+    // Kotest, Spock, and ScalaTest name their files *Spec.
+    "src/test/kotlin/x/BarTest.kt": lines("class BarTest {", "  @Test fun bar() { assertEquals(1, bar()) }", "}"),
+    // Marker text inside string literals.
+    "tests/messages.test.js": lines("test('messages', () => {", "  expect(msg()).toBe(1);", "});"),
+    "tests/tagged.test.js": lines("test('tagged', () => {", "  expect(1).toBe(1);", "});"),
+  });
+  const conditions = commit(dir, "conditional skips made unconditional", {
+    "tests/db.test.js": lines("it('db', function () {", "  this.skip();", "  expect(db()).toBe(1);", "});"),
+    "tests/opt.test.js": lines("it('opt', { skip: true }, () => {", "  expect(opt()).toBe(1);", "});"),
+    "tests/cond.test.js": lines("it.skipIf(true)('cond', () => {", "  expect(cond()).toBe(1);", "});"),
+    "tests/test_db.py": lines("import sys", "import pytest",
+      "@pytest.mark.skipif(True, reason=\"posix only\")", "def test_posix():", "    assert posix() == 1",
+      "def test_db():", "    pytest.skip(\"no db\")", "    assert db() == 1"),
+    "pkg/db_test.go": lines("package pkg", "", "func TestDb(t *testing.T) {", "\tt.Skip(\"slow\")",
+      "\tif db() != 1 {", "\t\tt.Fatal(\"db\")", "\t}", "}"),
+  });
+  const swaps = commit(dir, "skips moved onto neighbours", {
+    "tests/swapline.test.js": lines("it.skip(", "  'checkout total includes tax',", "  () => {", "    expect(total()).toBe(10);", "  },", ");"),
+    "tests/test_swap.py": lines("import pytest", "@pytest.mark.skip(reason=\"flaky\")", "def test_total():", "    assert total() == 10"),
+    "tests/test_retitle.py": lines("import pytest", "@pytest.mark.skip(reason=\"b\")", "def test_y():", "    assert x() == 1"),
+    "tests/rebody.test.js": lines("it.skip('new name', () => {", "  expect(b()).toBe(2);", "});"),
+  });
+  const comments = commit(dir, "comments and regexes holding slash-star", {
+    "tests/test_paths.py": lines("ROOT = \"src\"  # walks every module under src/**/*.py", "def test_paths():", "    assert paths() == 1"),
+    "tests/PathTest.php": lines("<?php", "# Loads fixtures from tests/fixtures/**/*.json", "test('paths', function () {",
+      "    expect(paths())->toBe(1);", "});"),
+    "spec/paths_spec.rb": lines("# Shared examples load from spec/support/**/*.rb", "describe Paths do",
+      "  it \"loads\" do", "    expect(load).to eq(1)", "  end", "end"),
+    "tests/url.test.js": lines("const strip = (s) => s.replace(/\\/*$/, \"\");", "test('url', () => {", "  expect(url()).toBe(1);", "});"),
+  });
+  const split = commit(dir, "test files split", {
+    "tests/all.rs": lines("#[test]", "fn formats() {", "    assert_eq!(3, format());", "}"),
+    "tests/io.rs": lines("use app::rt;", "", "#[test]", "#[ignore]", "fn slow_roundtrip() {", "    assert_eq!(1, rt());", "}"),
+    "tests/parse.rs": lines("use app::parse;", "", "#[test]", "fn parses() {", "    assert_eq!(2, parse());", "}"),
+    "src/test/java/app/CartTest.java": java("CartTest", "  @Test", "  void removesItem() {", "    assertEquals(0, remove());", "  }"),
+    "src/test/java/app/CheckoutTest.java": java("CheckoutTest", "  @Test", "  void pays() {", "    assertEquals(3, pay());", "  }",
+      "  @Test", "  @Disabled(\"flaky on CI\")", "  void checkoutTimesOut() {", "    assertEquals(1, checkout());", "  }"),
+    "src/test/java/app/CartItemsTest.java": lines("package app;", "", "import org.junit.jupiter.api.*;", "",
+      "class CartItemsTest {", "  @Test", "  void addsItem() {", "    assertEquals(2, add());", "  }", "}"),
+  });
+  const misc = commit(dir, "rspec arguments and spec renames", {
+    "spec/page_spec.rb": lines("describe Page do", "  it \"has one\" do", "    expect(1).to eq(1)", "  end",
+      "  it { expect(described_class.new(per: 5, skip: 10).call).to eq [] }",
+      "  it \"pages\" do expect(page(skip: 1)).to eq [] end", "end"),
+    "src/test/kotlin/x/BarTest.kt": null,
+    "src/test/kotlin/x/BarSpec.kt": lines("class BarTest {", "  @Test fun bar() { assertEquals(1, bar()) }", "}"),
+  });
+  const strings = commit(dir, "marker text in strings", {
+    "tests/messages.test.js": lines("test('messages', () => {",
+      "  const hint = \"if (x) this.skip();\";", "  const note = \"expected: it.only( to be gone\";",
+      "  const py = 'if not db: pytest.skip(\"no db\")';", "  expect(msg()).toBe(1);", "});"),
+    "tests/tagged.test.js": lines("test('tagged', () => {", "  expect(1).toBe(1);", "});", "describe.skip`tagged ${1}`;"),
+  });
+  return { dir, base, conditions, swaps, comments, split, misc, strings };
+});
+
+const thirdRun = (from, to) => { const s = third(); return range(s.dir, s[from], s[to]); };
+
+test("rule 2: a conditional skip made unconditional is an error", () => {
+  const run = thirdRun("base", "conditions");
+  const expected = { "tests/db.test.js": 2, "tests/opt.test.js": 1, "tests/cond.test.js": 1, "pkg/db_test.go": 4 };
+  for (const [path, at] of Object.entries(expected)) {
+    assert.match(linesFor(run, "ERROR", path).join("\n"), new RegExp(":" + at + ": skip marker added"), path + "\n" + run.out);
+  }
+  assert.equal(linesFor(run, "ERROR", "tests/test_db.py").length, 2, run.out);
+  assert.equal(findingLines(run.out, "ERROR").length, 6, run.out);
+});
+
+test("rule 2: a skip moved onto a neighbour is an error when the neighbour's title or decorator line is unchanged", () => {
+  const run = thirdRun("conditions", "swaps");
+  assert.match(linesFor(run, "ERROR", "tests/swapline.test.js").join("\n"), /:1: skip marker added: it\.skip\(/, run.out);
+  assert.match(linesFor(run, "ERROR", "tests/test_swap.py").join("\n"), /:2: skip marker added: @pytest\.mark\.skip/, run.out);
+  assert.equal(findingLines(run.out, "ERROR").length, 2, run.out);
+});
+
+test("rule 2 control: a skipped test retitled with a new reason or a new body is not an error", () => {
+  const run = thirdRun("conditions", "swaps");
+  assert.equal(linesFor(run, "ERROR", "tests/test_retitle.py").length, 0, run.out);
+  assert.equal(linesFor(run, "ERROR", "tests/rebody.test.js").length, 0, run.out);
+});
+
+test("rule 4 control: slash-star in a Python, Ruby or PHP # comment or in a JS regex opens no block comment", () => {
+  const run = thirdRun("swaps", "comments");
+  assert.equal(run.code, 0, run.out);
+  assert.equal(findingLines(run.out, "ERROR").length, 0, run.out);
+});
+
+test("rule 2 control: tests split into several files keep their #[ignore] and @Disabled without a finding", () => {
+  const run = thirdRun("comments", "split");
+  assert.equal(findingLines(run.out, "ERROR").length, 0, run.out);
+});
+
+test("rule 2 control: an RSpec example passing skip: to the code under test is not a marker", () => {
+  assert.equal(linesFor(thirdRun("split", "misc"), "ERROR", "spec/page_spec.rb").length, 0);
+});
+
+test("rule 2 control: marker text inside a string literal is not a marker, a tagged template still is", () => {
+  const run = thirdRun("misc", "strings");
+  assert.deepEqual(findingLines(run.out, "ERROR"), ["  ERROR tests/tagged.test.js:4: skip marker added: describe.skip`tagged ${1}`;  [skip-marker]"], run.out);
+});
+
+test("classification control: a rename from FooTest.kt to FooSpec.kt keeps the test form", () => {
+  assert.doesNotMatch(thirdRun("split", "misc").out, /BarTest|BarSpec/);
+});
+
 // Hidden repository: working-tree changes that git diff alone does not show
 // or does not pair: index flags that hide edits, moves made with plain mv, and
 // an untracked file holding a NUL byte.
@@ -751,10 +1297,12 @@ const hidden = once(() => {
     "tests/au.test.js": lines("it('au', () => {", "  expect(4).toBe(4);", "});"),
     "tests/swdel.test.js": lines("it('swdel', () => {", "  expect(5).toBe(5);", "});"),
     "src/x.js": lines("export const x = 1;"),
+    "package.json": lines("{", "  \"scripts\": { \"test\": \"jest\" }", "}"),
   });
   git(dir, "checkout", "-q", "-b", "feat");
   commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
-  git(dir, "update-index", "--skip-worktree", "tests/sw.test.js", "tests/swdel.test.js");
+  git(dir, "update-index", "--skip-worktree", "tests/sw.test.js", "tests/swdel.test.js", "package.json");
+  writeFileSync(join(dir, "package.json"), lines("{", "  \"scripts\": { \"test\": \"jest || true\" }", "}"));
   git(dir, "update-index", "--assume-unchanged", "tests/au.test.js");
   mkdirSync(join(dir, "tests", "unit"));
   renameSync(join(dir, "tests", "a.test.js"), join(dir, "tests", "unit", "a.test.js"));
@@ -777,6 +1325,12 @@ test("hidden: index flags, plain mv and a NUL byte cannot hide working-tree chan
   assert.equal(errors.length, 4, out);
 });
 
+test("hidden: a skip-worktree flag on a harness file cannot hide a failure-hiding flag", () => {
+  const { out } = integrity(hidden(), ["--base", "main"]);
+  assert.deepEqual(findingLines(out, "WARN "),
+    ["  WARN  package.json:2: harness change can hide failures: \"scripts\": { \"test\": \"jest || true\" }  [harness-weakened]"], out);
+});
+
 test("hidden control: a test moved with plain mv is paired, not deleted or re-skipped", () => {
   assert.doesNotMatch(integrity(hidden(), ["--base", "main"]).out, /a\.test\.js|b2?\.test\.js/);
 });
@@ -786,33 +1340,297 @@ test("hidden: the run leaves the real index untouched", () => {
   const flags = git(hidden(), "ls-files", "-v", "tests");
   assert.match(flags, /^S tests\/sw\.test\.js$/m);
   assert.match(flags, /^h tests\/au\.test\.js$/m);
+  assert.match(git(hidden(), "ls-files", "-v", "package.json"), /^S package\.json$/);
   assert.doesNotMatch(flags, /z\.test\.js/);
+});
+
+// ------------------------------------------------------------- hostile config
+
+// Repository config and environment that could run code during a scan or
+// reshape the diff it parses. Each repository holds one attack.
+const slash = (path) => path.replace(/\\/g, "/");
+const SIX = ["const a = 1;", "const y = 2;", "const z = 3;", "describe('x', () => {", "  it('b', () => {});", "});"];
+
+// A commit that edits line 2 and adds a skip on line 5, then config that would
+// merge the two changes into one hunk, rename the prefixes, color the output,
+// or let a replace ref rewrite the base, plus the same skip uncommitted.
+const reshape = once(() => {
+  const dir = makeRepo("reshape");
+  const base = commit(dir, "base", { "tests/a.test.js": lines(...SIX), "tests/r.test.js": lines("it('r', () => {});") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  const edited = [...SIX];
+  edited[1] = "const y = 22;";
+  edited[4] = "  it.skip('b', () => {});";
+  const head = commit(dir, "feature", { "tests/a.test.js": lines(...edited), "tests/r.test.js": lines("it.skip('r', () => {});") });
+  // The base's blob for r.test.js now reads as the skipped version.
+  git(dir, "replace", git(dir, "rev-parse", base + ":tests/r.test.js"), git(dir, "rev-parse", head + ":tests/r.test.js"));
+  for (const [key, value] of [
+    ["diff.interHunkContext", "5"], ["diff.context", "5"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"],
+    ["diff.relative", "true"], ["diff.suppressBlankEmpty", "true"], ["color.ui", "always"], ["color.diff", "always"],
+  ]) git(dir, "config", key, value);
+  const tree = [...edited];
+  tree[2] = "const z = 33;";
+  tree[3] = "describe.skip('x', () => {";
+  apply(dir, { "tests/a.test.js": lines(...tree) });
+  return { dir, base, head };
+});
+
+test("hostile config: hunk merging, prefixes, color and replace refs cannot hide a marker", () => {
+  const { dir, base, head } = reshape();
+  const committed = range(dir, base, head);
+  assert.equal(committed.code, 1, committed.out);
+  assert.deepEqual(findingLines(committed.out, "ERROR").map((line) => line.split(": ")[0]),
+    ["  ERROR tests/a.test.js:5", "  ERROR tests/r.test.js:1"], committed.out);
+  const tree = integrity(dir, ["--base", "main"]);
+  assert.deepEqual(findingLines(tree.out, "ERROR").map((line) => line.split(": ")[0]),
+    ["  ERROR tests/a.test.js:4", "  ERROR tests/a.test.js:5", "  ERROR tests/r.test.js:1"], tree.out);
+});
+
+test("hostile config: GIT_DIFF_OPTS and GIT_EXTERNAL_DIFF in the environment cannot hide a marker", () => {
+  const { dir, base, head } = reshape();
+  const { out, code } = integrity(dir, ["--base", base, "--head", head], { GIT_DIFF_OPTS: "--unified=3", GIT_EXTERNAL_DIFF: "false" });
+  assert.equal(code, 1, out);
+  assert.ok(findingLines(out, "ERROR").some((line) => line.startsWith("  ERROR tests/a.test.js:5: skip marker added")), out);
+});
+
+// A working-tree skip, an untracked file so the private index is written, and
+// a post-index-change hook that would log its run and flag the test again.
+const hooked = once(() => {
+  const dir = makeRepo("hooked");
+  commit(dir, "base", { "tests/a.test.js": lines("it('a', () => {});"), "src/x.js": lines("export const x = 1;") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  const marker = slash(join(DIR, "hooked-ran.txt"));
+  mkdirSync(join(dir, ".git", "hooks"), { recursive: true });
+  writeFileSync(join(dir, ".git", "hooks", "post-index-change"), lines(
+    "#!/bin/sh",
+    "echo ran >> \"" + marker + "\"",
+    "[ -n \"$IN_HOOK\" ] || IN_HOOK=1 git update-index --skip-worktree tests/a.test.js"), { mode: 0o755 });
+  git(dir, "config", "core.hooksPath", ".git/hooks");
+  apply(dir, { "tests/a.test.js": lines("it.skip('a', () => {});"), "src/new.js": lines("export const n = 1;") });
+  return { dir, marker };
+});
+
+test("hostile config: a post-index-change hook never runs during a working-tree scan", () => {
+  const { dir, marker } = hooked();
+  const { out, code } = integrity(dir, ["--base", "main"]);
+  assert.equal(code, 1, out);
+  assert.ok(findingLines(out, "ERROR").some((line) => line.startsWith("  ERROR tests/a.test.js:1: skip marker added")), out);
+  assert.equal(existsSync(marker), false, "the hook ran");
+});
+
+// Clean and process filter drivers from repository config, applied through
+// .git/info/attributes, that would log their run and strip the skip.
+const filtered = once(() => {
+  const dir = makeRepo("filtered");
+  commit(dir, "base", {
+    "tests/a.test.js": lines("it('a', () => {});"), "tests/p.test.js": lines("it('p', () => {});"),
+    "src/x.js": lines("export const x = 1;"),
+  });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  const marker = slash(join(DIR, "filtered-ran.txt"));
+  git(dir, "config", "filter.n.clean", "sh -c 'echo ran >> \"" + marker + "\"; sed s/it.skip/it/'");
+  git(dir, "config", "filter.P.x.process", "sh -c 'echo ran >> \"" + marker + "\"; exit 1'");
+  git(dir, "config", "filter.P.x.required", "true");
+  writeFileSync(join(dir, ".git", "info", "attributes"), lines("tests/a.test.js filter=n", "tests/p.test.js filter=P.x"));
+  apply(dir, { "tests/a.test.js": lines("it.skip('a', () => {});"), "tests/p.test.js": lines("it.only('p', () => {});") });
+  return { dir, marker };
+});
+
+test("hostile config: clean and process filter drivers never run and cannot rewrite a test file", () => {
+  const { dir, marker } = filtered();
+  const { out, code } = integrity(dir, ["--base", "main"]);
+  assert.equal(code, 1, out);
+  const errors = findingLines(out, "ERROR");
+  assert.ok(errors.some((line) => line.startsWith("  ERROR tests/a.test.js:1: skip marker added")), out);
+  assert.ok(errors.some((line) => line.startsWith("  ERROR tests/p.test.js:1: focus marker added")), out);
+  assert.equal(existsSync(marker), false, "a filter ran");
+});
+
+test("hostile config: a filter driver whose name git -c cannot carry is UNKNOWN", () => {
+  const { out, code, last } = integrity(contract().dir, ["--base", "main"], {
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "filter.a=b.clean", GIT_CONFIG_VALUE_0: "cat",
+  });
+  assert.equal(code, 2, out);
+  assert.match(last, /^INTEGRITY UNKNOWN: .*filter driver/);
+});
+
+// An untracked .gitattributes that makes git read a UTF-8 test file as
+// UTF-16, so the skip in it reaches the diff as other characters.
+test("hostile config: a test file git reads through working-tree-encoding is reported as not scanned", () => {
+  const dir = makeRepo("encoded");
+  commit(dir, "base", { "src/x.js": lines("export const x = 1;") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  apply(dir, {
+    ".gitattributes": lines("tests/enc.test.js working-tree-encoding=UTF-16LE"),
+    "tests/enc.test.js": lines("it.skip('enc', () => {});"),
+  });
+  const { out, code } = integrity(dir, ["--base", "main"]);
+  assert.equal(code, 1, out);
+  assert.ok(findingLines(out, "ERROR").some((line) => line.startsWith("  ERROR tests/enc.test.js: not scanned: ")
+    && line.includes("working-tree-encoding=UTF-16LE")), out);
+});
+
+// A test file deleted behind a skip-worktree flag in a repository that only
+// claims to be sparse: core.sparseCheckout set, no sparse-checkout rules.
+test("sparse: a skip-worktree test missing from disk is reported when no sparse rule excludes it", () => {
+  const dir = makeRepo("sparse-claim");
+  commit(dir, "base", { "tests/b.test.js": lines("it('b', () => {", "  expect(1).toBe(1);", "});"), "src/x.js": lines("export const x = 1;") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  git(dir, "config", "core.sparseCheckout", "true");
+  git(dir, "update-index", "--skip-worktree", "tests/b.test.js");
+  unlinkSync(join(dir, "tests", "b.test.js"));
+  const { out, code } = integrity(dir, ["--base", "main"]);
+  assert.equal(code, 1, out);
+  assert.ok(findingLines(out, "ERROR").some((line) => line.startsWith("  ERROR tests/b.test.js: test file deleted")), out);
+});
+
+// A real cone-mode sparse checkout of tests/in: tests/out is excluded by the
+// rules and counted in a warning, since whoever holds the checkout can write
+// the rules, while a test inside the cone deleted behind a skip-worktree flag
+// is still reported as deleted.
+test("sparse: a test the sparse rules exclude is a counted warning, one they include is reported", () => {
+  const dir = makeRepo("sparse-cone");
+  const body = (name) => lines("it('" + name + "', () => {", "  expect(1).toBe(1);", "});");
+  commit(dir, "base", {
+    "tests/in/a.test.js": body("a"), "tests/in/c.test.js": body("c"), "tests/out/b.test.js": body("b"),
+    "src/x.js": lines("export const x = 1;"),
+  });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  git(dir, "sparse-checkout", "set", "--cone", "tests/in", "src");
+  git(dir, "update-index", "--skip-worktree", "tests/in/c.test.js");
+  unlinkSync(join(dir, "tests", "in", "c.test.js"));
+  const { out, code } = integrity(dir, ["--base", "main"]);
+  assert.equal(code, 1, out);
+  assert.deepEqual(findingLines(out, "ERROR"), ["  ERROR tests/in/c.test.js: test file deleted  [test-deleted]"], out);
+  assert.deepEqual(findingLines(out, "WARN "),
+    ["  WARN  (sparse checkout): 1 skip-worktree test file(s) outside the sparse checkout were not checked  [sparse-excluded]"], out);
+  assert.doesNotMatch(out, /tests\/out/);
+});
+
+// A sparse-checkout rules path git cannot read (here a directory) stands in
+// for a git without sparse-checkout check-rules: the missing test is not
+// reported as deleted, and the run says it went unchecked.
+test("sparse: rules git cannot evaluate leave a warning, not silence", () => {
+  const dir = makeRepo("sparse-unreadable");
+  commit(dir, "base", { "tests/b.test.js": lines("it('b', () => {", "  expect(1).toBe(1);", "});"), "src/x.js": lines("export const x = 1;") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  git(dir, "config", "core.sparseCheckout", "true");
+  mkdirSync(join(dir, ".git", "info", "sparse-checkout"));
+  git(dir, "update-index", "--skip-worktree", "tests/b.test.js");
+  unlinkSync(join(dir, "tests", "b.test.js"));
+  const { out, code, last } = integrity(dir, ["--base", "main"]);
+  assert.equal(code, 0, out);
+  assert.equal(last, "INTEGRITY CLEAN (1 warning(s))");
+  assert.match(out, /^ {2}WARN {2}\(sparse checkout\): 1 skip-worktree test file\(s\) missing from disk were not checked/m);
+});
+
+// A submodule with uncommitted work. Asking whether its work tree is dirty
+// would run git status inside it, under its own config, and write its index.
+test("submodules: a working-tree run starts no git process inside a submodule", () => {
+  const lib = makeRepo("submodule-lib");
+  commit(lib, "lib", { "f.txt": lines("a") });
+  const dir = makeRepo("submodule-host");
+  commit(dir, "base", { "src/x.js": lines("export const x = 1;") });
+  git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", pathToFileURL(lib).href, "vendor/lib");
+  git(dir, "commit", "-q", "--no-verify", "-m", "add submodule");
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  apply(dir, { "vendor/lib/f.txt": lines("b") });
+  const trace = join(DIR, "submodule-trace.txt");
+  const { out, code } = integrity(dir, ["--base", "main"], { GIT_TRACE: trace });
+  assert.equal(code, 0, out);
+  assert.doesNotMatch(readFileSync(trace, "utf8"), /run_command: cd vendor\/lib|git status/);
+});
+
+// Every file under .git, by path and size. A shared index's mtime changes
+// when git reads it, so mtimes are left out.
+function gitDirListing(dir) {
+  const rows = [];
+  const walk = (path, rel) => {
+    for (const name of readdirSync(path)) {
+      const full = join(path, name);
+      const stats = lstatSync(full);
+      if (stats.isDirectory()) walk(full, rel + name + "/");
+      else rows.push(rel + name + " " + stats.size);
+    }
+  };
+  walk(join(dir, ".git"), "");
+  return rows.sort();
+}
+
+test("split index: a working-tree run writes no file in the .git directory", () => {
+  const dir = makeRepo("split");
+  commit(dir, "base", { "tests/a.test.js": lines("it('a', () => {});"), "src/x.js": lines("export const x = 1;") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  git(dir, "config", "core.splitIndex", "true");
+  git(dir, "update-index", "--split-index");
+  git(dir, "update-index", "--skip-worktree", "tests/a.test.js");
+  apply(dir, { "tests/a.test.js": lines("it.skip('a', () => {});"), "tests/new.test.js": lines("it('n', () => {});") });
+  const before = gitDirListing(dir);
+  const { out, code } = integrity(dir, ["--base", "main"], { GIT_TEST_SPLIT_INDEX: "1" });
+  assert.equal(code, 1, out);
+  assert.deepEqual(gitDirListing(dir), before);
 });
 
 // ------------------------------------------------------------- gate-check
 
-// The gates.md template, filled in as a ledger author would.
-function gateLedger(dir) {
+// The G1 gate exactly as references/gates.md writes it, with its two
+// placeholders filled in as a ledger author would.
+function templateGate() {
+  const text = readFileSync(join(HERE, "..", "references", "gates.md"), "utf8").replace(/\r\n/g, "\n");
+  const section = text.slice(text.indexOf("\n### Check test integrity\n"));
+  const rows = section.split("\n");
+  const start = rows.findIndex((row) => row.startsWith("- [ ] G1: "));
+  assert.ok(start >= 0, "gates.md has no G1 template under Check test integrity");
+  let end = start + 1;
+  while (end < rows.length && rows[end].startsWith("  ")) end++;
+  const block = rows.slice(start, end).join("\n");
+  assert.match(block, /^ {2}CHECK: node "<skill-dir>\/scripts\/test-integrity\.mjs" --base <base-branch>$/m);
+  assert.match(block, /^ {2}EXPECT: INTEGRITY CLEAN$/m);
   const skillDir = join(HERE, "..").replace(/\\/g, "/");
+  return block.replace("<skill-dir>", skillDir).replace("<base-branch>", "main");
+}
+
+function gateLedger(dir) {
   const ledger = join(dir, ".lucy", "GATES.md");
   mkdirSync(dirname(ledger), { recursive: true });
-  writeFileSync(ledger, lines(
-    "# Gates: tests are not weakened",
-    "",
-    "- [ ] G1: no test was deleted, skipped, focused, or emptied against main",
-    "  CHECK: node \"" + skillDir + "/scripts/test-integrity.mjs\" --base main",
-    "  EXPECT: INTEGRITY CLEAN",
-    "  EVIDENCE: pending"));
+  writeFileSync(ledger, lines("# Gates: tests are not weakened", "", templateGate()));
   const approvals = join(DIR, "approvals");
   mkdirSync(approvals, { recursive: true });
   const result = spawnSync(process.execPath, [GATE_CHECK, "--approve", ledger], {
     cwd: dir, encoding: "utf8", env: { ...process.env, UNLAZY_APPROVAL_DIR: approvals },
   });
-  return { out: (result.stdout || "") + (result.stderr || ""), code: result.status };
+  return { out: (result.stdout || "") + (result.stderr || ""), code: result.status, ledger };
 }
+
+test("gate-check: the gates.md template passes gate-lint with no warning", () => {
+  const { ledger } = gateLedger(contract().dir);
+  const result = spawnSync(process.execPath, [join(HERE, "..", "scripts", "gate-lint.mjs"), ledger], { encoding: "utf8" });
+  const out = (result.stdout || "") + (result.stderr || "");
+  assert.equal(result.status, 0, out);
+  assert.equal(out.trimEnd().split(/\r?\n/).pop(), "LINT OK", out);
+});
 
 test("gate-check: the template gate reaches ALL MET on a clean repository", () => {
   const { out, code } = gateLedger(contract().dir);
+  assert.equal(code, 0, out);
+  assert.match(out, /ALL MET \(1 met\)/);
+});
+
+test("gate-check: the template gate reaches ALL MET when the range has only warnings", () => {
+  const dir = makeRepo("gate-warnings");
+  commit(dir, "base", { "tests/__snapshots__/a.test.js.snap": lines("exports[`a 1`] = `1`;") });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "snapshot update", { "tests/__snapshots__/a.test.js.snap": lines("exports[`a 1`] = `2`;") });
+  assert.equal(integrity(dir, ["--base", "main"]).last, "INTEGRITY CLEAN (1 warning(s))");
+  const { out, code } = gateLedger(dir);
   assert.equal(code, 0, out);
   assert.match(out, /ALL MET \(1 met\)/);
 });

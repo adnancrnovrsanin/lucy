@@ -16,9 +16,9 @@
 //   EXPECT: INTEGRITY CLEAN
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 
 const HELP = `usage: test-integrity.mjs [--base <ref>] [--head <ref>] [--strict] [--help]
 
@@ -128,20 +128,41 @@ function parseArgs(args) {
 // ------------------------------------------------------------- git
 
 // Never a shell. Repository config must not run commands or rewrite output:
-// fsmonitor runs a hook on working-tree diffs, and external diff drivers and
-// textconv run arbitrary programs.
-const HARDENING = ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
-const DIFF_FLAGS = ["--no-ext-diff", "--no-textconv", "--no-color", "-M", "--src-prefix=a/", "--dst-prefix=b/"];
+// fsmonitor runs a hook on working-tree diffs, external diff drivers and
+// textconv run arbitrary programs, a replace ref swaps one object for another,
+// and a split index writes a shared index file into .git. Hooks and filter
+// drivers are pinned once the repository is known (pinRepositoryConfig).
+// Context lines are switched off three ways (-U0, --inter-hunk-context=0, and
+// no blank-line rewriting), and parsePatch still reads one if it comes.
+const HARDENING = [
+  "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false",
+  "-c", "core.splitIndex=false", "-c", "diff.suppressBlankEmpty=false",
+];
+let pinned = [];
+// --ignore-submodules=dirty keeps git from running git status inside each
+// submodule, under the submodule's own config; a submodule commit change
+// still lists.
+const DIFF_FLAGS = [
+  "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=dirty", "-M",
+  "--src-prefix=a/", "--dst-prefix=b/",
+];
 // Content diffs read every file as text: a NUL byte, or a binary or -diff
 // attribute in .gitattributes or .git/info/attributes, must not hide a marker.
-const CONTENT_FLAGS = [...DIFF_FLAGS, "--text"];
+const CONTENT_FLAGS = [...DIFF_FLAGS, "--text", "--inter-hunk-context=0"];
+
+// GIT_DIFF_OPTS overrides -U0, GIT_EXTERNAL_DIFF names a program, and the
+// GIT_TEST_ knobs (GIT_TEST_SPLIT_INDEX among them) change how git writes.
+const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => {
+  const key = name.toUpperCase();
+  return key !== "GIT_DIFF_OPTS" && key !== "GIT_EXTERNAL_DIFF" && !key.startsWith("GIT_TEST_");
+}));
 
 function gitRaw(cwd, args, options = {}) {
   const input = options.input;
-  const result = spawnSync("git", [...HARDENING, ...args], {
+  const result = spawnSync("git", [...HARDENING, ...pinned, ...args], {
     cwd, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-    input, env: options.env || process.env,
+    input, env: options.env || GIT_ENV,
   });
   if (result.error) {
     if (result.error.code === "ENOENT") throw new Unknown("git was not found");
@@ -185,6 +206,31 @@ function defaultBase(top) {
   throw new Unknown("cannot find the default branch; pass --base <ref>");
 }
 
+// Every later git call gets an empty hooks directory, so no hook runs when the
+// private index is written, and every configured filter driver emptied, so no
+// clean or process command runs on a working-tree file or rewrites what git
+// compares. Driver names come from all config sources, environment included.
+function pinRepositoryConfig(top, hooksDir) {
+  const listed = gitRaw(top, ["config", "-z", "--name-only", "--get-regexp", "^filter\\."]);
+  if (listed.status !== 0 && listed.status !== 1) {
+    throw new Unknown("git config failed: " + (listed.stderr || "").trim());
+  }
+  const drivers = new Set();
+  for (const key of (listed.stdout || "").split("\0")) {
+    const match = key.match(/^filter\.(.+)\.[^.]+$/s);
+    if (match) drivers.add(match[1]);
+  }
+  const args = ["-c", "core.hooksPath=" + hooksDir];
+  for (const name of drivers) {
+    // git -c splits at the first "=", so such a name cannot be overridden.
+    if (name.includes("=")) throw new Unknown("filter driver " + name + " cannot be disabled: its name holds =");
+    for (const [key, value] of [["clean", ""], ["smudge", ""], ["process", ""], ["required", "false"]]) {
+      args.push("-c", "filter." + name + "." + key + "=" + value);
+    }
+  }
+  pinned = args;
+}
+
 function resolveRange(opt) {
   const top = tryGit(process.cwd(), ["rev-parse", "--show-toplevel"]);
   if (!top) throw new Unknown("not a git repository");
@@ -200,7 +246,7 @@ function resolveRange(opt) {
       : "no merge base between " + baseRef + " and " + (committed ? opt.head : "HEAD"));
   }
   return {
-    top, committed, mergeBase, headSha, env: process.env,
+    top, committed, mergeBase, headSha, env: GIT_ENV,
     label: "range: " + mergeBase.slice(0, 7) + ".." + (committed ? headSha.slice(0, 7) : "working tree"),
   };
 }
@@ -233,48 +279,77 @@ const isPlainFile = (top, path) => {
 // test moved with plain mv as a rename and reads every new file as a diff.
 // Index flags that make git skip the working-tree file (skip-worktree and
 // assume-unchanged) are cleared on test, harness, and snapshot paths, so an
-// edit or a deletion behind them is seen.
-function prepareIndex(range) {
+// edit or a deletion behind them is seen. Objects git writes on the way (the
+// empty blob behind intent-to-add) go to a private object directory that
+// borrows the repository's as an alternate, so nothing lands in .git.
+function prepareIndex(range, dir) {
   const { top } = range;
   const real = resolve(top, git(top, ["rev-parse", "--git-path", "index"]).trim());
-  const dir = mkdtempSync(join(tmpdir(), "test-integrity-"));
-  const cleanup = () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } };
-  try {
-    const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
-    if (existsSync(real)) copyFileSync(real, env.GIT_INDEX_FILE);
-    else git(top, ["read-tree", "HEAD"], { env });
+  const objects = resolve(top, git(top, ["rev-parse", "--git-path", "objects"]).trim());
+  mkdirSync(join(dir, "objects"));
+  const alternates = [objects, ...(GIT_ENV.GIT_ALTERNATE_OBJECT_DIRECTORIES ? [GIT_ENV.GIT_ALTERNATE_OBJECT_DIRECTORIES] : [])];
+  const env = {
+    ...GIT_ENV, GIT_INDEX_FILE: join(dir, "index"), GIT_OBJECT_DIRECTORY: join(dir, "objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates.map(alternatePath).join(delimiter),
+  };
+  if (existsSync(real)) copyFileSync(real, env.GIT_INDEX_FILE);
+  else git(top, ["read-tree", "HEAD"], { env });
 
-    const untracked = git(top, ["ls-files", "--others", "--exclude-standard", "-z"], { env })
-      .split("\0").filter((path) => path && !path.endsWith("/"));
-    if (untracked.length) {
-      git(top, ["--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"],
-        { env, input: untracked.join("\0") });
-    }
-
-    // In a sparse checkout a skip-worktree file missing from disk is expected.
-    const sparse = tryGit(top, ["config", "--bool", "core.sparseCheckout"]) === "true";
-    const flagged = [];
-    for (const record of git(top, ["ls-files", "-v", "-z"], { env }).split("\0")) {
-      if (record.length < 3) continue;
-      const tag = record[0];
-      const path = record.slice(2);
-      const assumed = tag >= "a" && tag <= "z";
-      const skipped = tag === "S" || tag === "s";
-      if (!assumed && !skipped) continue;
-      if (!(isTest(path) || isHarness(path) || isSnapshot(path) || isRust(path))) continue;
-      if (skipped && sparse && !isPlainFile(top, path)) continue;
-      flagged.push(path);
-    }
-    // update-index applies only the first of these flags per call, so one call each.
-    for (const chunk of chunkPaths(flagged)) {
-      git(top, ["update-index", "--no-skip-worktree", "--", ...chunk], { env });
-      git(top, ["update-index", "--no-assume-unchanged", "--", ...chunk], { env });
-    }
-    return { env, cleanup };
-  } catch (error) {
-    cleanup();
-    throw error;
+  const untracked = git(top, ["ls-files", "--others", "--exclude-standard", "-z"], { env })
+    .split("\0").filter((path) => path && !path.endsWith("/"));
+  if (untracked.length) {
+    git(top, ["--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+      { env, input: untracked.join("\0") });
   }
+
+  const flagged = [];
+  const missing = [];
+  for (const record of git(top, ["ls-files", "-v", "-z"], { env }).split("\0")) {
+    if (record.length < 3) continue;
+    const tag = record[0];
+    const path = record.slice(2);
+    const assumed = tag >= "a" && tag <= "z";
+    const skipped = tag === "S" || tag === "s";
+    if (!assumed && !skipped) continue;
+    if (!(isTest(path) || isHarness(path) || isSnapshot(path) || isRust(path))) continue;
+    if (skipped && !isPlainFile(top, path)) missing.push(path);
+    else flagged.push(path);
+  }
+  // In a sparse checkout a skip-worktree file the sparse rules exclude is
+  // missing from disk by design; any other missing one was deleted. The rules
+  // file is local state anyone with the checkout can write, so the excluded
+  // ones are counted in a warning rather than passed over.
+  const sparse = sparseExclusions(top, env, missing);
+  flagged.push(...missing.filter((path) => !sparse.excluded.has(path)));
+  const sparseExcluded = sparse.unchecked ? 0 : sparse.excluded.size;
+  // update-index applies only the first of these flags per call, so one call each.
+  for (const chunk of chunkPaths(flagged)) {
+    git(top, ["update-index", "--no-skip-worktree", "--", ...chunk], { env });
+    git(top, ["update-index", "--no-assume-unchanged", "--", ...chunk], { env });
+  }
+  return { env, sparseUnchecked: sparse.unchecked, sparseExcluded };
+}
+
+// GIT_ALTERNATE_OBJECT_DIRECTORIES splits at the path delimiter unless the
+// entry is C-quoted.
+function alternatePath(path) {
+  if (!path.includes(delimiter) && !path.startsWith("\"")) return path;
+  return "\"" + path.replace(/\\/g, "\\\\").replace(/"/g, "\\\"") + "\"";
+}
+
+// Which missing skip-worktree paths the sparse-checkout rules exclude, asked of
+// git itself (sparse-checkout check-rules, git 2.42 and later). With sparse
+// checkout off, or on with no rules file, git excludes nothing. When git cannot
+// answer, the paths stay flagged and are counted as unchecked.
+function sparseExclusions(top, env, missing) {
+  const none = { excluded: new Set(), unchecked: 0 };
+  if (!missing.length || tryGit(top, ["config", "--bool", "core.sparseCheckout"]) !== "true") return none;
+  const rules = resolve(top, git(top, ["rev-parse", "--git-path", "info/sparse-checkout"]).trim());
+  if (!existsSync(rules)) return none;
+  const result = gitRaw(top, ["sparse-checkout", "check-rules", "-z"], { env, input: missing.join("\0") });
+  if (result.status !== 0) return { excluded: new Set(missing), unchecked: missing.length };
+  const included = new Set(result.stdout.split("\0"));
+  return { excluded: new Set(missing.filter((path) => !included.has(path))), unchecked: 0 };
 }
 
 // --name-status -z: "S\0path\0" or, for renames and copies, "Rnnn\0old\0new\0".
@@ -309,8 +384,13 @@ function listChanges(range) {
 // The file as it stands at the end of the range, or null when it cannot be read.
 function postImage(range, path) {
   if (range.committed) {
-    const result = gitRaw(range.top, ["cat-file", "blob", range.headSha + ":" + path]);
-    return result.status === 0 ? result.stdout : null;
+    try {
+      const result = gitRaw(range.top, ["cat-file", "blob", range.headSha + ":" + path]);
+      return result.status === 0 ? result.stdout : null;
+    } catch (error) {
+      if (error instanceof TooLarge) return null;
+      throw error;
+    }
   }
   // Only a regular file, so a symlink cannot point the read outside the repository.
   const full = range.top + "/" + path;
@@ -325,15 +405,18 @@ function postImage(range, path) {
 
 // ------------------------------------------------------------- classification
 
+// Directory names match in any case (SwiftPM's Tests/), and a .NET test
+// project directory such as Foo.Tests or Foo.UnitTests counts as one.
 const TEST_DIRS = new Set(["test", "tests", "__tests__", "spec"]);
+const isTestDir = (dir) => TEST_DIRS.has(dir.toLowerCase()) || /\.(?:unit|integration|functional|acceptance)?tests?$/i.test(dir);
 // A test basename ends in a source extension, so foo.test.js.disabled and
-// foo_test.go.bak no longer count as tests by name.
+// foo_test.go.bak no longer count as tests by name. .cy. is Cypress.
 const SOURCE_EXT = String.raw`(?:[cm]?[jt]sx?|py|go|rb|rs|java|kt|kts|groovy|scala|cs|fs|vb|php|swift|dart|exs?|c|cc|cpp|h|hpp|lua|coffee|vue|svelte|sh|bash|ps1)`;
 const TEST_BASENAME = [
-  new RegExp(String.raw`\.(?:test|spec)\.` + SOURCE_EXT + "$"),
+  new RegExp(String.raw`\.(?:test|spec|cy)\.` + SOURCE_EXT + "$"),
   new RegExp(String.raw`[-_]test\.` + SOURCE_EXT + "$"),
   new RegExp(String.raw`-tests\.` + SOURCE_EXT + "$"),
-  /^test_[^/]*\.py$/, /_test\.go$/, /Tests?\.java$/, /Test\.kt$/, /Tests\.cs$/, /Test\.php$/, /_spec\.rb$/,
+  /^test_[^/]*\.py$/, /_test\.go$/, /(?:Tests?|IT)\.(?:java|kt)$/, /Spec\.(?:kt|groovy|scala)$/, /Tests?\.(?:cs|swift)$/, /Test\.php$/, /_spec\.rb$/,
 ];
 const SOURCE_FILE = new RegExp(String.raw`\.` + SOURCE_EXT + "$");
 const SNAPSHOT_DIRS = new Set(["__snapshots__", "testdata"]);
@@ -353,7 +436,7 @@ const isTestByName = (path) => TEST_BASENAME.some((re) => re.test(splitPath(path
 function isTest(path) {
   if (isSnapshot(path)) return false;
   const { dirs } = splitPath(path);
-  if (dirs.some((d) => TEST_DIRS.has(d))) return true;
+  if (dirs.some(isTestDir)) return true;
   if (isTestByName(path)) return true;
   // Lucy's own oracles live outside the usual test globs.
   if (dirs[0] === "evals" && dirs.includes("graders")) return true;
@@ -372,6 +455,8 @@ const baseName = (path) => splitPath(path).base;
 const extension = (path) => { const match = baseName(path).match(/\.([^.]+)$/); return match ? match[1] : ""; };
 const isJsLike = (path) => /^(?:[cm]?[jt]sx?|coffee|vue|svelte)$/.test(extension(path));
 const isRuby = (path) => extension(path) === "rb";
+const isPython = (path) => extension(path) === "py";
+const isPhp = (path) => extension(path) === "php";
 const isJvm = (path) => /^(?:java|kt|kts|groovy|scala)$/.test(extension(path));
 const isDotnet = (path) => /^(?:cs|fs|vb)$/.test(extension(path));
 
@@ -379,8 +464,8 @@ const isDotnet = (path) => /^(?:cs|fs|vb)$/.test(extension(path));
 // test_foo.py, foo_test.go, FooTest.java, and foo-tests.mjs all give "foo".
 function testStem(base) {
   const forms = [
-    /^(.+)\.(?:test|spec)\.[^.]+$/, /^(.+)[-_]tests?\.[^.]+$/, /^test_(.+)\.py$/,
-    /^(.+?)Tests?\.(?:java|kt|cs|php)$/, /^(.+)_spec\.rb$/,
+    /^(.+)\.(?:test|spec|cy)\.[^.]+$/, /^(.+)[-_]tests?\.[^.]+$/, /^test_(.+)\.py$/,
+    /^(.+?)(?:Tests?|IT)\.(?:java|kt|cs|php|swift)$/, /^(.+?)Spec\.(?:kt|groovy|scala)$/, /^(.+)_spec\.rb$/,
   ];
   for (const form of forms) {
     const match = base.match(form);
@@ -472,6 +557,15 @@ function parsePatch(text, hunks) {
         continue;
       }
       if (line.startsWith("\\")) continue;
+      // A context line counts on both sides. The diff flags ask for none, so
+      // one here means something widened the hunk; reading on keeps every
+      // change after it.
+      if (line.startsWith(" ") && removedLeft && addedLeft) {
+        removedLeft--;
+        addedLeft--;
+        newLine++;
+        continue;
+      }
       removedLeft = addedLeft = 0;
     }
     if (line.startsWith("diff --git ")) { section = { oldPath: null, newPath: null }; hunkId = 0; continue; }
@@ -503,6 +597,23 @@ function parseNumstat(text) {
     sizes.set(path, match[1] === "-" ? null : Number(match[1]) + Number(match[2]));
   }
   return sizes;
+}
+
+// Files whose working-tree-encoding attribute makes git compare a re-encoded
+// copy instead of the bytes a test runner reads: a UTF-8 file declared UTF-16
+// reaches the diff as other characters. Attributes are read as checked out.
+function reencoded(range, targets) {
+  const paths = targets.filter((entry) => entry.status !== "D");
+  if (!paths.length) return [];
+  const out = git(range.top, ["check-attr", "-z", "--stdin", "working-tree-encoding"],
+    { env: range.env, input: paths.map((entry) => entry.path).join("\0") });
+  const encodings = new Map();
+  const fields = out.split("\0");
+  for (let i = 0; i + 2 < fields.length; i += 3) {
+    const value = fields[i + 2];
+    if (!["unspecified", "unset", "set"].includes(value) && !/^utf-?8$/i.test(value)) encodings.set(fields[i], value);
+  }
+  return paths.filter((entry) => encodings.has(entry.path)).map((entry) => ({ entry, encoding: encodings.get(entry.path) }));
 }
 
 function fetchHunks(range, targets, notes) {
@@ -544,14 +655,15 @@ const normalize = (line) => line.trim().replace(/\s+/g, " ");
 // String literals blanked to "", so option and annotation patterns cannot
 // match text inside a test title or an argument.
 const blankStrings = (text) => text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "\"\"");
-const markerKey = (text) => normalize(blankStrings(text));
 
 // A marker counts at a statement start or after a boundary that is not part of
-// an identifier, a member access, or a string: "exit(", "benefit(", ".fit(" and
-// "'it.skip('" inside a string literal do not match.
+// an identifier or a member access: "exit(", "benefit(", and ".fit(" do not
+// match. Every rule but the harness one matches the line with its strings
+// blanked, so marker text inside a string literal never counts.
 const B = String.raw`(?:^|[;{}:]|\)|=>)\s*(?:(?:await|return|void)\s+)?`;
 const JS = String.raw`(?:it|test|describe|suite|context|specify)(?:\.\w+)*`;
-const CALL = String.raw`(?=\s*\(|\.each\b|\s*` + "`)";
+// A tagged template's backtick string is blanked to "".
+const CALL = String.raw`(?=\s*\(|\.each\b|\s*"")`;
 const QUOTE = "\\s*\\(\\s*[\"'`]";
 // blank: match against the line with its strings blanked. when: only for
 // files with these extensions.
@@ -570,13 +682,22 @@ function optionPatterns(key, argumentValue, literalValue) {
 const ENABLED = String.raw`\s*(?:true\b|"")`;
 const NOT_FALSE = String.raw`(?!\s*false\b)`;
 
+// RSpec example and group calls, for skip, pending, and focus metadata.
+// Metadata sits among the call arguments, before a do or { block opens, so a
+// one-line example passing skip: 10 to the code under test does not match.
+const RSPEC_CALL = String.raw`^\s*(?:RSpec\.)?(?:it|specify|example|scenario|describe|context|feature)\b(?:(?!\bdo\b)[^{])*,\s*`;
+
 const SKIP_PATTERNS = [
   p(B + JS + String.raw`\.(?:skip|skipIf|fixme|fails|failing|expectFailure)\b` + CALL),
+  // Playwright's expected-failure marker; test only, so context.fail( passes.
+  p(B + String.raw`test(?:\.\w+)*\.fail\b` + CALL),
   p(B + "x(?:it|test|describe|context|specify)" + QUOTE, { when: isJsLike }),
   ...optionPatterns("skip", NOT_FALSE, ENABLED),
   p(B + String.raw`this\.skip\(\s*\)`),
   p(B + String.raw`t\.skip\(`),
   p(String.raw`^\s*@pytest\.mark\.(?:skip|skipif|xfail)\b`),
+  // pytestmark = pytest.mark.skip(...) skips a whole module.
+  p(String.raw`(?<![\w.])pytest\.mark\.(?:skip|skipif|xfail)\b`, { blank: true, when: isPython }),
   p(B + String.raw`pytest\.(?:skip|xfail)\(`),
   p(String.raw`^\s*@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b`),
   p(B + String.raw`\w+\.skipTest\(`),
@@ -586,14 +707,24 @@ const SKIP_PATTERNS = [
   p(String.raw`@Test\s*\([^)]*\benabled\s*=\s*false\b`, { blank: true, when: isJvm }),
   p(String.raw`\[\s*(?:[\w.]+\s*(?:\([^)]*\))?\s*,\s*)*(?:Ignore\b|(?:Fact|Theory)\s*\([^)]*\bSkip\s*=)`, { blank: true, when: isDotnet }),
   p(B + String.raw`(?:\$this->|self::|static::|parent::)?markTestSkipped\s*\(`),
+  // Pest's ->skip() takes nothing, a reason, a condition, or a closure; a
+  // collection's ->skip(10) takes a count and passes.
+  p(String.raw`->\s*skip\s*\(\s*(?:\)|""|fn\b|function\b|static\b|true\b|!)`, { blank: true, when: isPhp }),
   p(String.raw`^\s*x(?:it|describe|context)(?:\s*\(|\s+(?:["']|do\b))`, { when: isRuby }),
+  // Minitest and RSpec skip or pending as a statement, and RSpec metadata.
+  p(String.raw`^\s*(?:skip|pending)(?:\s*\(|\s+["']|\s*$)`, { when: isRuby }),
+  p(RSPEC_CALL + String.raw`(?::(?:skip|pending)\b|(?:skip|pending)\s*:(?!\s*(?:false|nil)\b))`, { blank: true, when: isRuby }),
 ];
-const GO_BUILD_IGNORE = p(String.raw`^\s*\/\/go:build\s+ignore\b`);
+const GO_BUILD_IGNORE = p(String.raw`^\s*\/\/(?:go:build|\s*\+build)\s+ignore\b`);
 const RUST_IGNORE = p(String.raw`^\s*(?:#\[[^\]]*\]\s*)*#\[ignore\b`, { blank: true });
 const FOCUS_PATTERNS = [
   p(B + JS + String.raw`\.only\b` + CALL),
   p(B + "f(?:it|describe|context)" + QUOTE, { when: isJsLike }),
   ...optionPatterns("only", String.raw`\s*true\b`, String.raw`\s*true\b`),
+  // Pest's ->only() takes nothing; $request->only('email') passes.
+  p(String.raw`->\s*only\s*\(\s*\)`, { when: isPhp }),
+  p(String.raw`^\s*f(?:it|describe|context)(?:\s*\(|\s+(?:["']|do\b))`, { when: isRuby }),
+  p(RSPEC_CALL + String.raw`(?::focus\b|focus\s*:\s*true\b)`, { blank: true, when: isRuby }),
 ];
 
 // Assertion shapes: assert calls and statements, expect(, t.Error, t.Fatal,
@@ -604,6 +735,20 @@ const ASSERT_START = new RegExp(ASSERT_SOURCE);
 const COMMENTED = /^\s*(?:\/\/+|#+(?![[!])|\/\*+)\s*(.*?)\s*(?:\*\/\s*)?$/;
 const COMMENT_LINE = /^\s*(?:\/\/|#(?![[!])|\/\*|\*\s)/;
 const assertionCount = (text) => (COMMENT_LINE.test(text) ? 0 : (text.match(ASSERT_SHAPE) || []).length);
+// A line that opens a block comment and does not close it, outside strings
+// and line comments, in a language that has /* */ comments. A slash-star after
+// a backslash is part of a regex (/a\/*/, /\/*$/), and "/*/" counts as closed.
+const BLOCK_COMMENT_EXT = /^(?:[cm]?[jt]sx?|java|kts?|groovy|scala|cs|go|rs|c|cc|cpp|h|hpp|php|swift|dart|vue|svelte)$/;
+function opensBlock(path, text) {
+  if (!BLOCK_COMMENT_EXT.test(extension(path))) return false;
+  const code = blankStrings(text);
+  if (/^\s*#/.test(code)) return false;
+  let at = -1;
+  for (let k = code.indexOf("/*"); k >= 0; k = code.indexOf("/*", k + 1)) if (code[k - 1] !== "\\") at = k;
+  if (at < 0 || code.slice(0, at).includes("//")) return false;
+  return !code.slice(at + 1).includes("*/");
+}
+const RUST_TESTS = /#\[\s*(?:cfg\s*\(\s*test\s*\)|(?:\w+::)*test\s*\])/;
 
 // The assertion on a line, from its first assertion shape, without a trailing
 // comment or semicolon: "  expect(a).toBe(1);" and "// TODO: expect(a).toBe(1)"
@@ -622,7 +767,10 @@ const RULES = [
   { level: "error", id: "focus-marker", label: "focus marker added", keyed: true, applies: (path, test) => test, patterns: FOCUS_PATTERNS },
   {
     level: "warning", id: "todo-or-tautology", label: "todo added", keyed: true, applies: (path, test) => test,
-    patterns: [p(B + JS + String.raw`\.todo\(`), ...optionPatterns("todo", NOT_FALSE, ENABLED)],
+    patterns: [
+      p(B + JS + String.raw`\.todo\(`), ...optionPatterns("todo", NOT_FALSE, ENABLED),
+      p(String.raw`->\s*todo\s*\(\s*(?:\)|"")`, { blank: true, when: isPhp }),
+    ],
   },
   {
     level: "warning", id: "todo-or-tautology", label: "tautological assertion added", applies: (path, test) => test,
@@ -634,7 +782,7 @@ const RULES = [
     ],
   },
   {
-    level: "warning", id: "harness-weakened", label: "harness change can hide failures", applies: (path) => isHarness(path),
+    level: "warning", id: "harness-weakened", label: "harness change can hide failures", applies: (path) => isHarness(path), literal: true,
     patterns: [
       /\|\|\s*true\b/, /passWithNoTests/, /testPathIgnorePatterns/, /--deselect(?![\w-])/, /--ignore(?![\w-])/,
       /skipTests/, /testFailureIgnore/, /ignoreFailures/, /continue-on-error/, /--update-snapshots?(?![\w-])/,
@@ -644,43 +792,139 @@ const RULES = [
 ];
 const CONFTEST_HOOKS = /_pytest|TestReport|pytest_collection_modifyitems/;
 
+// The first rule a line matches.
 function matchRule(path, test, text) {
   let blanked = null;
   for (const rule of RULES) {
     if (!rule.applies(path, test)) continue;
     for (const pattern of rule.patterns) {
       if (pattern.when && !pattern.when(path)) continue;
-      if (pattern.blank && blanked === null) blanked = blankStrings(text);
-      if (pattern.re.test(pattern.blank ? blanked : text)) return rule;
+      const blank = pattern.blank || !rule.literal;
+      if (blank && blanked === null) blanked = blankStrings(text);
+      if ((blank ? blanked : text).match(pattern.re)) return rule;
     }
   }
   return null;
 }
 
+// For each line of one side of a file, the test it belongs to. An annotation
+// line that follows a test annotation in the same run (#[test] then #[ignore],
+// @Test then @Disabled) belongs to the test that annotation declares.
+// Otherwise it is the first test declared at or after the line in its hunk
+// (an annotation or decorator comes before its test), else the last one
+// declared before it (a statement in a body).
+const annotationOnly = (text) => !blankStrings(text).replace(LEADING_ANNOTATIONS, "").trim();
+function attachedNames(texts, hunkIds) {
+  const own = texts.map((text, i) => nameAt(texts, hunkIds, i));
+  const attached = new Array(texts.length).fill(null);
+  let near = null;
+  for (let i = texts.length - 1; i >= 0; i--) {
+    if (i + 1 < texts.length && hunkIds[i + 1] !== hunkIds[i]) near = null;
+    if (own[i] !== null) near = own[i];
+    attached[i] = near;
+  }
+  for (let i = 0; i < texts.length; i++) {
+    if (own[i] !== null || !annotationOnly(texts[i])) continue;
+    for (let k = i - 1; k >= 0 && hunkIds[k] === hunkIds[i] && annotationOnly(texts[k]); k--) {
+      if (own[k] !== null) { attached[i] = own[k]; break; }
+    }
+  }
+  near = null;
+  for (let i = 0; i < texts.length; i++) {
+    if (i > 0 && hunkIds[i - 1] !== hunkIds[i]) near = null;
+    if (attached[i] === null) attached[i] = near;
+    if (own[i] !== null) near = own[i];
+  }
+  return attached;
+}
+const namesTestOnItsLine = (text) => nameAt([text], null, 0) !== null;
+
+// The statement a marker line starts, read on into the following lines of the
+// same side and hunk while a bracket stays open and no block has opened, with
+// strings blanked and whitespace and trailing commas removed. A retitle or a
+// re-wrap keeps the key; a dropped or changed condition does not.
+const STATEMENT_LINES = 6;
+function statementKey(texts, hunkIds, i) {
+  let key = "";
+  let depth = 0;
+  for (let j = i; j < texts.length && j < i + STATEMENT_LINES; j++) {
+    if (j > i && hunkIds[j] !== hunkIds[i]) break;
+    const code = blankStrings(texts[j]).replace(/\s+/g, "");
+    key += code;
+    for (const ch of code) {
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth--;
+    }
+    if (depth <= 0 || code.endsWith("{")) break;
+  }
+  return key.replace(/,(?=[)\]}])/g, "");
+}
+
 // Markers net-added across the range. An added marker line is excused by one
 // identical removed line anywhere in the range (a skipped test moved between
-// files), or by a removed line of the same shape in the same hunk of the same
-// file (a skipped test retitled in place). Each removed line excuses once.
+// files), or by a removed marker of the same kind and statement in the same
+// hunk of the same file (a skipped test retitled or re-wrapped in place). The
+// same-hunk excuse is refused when the removed marker belonged to a test
+// declared in its hunk and the added one belongs to none in its hunk: the
+// skip moved onto a neighbour the change does not touch. Each removed line
+// excuses once. A marker line that names no test of its own (@Disabled,
+// #[ignore], this.skip(), @pytest.mark.skip(reason="flaky")) is excused across
+// hunks only when both lines belong to a test of the same name, so the whole
+// test moved, not the marker. A same-hunk excuse is refused when the added
+// marker declares a test whose unskipped declaration was removed in the
+// range: an existing test newly skipped, not a retitle.
 function netMarkers(entries, hunks) {
   const byText = new Map();
   const byShape = new Map();
+  const unskipped = new Set();
   const enqueue = (map, key, item) => {
     if (!map.has(key)) map.set(key, { items: [], next: 0 });
     map.get(key).items.push(item);
   };
   for (const [path, file] of hunks) {
+    const attached = attachedNames(file.removed, file.removedHunk);
+    const test = isTest(path);
     file.removed.forEach((text, i) => {
       const item = { used: false };
-      enqueue(byText, normalize(text), item);
-      enqueue(byShape, path + "\0" + file.removedHunk[i] + "\0" + markerKey(text), item);
+      const rule = matchRule(path, test, text);
+      const keyed = Boolean(rule && rule.keyed);
+      if (!keyed || namesTestOnItsLine(text)) enqueue(byText, normalize(text), item);
+      else if (attached[i] !== null) enqueue(byText, normalize(text) + "\0" + attached[i], item);
+      if (keyed) {
+        item.attached = attached[i];
+        enqueue(byShape, path + "\0" + file.removedHunk[i] + "\0" + rule.id + "\0"
+          + statementKey(file.removed, file.removedHunk, i), item);
+      } else {
+        const name = nameAt([text], null, 0);
+        if (name !== null) unskipped.add(name);
+      }
     });
   }
-  const take = (queue) => {
+  const take = (queue, accept = () => true) => {
     if (!queue) return false;
     while (queue.next < queue.items.length && queue.items[queue.next].used) queue.next++;
-    if (queue.next >= queue.items.length) return false;
-    queue.items[queue.next++].used = true;
-    return true;
+    for (let k = queue.next; k < queue.items.length; k++) {
+      const item = queue.items[k];
+      if (item.used || !accept(item)) continue;
+      item.used = true;
+      return true;
+    }
+    return false;
+  };
+  const excusedByText = (c) => {
+    if (!c.rule.keyed || namesTestOnItsLine(c.line.text)) return take(byText.get(normalize(c.line.text)));
+    return c.attached !== null && take(byText.get(normalize(c.line.text) + "\0" + c.attached));
+  };
+  const excusedByShape = (c) => {
+    if (!c.rule.keyed) return false;
+    // A wrapped call carries its title on the next line of the hunk.
+    const next = c.file.added[c.index + 1];
+    const joined = c.line.text + (next && next.hunk === c.line.hunk ? " " + next.text : "");
+    const name = nameAt([joined], null, 0);
+    if (name !== null && unskipped.has(name)) return false;
+    const key = statementKey(c.file.added.map((row) => row.text), c.file.added.map((row) => row.hunk), c.index);
+    return take(byShape.get(c.path + "\0" + c.line.hunk + "\0" + c.rule.id + "\0" + key),
+      (item) => item.attached === null || c.attached !== null || name !== null);
   };
   const candidates = [];
   for (const entry of entries) {
@@ -688,14 +932,15 @@ function netMarkers(entries, hunks) {
     const file = hunks.get(entry.path);
     if (!file) continue;
     const test = isTest(entry.path);
-    for (const line of file.added) {
+    let attached = null;
+    file.added.forEach((line, index) => {
       const rule = matchRule(entry.path, test, line.text);
-      if (rule) candidates.push({ path: entry.path, line, rule });
-    }
+      if (!rule) return;
+      if (attached === null) attached = attachedNames(file.added.map((row) => row.text), file.added.map((row) => row.hunk));
+      candidates.push({ path: entry.path, file, index, line, rule, attached: attached[index] });
+    });
   }
-  return candidates
-    .filter((c) => !take(byText.get(normalize(c.line.text))))
-    .filter((c) => !(c.rule.keyed && take(byShape.get(c.path + "\0" + c.line.hunk + "\0" + markerKey(c.line.text)))));
+  return candidates.filter((c) => !excusedByText(c)).filter((c) => !excusedByShape(c));
 }
 
 const HARNESS_NAMES = new Set([
@@ -710,32 +955,49 @@ function isHarness(path) {
   return /^\.github\/workflows\/[^/]+$/.test(path) || path === "scripts/check-all.mjs";
 }
 
-// Test declaration names: it( and test( titles, def test_, func Test, and the
-// method that follows @Test or #[test].
+// Test declaration names: it(, test(, xit(, and RSpec it "..." titles, def
+// test_, func Test, and the method that follows @Test, #[test], or a .NET
+// [Test], [Fact], [Theory], or [TestMethod] attribute, past any other
+// annotations on that line or the next few (@DisplayName("..."),
+// #[should_panic(...)]).
 const DECLARATIONS = [
-  /^\s*(?:it|test)(?:\.\w+)*\s*\(\s*(['"`])(.*?)\1/,
+  /^\s*[xf]?(?:it|test|specify)(?:\.\w+)*\s*\(?\s*(['"`])(.*?)\1/,
   /^\s*(?:async\s+)?def\s+(test\w*)/,
   /^\s*func\s+(Test\w*)\s*\(/,
 ];
-const ANNOTATION = /^\s*(?:@Test\b|#\[test\])(.*)$/;
+const ONE_ANNOTATION = String.raw`(?:@[\w.]+(?:\s*\([^)]*\))?|#\[[^\]]*\]|\[[^\]]*\])`;
+const ANNOTATION = new RegExp(String.raw`^\s*(?:` + ONE_ANNOTATION + String.raw`\s*)*?(?:@(?:Test|ParameterizedTest|RepeatedTest)\b(?:\s*\([^)]*\))?|#\[(?:\w+::)*test\]|\[\s*(?:Test|Fact|Theory|TestMethod)\b[^\]]*\])(.*)$`);
+const LEADING_ANNOTATIONS = new RegExp(String.raw`^\s*(?:` + ONE_ANNOTATION + String.raw`\s*)*`);
 const METHOD_NAME = /(?:fn\s+)?(\w+)\s*\(/;
-function declarationNames(texts) {
-  const names = [];
-  for (let i = 0; i < texts.length; i++) {
-    const text = texts[i];
-    const annotated = text.match(ANNOTATION);
-    if (annotated) {
-      const rest = annotated[1].replace(/^\s*\([^)]*\)/, "");
-      const name = rest.match(METHOD_NAME) || (texts[i + 1] || "").match(METHOD_NAME);
-      if (name) names.push(name[1]);
-      continue;
+const ANNOTATION_LOOKAHEAD = 5;
+function annotatedName(rest, texts, hunkIds, i) {
+  let text = rest;
+  for (let j = i; j <= i + ANNOTATION_LOOKAHEAD; j++) {
+    if (j > i) {
+      if (j >= texts.length || (hunkIds && hunkIds[j] !== hunkIds[i])) return null;
+      text = blankStrings(texts[j]);
     }
-    for (const form of DECLARATIONS) {
-      const match = text.match(form);
-      if (match) { names.push(match[match.length - 1]); break; }
-    }
+    const stripped = text.replace(LEADING_ANNOTATIONS, "");
+    if (!stripped.trim()) continue;
+    const name = stripped.match(METHOD_NAME);
+    return name ? name[1] : null;
   }
-  return names;
+  return null;
+}
+// The test declared starting at line i, or null. hunkIds, when given, keeps
+// the look-ahead past an annotation inside its hunk.
+function nameAt(texts, hunkIds, i) {
+  const text = texts[i];
+  const annotated = blankStrings(text).match(ANNOTATION);
+  if (annotated) return annotatedName(annotated[1], texts, hunkIds, i);
+  for (const form of DECLARATIONS) {
+    const match = text.match(form);
+    if (match) return match[match.length - 1];
+  }
+  return null;
+}
+function declarationNames(texts, hunkIds = null) {
+  return texts.map((text, i) => nameAt(texts, hunkIds, i)).filter((name) => name !== null);
 }
 
 const countAssertions = (texts) => texts.reduce((sum, text) => sum + assertionCount(text), 0);
@@ -754,17 +1016,22 @@ function evaluate(range, entries, hunks, notes) {
     }
   }
 
-  // Rules 1 and 6 look for test declarations anywhere in the range's added lines.
-  const addedNames = new Set();
-  for (const file of hunks.values()) {
-    for (const name of declarationNames(file.added.map((line) => line.text))) addedNames.add(name);
+  // Rules 1 and 6 look for test declarations anywhere in the range's added
+  // lines: each name maps to the files that declare it.
+  const declaredIn = new Map();
+  const addedTexts = (path) => (hunks.get(path) || { added: [] }).added.map((line) => line.text);
+  for (const [path, file] of hunks) {
+    for (const name of declarationNames(file.added.map((line) => line.text), file.added.map((line) => line.hunk))) {
+      if (!declaredIn.has(name)) declaredIn.set(name, new Set());
+      declaredIn.get(name).add(path);
+    }
   }
 
   // Rule 1: deleted test files, or tests renamed out of the test pattern. A
   // deletion is excused only when its content went elsewhere: every test it
-  // declared is declared again in the range, or, for a file with no
-  // recognized declarations, a same-named test file was added that holds at
-  // least as many assertions.
+  // declared is declared again in the range, in files whose added lines hold
+  // at least as many assertions as it did, or, for a file with no recognized
+  // declarations, a same-named test file was added that holds that many.
   const addedTests = entries.filter((e) => (e.status === "A" || e.status === "C" || e.status === "R") && isTest(e.path));
   const deletedSources = entries
     .filter((e) => e.status === "D" && !isTest(e.oldPath) && !isSnapshot(e.oldPath) && SOURCE_FILE.test(baseName(e.oldPath)))
@@ -772,11 +1039,15 @@ function evaluate(range, entries, hunks, notes) {
   const rehomed = (path) => {
     const file = hunks.get(path);
     if (!file) return false;
-    const names = declarationNames(file.removed);
-    if (names.length) return names.every((name) => addedNames.has(name));
+    const names = declarationNames(file.removed, file.removedHunk);
     const needed = countAssertions(file.removed);
-    return addedTests.some((e) => baseName(e.path) === baseName(path)
-      && countAssertions((hunks.get(e.path) || { added: [] }).added.map((line) => line.text)) >= needed);
+    if (names.length) {
+      if (!names.every((name) => declaredIn.has(name))) return false;
+      const homes = new Set();
+      for (const name of names) for (const home of declaredIn.get(name)) homes.add(home);
+      return [...homes].reduce((sum, home) => sum + countAssertions(addedTexts(home)), 0) >= needed;
+    }
+    return addedTests.some((e) => baseName(e.path) === baseName(path) && countAssertions(addedTexts(e.path)) >= needed);
   };
   for (const entry of entries) {
     const gone = entry.status === "D" && isTest(entry.oldPath);
@@ -818,7 +1089,15 @@ function evaluate(range, entries, hunks, notes) {
       }
     }
     const file = hunks.get(entry.path);
-    if (!file || !isTest(entry.path)) continue;
+    if (!file) continue;
+    // A Rust source file with an inline test module is a test file here. It
+    // is read only when its changes could give a finding below.
+    if (!isTest(entry.path)) {
+      if (!isRust(entry.path)) continue;
+      const relevant = file.removed.some((text) => assertionCount(text) > 0 || nameAt([text], null, 0) !== null)
+        || file.added.some((line) => opensBlock(entry.path, line.text));
+      if (!relevant || !RUST_TESTS.test(postImage(range, entry.path) || "")) continue;
+    }
 
     // Rule 4: an assertion removed and re-added as a comment.
     const removedAssertions = new Set(file.removed.filter((text) => assertionCount(text) > 0).map(assertionKey));
@@ -827,6 +1106,25 @@ function evaluate(range, entries, hunks, notes) {
       const key = match ? assertionKey(match[1]) : null;
       if (key && removedAssertions.has(key)) {
         finding(errors, entry.path, line.n, "assertion commented out: " + line.text.trim(), "assertion-commented");
+      }
+    }
+    // Rule 4: an added line that opens a block comment over assertions that
+    // were already there. A removed opener in the same hunk is an edit to an
+    // existing comment.
+    const removedOpeners = new Set(file.removedHunk.filter((hunk, i) => opensBlock(entry.path, file.removed[i])));
+    const addedAt = new Set(file.added.map((line) => line.n));
+    let rows = null;
+    for (const line of file.added) {
+      if (!opensBlock(entry.path, line.text) || removedOpeners.has(line.hunk)) continue;
+      if (rows === null) rows = (postImage(range, entry.path) || "").split(/\r?\n/);
+      let wrapped = 0;
+      for (let k = line.n; k < rows.length; k++) {
+        const end = rows[k].indexOf("*/");
+        if (!addedAt.has(k + 1)) wrapped += assertionCount(end >= 0 ? rows[k].slice(0, end) : rows[k]);
+        if (end >= 0) break;
+      }
+      if (wrapped) {
+        finding(errors, entry.path, line.n, "assertions wrapped in a block comment: " + line.text.trim(), "assertion-commented");
       }
     }
 
@@ -842,8 +1140,8 @@ function evaluate(range, entries, hunks, notes) {
     }
 
     // Rule 6: a test declaration removed and not re-added by name.
-    for (const name of new Set(declarationNames(file.removed))) {
-      if (!addedNames.has(name)) {
+    for (const name of new Set(declarationNames(file.removed, file.removedHunk))) {
+      if (!declaredIn.has(name)) {
         finding(warnings.other, entry.path, null, "test removed and not re-added: " + name, "test-removed");
       }
     }
@@ -875,17 +1173,29 @@ function main() {
     return unknown(error.message);
   }
   const header = [range.label];
-  let index = { cleanup() {} };
+  // The private directory holds the empty hooks directory and, in
+  // working-tree mode, the index copy and the object directory. A run killed
+  // by a signal skips the finally and can leave it in the system temp dir.
+  let dir;
+  try { dir = mkdtempSync(join(tmpdir(), "test-integrity-")); } catch (error) {
+    return unknown("could not create a private directory: " + error.message, header);
+  }
   try {
-    if (!range.committed) {
-      try { index = prepareIndex(range); } catch (error) {
-        return unknown(error instanceof Unknown ? error.message : "could not prepare a private index: " + error.message, header);
+    try {
+      mkdirSync(join(dir, "hooks"));
+      pinRepositoryConfig(range.top, join(dir, "hooks"));
+      if (!range.committed) {
+        const index = prepareIndex(range, dir);
+        range.env = index.env;
+        range.sparseUnchecked = index.sparseUnchecked;
+        range.sparseExcluded = index.sparseExcluded;
       }
-      range.env = index.env;
+    } catch (error) {
+      return unknown(error instanceof Unknown ? error.message : "could not prepare the scan: " + error.message, header);
     }
     report(opt, range, header);
   } finally {
-    index.cleanup();
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
   }
 }
 
@@ -907,7 +1217,12 @@ function report(opt, range, header) {
     : isTest(e.path) || isRust(e.path) || isHarness(e.path)));
   const notes = { unscanned: [] };
   let hunks;
-  try { hunks = fetchHunks(range, targets, notes); } catch (error) {
+  try {
+    for (const { entry, encoding } of reencoded(range, targets)) {
+      notes.unscanned.push({ entry, reason: "git reads it through working-tree-encoding=" + encoding });
+    }
+    hunks = fetchHunks(range, targets, notes);
+  } catch (error) {
     if (error instanceof Unknown) return unknown(error.message, header);
     return unknown("git diff failed: " + error.message, header);
   }
@@ -917,6 +1232,15 @@ function report(opt, range, header) {
   if (/rename detection was skipped|renameLimit/.test(changes.stderr)) {
     warnings.unshift({ path: "(range)", line: null, rule: "rename-incomplete",
       message: "rename pairing was incomplete (git hit diff.renameLimit); a deleted test may have moved" });
+  }
+  if (range.sparseUnchecked) {
+    warnings.unshift({ path: "(sparse checkout)", line: null, rule: "sparse-unchecked",
+      message: range.sparseUnchecked + " skip-worktree test file(s) missing from disk were not checked:"
+        + " git could not evaluate the sparse-checkout rules (sparse-checkout check-rules needs git 2.42 or later)" });
+  }
+  if (range.sparseExcluded) {
+    warnings.unshift({ path: "(sparse checkout)", line: null, rule: "sparse-excluded",
+      message: range.sparseExcluded + " skip-worktree test file(s) outside the sparse checkout were not checked" });
   }
   if (opt.strict) errors.push(...warnings.splice(0));
 

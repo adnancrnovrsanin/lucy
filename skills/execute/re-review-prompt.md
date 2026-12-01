@@ -41,6 +41,8 @@ Subagent (general-purpose):
     If the diff file is missing, fetch the diff yourself:
     `git diff --stat [FIX_BASE_SHA]..[HEAD_SHA]` and
     `git diff [FIX_BASE_SHA]..[HEAD_SHA]`.
+    You then have no Test integrity section: say in your report that the
+    test integrity check did not run.
 
     Your review is read-only on this checkout. Do not mutate the working
     tree, the index, HEAD, or branch state in any way.
@@ -78,7 +80,8 @@ Subagent (general-purpose):
     out) is Important new breakage unless the brief asks for that change.
     Weigh each warning against the fix diff and report the ones that
     weaken a test. A fix that makes a finding pass by weakening its test
-    leaves that finding NOT ADDRESSED.
+    leaves that finding NOT ADDRESSED. If the section says it was not run,
+    or the package has no Test integrity section, say so.
 
     ## Output format
 
