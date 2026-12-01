@@ -26,6 +26,10 @@
 //            true for a row marker (a pytest.param row's mark, a table row's
 //            skip: true), which also carries bare (its row's code without
 //            the marker) and scope (the enclosing declaration's name).
+//            existing is true for a gate or an expected failure (a Rust
+//            #[cfg] or #[should_panic], a C# #if region, a PHPUnit
+//            requirement, JUnit's expected exception): it counts only as a
+//            rise in an existing test's status, never as a new marker.
 //   rows:    the code, read as bare, of the unmarked rows beside row markers.
 //   constraints: Go build constraints other than ignore, as { line, text }.
 //   bindings: module-level bindings, name to a digest of their code.
@@ -206,6 +210,19 @@ const RUBY_CALL = new RegExp(String.raw`^(RSpec\.)?(${RUBY_BASES}|${RUBY_HOOKS})
 const TEST_CALL_WORD = new RegExp(String.raw`^(?:${JS_BASES}|${JS_HOOKS})$`);
 const COFFEE_CALL = new RegExp(String.raw`^(${JS_BASES}|${JS_HOOKS})(?=\s*\(|\s+"")`);
 const CALL_LANGS = new Set(["js", "php", "kotlin", "groovy", "scala", "swift", "c", "coffee", null]);
+// Kotest's other spec styles (ShouldSpec, BehaviorSpec, FeatureSpec,
+// ExpectSpec) and their x forms, in a file that imports Kotest. A call of
+// one needs a string title, so Kotlin's own `when (x)` is no test.
+const KOTEST_BASES = "should|given|Given|when|When|then|Then|and|And|feature|scenario|expect";
+const KOTEST_ONLY = new RegExp(String.raw`^x?(?:${KOTEST_BASES})$`);
+const KOTLIN_CALL = new RegExp(String.raw`(?<![\w$.\\>:])(${JS_BASES}|x?(?:${KOTEST_BASES})|${JS_HOOKS})((?:\.[A-Za-z_$][\w$]*)*)(?=\s*\(|"")`, "g");
+const KOTEST_GROUPS = new Set(["given", "when", "and", "feature"]);
+// Ginkgo (Go), read only in a file that imports it: containers, specs, and
+// table entries with their P and X (pending) and F (focus) prefixes, and
+// hooks, called through a dot import or the package name.
+const GINKGO_IMPORT = /^github\.com\/onsi\/ginkgo(?:\/|$)/;
+const GINKGO_CALL = /(?<![\w$.])(?:ginkgo\.)?(?:([PXF]?)(Describe|Context|When|It|Specify|DescribeTable|Entry)|((?:Just)?(?:Before|After)Each|BeforeAll|AfterAll|(?:Synchronized)?(?:Before|After)Suite))(?=\s*\()/g;
+const GINKGO_GROUPS = new Set(["Describe", "Context", "When", "DescribeTable"]);
 
 const GROUP_CORES = new Set(["describe", "context", "suite", "feature"]);
 const HOOK_CORES = new Set([...JS_HOOKS.split("|"), "around", "let", "let!", "subject", "prepend_before", "append_before", "prepend_after", "append_after"]);
@@ -217,7 +234,7 @@ const PLAYWRIGHT_STATEMENTS = new Set(["skip", "fixme", "fail"]);
 const PEST_ROOTS = new Set(["it", "test", "describe", "todo", "beforeEach", "afterEach", "beforeAll", "afterAll"]);
 
 // Statement markers, matched on code lines that pass the keyword prefilter.
-const PREFILTER = /skip|Skip|only|todo|fail|pending|Ignore|Inconclusive|assume|markTest|pytestmark/;
+const PREFILTER = /skip|Skip|only|todo|fail|pending|Ignore|Inconclusive|assume|markTest|pytestmark|AssertionError|AssertionFailedError/;
 const STATEMENTS = [
   { langs: "js null coffee", re: /(?<![\w$.])this\.skip\(\s*\)/g, kind: "skip" },
   { langs: "js null coffee", re: /(?<![\w$.])t\.skip\(/g, kind: "skip" },
@@ -230,12 +247,19 @@ const STATEMENTS = [
   { langs: "python", re: /(?<![\w.])pytest\.importorskip\(/g, kind: "skip", whole: true },
   { langs: "python", re: /(?<![\w.])pytest\.mark\.(?:skip|skipif|xfail)\b/g, kind: "skip", pyMark: true },
   { langs: "go", re: /(?<![\w$])(?:[A-Za-z_]\w*\.T\(\)|t|b|tb)\.Skip(?:f|Now)?\(/g, kind: "skip" },
-  { langs: "java kotlin groovy scala", re: /(?<![\w$.])(?:(?:Assumptions|Assume)\.)?assume(True|False|That|NotNull|NoException)?\s*\(/g, kind: "skip", assume: true },
+  { langs: "go", re: /(?<![\w$.])(?:ginkgo\.)?Skip\(/g, kind: "skip", ginkgo: true },
+  { langs: "java kotlin groovy scala", re: /(?<![\w$.])(?:(?:[A-Za-z_]\w*\.)*(?:Assumptions|Assume)\.)?assume(True|False|That|NotNull|NoException)?\s*\(/g, kind: "skip", assume: true },
+  // Expecting an assertion error inverts the assertion inside it: an expected
+  // failure, which counts only on an existing test (status.mjs).
+  { langs: "java kotlin groovy scala", re: /(?<![\w$.])(?:(?:[A-Za-z_]\w*\.)*Assertions\.)?assertThrows\s*\(\s*(?:[A-Za-z_]\w*\.)*(?:AssertionError|AssertionFailedError)(?:\.class|::class)/g, kind: "skip", existing: true },
+  { langs: "kotlin", re: /(?<![\w$.])(?:assertFailsWith|shouldThrow\w*)\s*<\s*(?:[A-Za-z_]\w*\.)*(?:AssertionError|AssertionFailedError)\s*>/g, kind: "skip", existing: true },
   { langs: "csharp", re: /(?<![\w$.])Assert\.(Ignore|Inconclusive|Skip|SkipWhen|SkipUnless)\s*\(/g, kind: "skip", dotnet: true },
   { langs: "csharp", re: /(?<![\w$.])Skip\.(If|IfNot)\s*\(/g, kind: "skip", dotnet: true },
   { langs: "php", re: /(?<![\w$])markTest(?:Skipped|Incomplete)\s*\(/g, kind: "skip" },
   { langs: "php", re: /->\s*(skip|only|todo|skipOn\w+|onlyOn\w+)\s*\(/g, pest: true },
-  { langs: "ruby", re: /(?:^|;)\s*(?:skip|pending)(?=\s*\(|\s+""|\s*$|\s*;|\s+(?:if|unless)\b)/g, kind: "skip", word: true },
+  // At a statement start: a line start, after `;`, or first in a one-line
+  // block (`before { skip }`, `before do skip "wip" end`).
+  { langs: "ruby", re: /(?:^|;|\{|(?<![\w$])do(?![\w$]))(?:\s*\|[^|]*\|)?\s*(?:skip|pending)(?=\s*\(|\s+""|\s*$|\s*;|\s*\}|\s+end\b|\s+(?:if|unless)\b)/g, kind: "skip", word: true },
   { langs: "swift", re: /(?<![\w$])throw\s+XCTSkip\s*\(/g, kind: "skip" },
   { langs: "swift", re: /(?<![\w$])XCTSkip(If|Unless)\s*\(/g, kind: "skip", xct: true },
 ].map((s) => ({ ...s, langs: new Set(s.langs.split(" ").map((l) => (l === "null" ? null : l))) }));
@@ -248,6 +272,8 @@ const GO_IGNORE = /^\s*\/\/(?:go:build|\s*\+build)\s+ignore\b/;
 const KIND_OF = { skip: "skip", only: "focus", todo: "todo" };
 
 const BRACKET_ONLY = /^[\s{}()[\];,]*(?:(?:end|fi|done|esac)\b[\s{}()[\];,.]*)*$/;
+// Languages whose bodies are not braced.
+const INDENT_BODIES = new Set(["python", "ruby", "coffee", "elixir", "shell"]);
 const GUARD = /^(else\s+if|elif|elsif|else|if|unless|case|when|switch|except|catch|rescue|default(?=\s*:))(?![\w$])/;
 
 // ------------------------------------------------------------- image context
@@ -487,6 +513,10 @@ class Model {
     this.pyImports = this.lang === "python" ? pythonImports(img) : null;
     this.pyAliases = this.lang === "python" ? pythonAliases(img, this.pyImports) : new Map();
     this.moduleUses = [];
+    this.ginkgo = this.lang === "go" && img.lines.some((l) => l.strings.some((s) => GINKGO_IMPORT.test(s)));
+    // Kotest's other spec calls are read only in a file that imports Kotest,
+    // so Cucumber's Kotlin step definitions (`Given("...") { }`) are no tests.
+    this.kotest = this.lang === "kotlin" && /(?<![\w.])import\s+io\.kotest\./.test(img.flat);
     // Names that stand for a test call: `const itDb = DB ? it : it.skip`,
     // and wrapper functions found by a first pass (model()).
     this.aliases = this.lang === "js" || this.lang === null ? new Map([...jsAliases(img), ...wrappers]) : new Map();
@@ -501,26 +531,23 @@ class Model {
     const { img } = this;
     const stack = [];
     let run = null; // the pending annotation run: { items, line, target }
-    let region = 0; // depth of an #if false / #if 0 region, 0 when outside
-    let regionLine = -1;
+    // Open #if regions, outermost first: { line, run, before }, run being
+    // the branch's condition and before the conditions of earlier branches.
+    const regions = [];
     let resume = -1;
+    let resumed = -1; // where a line is read again after a group's `{`
     for (let n = 0; n < img.N; n++) {
       const line = img.lines[n];
-      if (line.constraint) this.constraint(n, line.constraint);
-      if (line.column < 0) { this.innermost[n] = stack.length ? stack[stack.length - 1] : -1; continue; }
       const lineStart = img.starts[n];
+      if (line.constraint && resume <= lineStart) this.constraint(n, line.constraint);
+      if (line.column < 0) { this.innermost[n] = stack.length ? stack[stack.length - 1] : -1; continue; }
       if (resume > lineStart) {
         this.innermost[n] = stack.length ? stack[stack.length - 1] : -1;
         if (resume >= img.lineEnd(n)) continue;
       } else {
         const code = line.code;
         if ((this.lang === "csharp" || this.lang === "c") && /^\s*#\s*(?:if|ifdef|ifndef|else|elif|endif)\b/.test(code)) {
-          const directive = code.trim();
-          if (region) {
-            if (/^#\s*(?:if|ifdef|ifndef)\b/.test(directive)) region++;
-            else if (/^#\s*endif\b/.test(directive)) region--;
-            else if (region === 1 && /^#\s*(?:else|elif)\b/.test(directive)) region = 0;
-          } else if (/^#\s*if\s+(?:false|0)\s*$/.test(directive)) { region = 1; regionLine = n; }
+          this.directive(n, regions);
           this.innermost[n] = stack.length ? stack[stack.length - 1] : -1;
           continue;
         }
@@ -557,16 +584,39 @@ class Model {
           continue;
         }
       }
-      const added = this.heads(n, at, run);
+      const added = this.heads(n, at, run, from === resumed);
       if (run) {
         this.annotationMarkers(run, n);
         run = null;
       }
+      let inner = -1;
       for (const index of added) {
         const d = this.decls[index];
-        if (region && (d.kind === "test" || d.kind === "group")) this.addMarker({ kind: "skip", form: "annotation", line: regionLine, owner: index });
+        if (this.gates(index)) {
+          for (const region of regions) {
+            // A region whose code never compiles (#if false) skips the test
+            // for good; another one skips it where its condition fails.
+            const active = joinAll([...region.before.map(negate), region.run]);
+            if (active === null) continue;
+            const skip = negate(active);
+            const existing = classifyCondition(skip) === "conditional";
+            this.addMarker({ kind: "skip", form: "annotation", line: region.line, owner: index, condition: skip, existing, at: img.starts[region.line] });
+          }
+        }
         if (d.open) stack.push(index);
         else d.end = n;
+        if (d.kind === "group" && d.bodyOpen > at && img.flat[d.bodyOpen] === "{" && img.lineOf(d.bodyOpen) === n) inner = d.bodyOpen + 1;
+      }
+      // A group whose body opens on its head line, with more code after the
+      // `{` (`public class T { [Fact] public void A() { } }`): read the rest
+      // of the line again from there, for the members it declares.
+      if (inner > 0 && !INDENT_BODIES.has(this.lang)) {
+        const next = img.skipSpace(inner, img.lineEnd(n));
+        if (next < img.lineEnd(n) && !BRACKET_ONLY.test(img.flat.slice(next, img.lineEnd(n)))) {
+          resume = next;
+          resumed = next;
+          n--;
+        }
       }
     }
     if (run) { run.target = -1; this.annotationMarkers(run, img.N); }
@@ -575,6 +625,26 @@ class Model {
     this.dataMarkers();
     this.qualify();
     this.calls();
+  }
+
+  // A C# or C preprocessor line: open, switch, or close an #if region. Each
+  // branch keeps the conditions of the branches before it, so a test under
+  // #else of `#if X` compiles only where X fails.
+  directive(n, regions) {
+    const m = /^#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$/.exec(this.img.lines[n].code.trim());
+    if (!m) return;
+    const expr = m[2].trim();
+    const cond = expr ? normalizeCondition(expr) : null;
+    if (m[1] === "if" || m[1] === "ifdef") regions.push({ line: n, run: cond, before: [] });
+    else if (m[1] === "ifndef") regions.push({ line: n, run: cond === null ? null : negate(cond), before: [] });
+    else if (!regions.length) return;
+    else if (m[1] === "endif") regions.pop();
+    else {
+      const top = regions[regions.length - 1];
+      if (top.run !== null) top.before.push(top.run);
+      top.run = m[1] === "elif" ? cond : null;
+      top.line = n;
+    }
   }
 
   // The last line of decl d's scope when line n closes it: the last code line
@@ -669,17 +739,25 @@ class Model {
             if (target !== null) (this.decls[target].uses ||= []).push(...found.uses);
             continue;
           }
+          // A gate or an expected failure acts only on a test or a group: a
+          // #[cfg(unix)] helper or import is platform code, not a skip.
+          if (found.existing && !this.gates(target)) continue;
           const at = found.at !== undefined ? found.at : item.at;
           this.addMarker({
             kind: found.kind, form: "annotation", line: img.lineOf(at), owner: target, condition: found.condition || null,
-            target: targetLineN < img.N ? targetLineN : -1, at, row: found.row,
+            target: targetLineN < img.N ? targetLineN : -1, at, row: found.row, existing: found.existing,
           });
         }
       }
     }
   }
 
-  // The markers one annotation item makes: [{ kind, condition }].
+  // Whether decl `index` (or null) is a test or a group, which a gate acts on.
+  gates(index) {
+    return index !== null && index >= 0 && (this.decls[index].kind === "test" || this.decls[index].kind === "group");
+  }
+
+  // The markers one annotation item makes: [{ kind, condition, existing }].
   annotationVocabulary(item) {
     const { img, lang } = this;
     const args = item.args !== null ? img.args(item.args) : [];
@@ -715,9 +793,12 @@ class Model {
       return out;
     }
     if (lang === "java" || lang === "kotlin" || lang === "groovy" || lang === "scala") {
-      if (name === "Disabled" || name === "Ignore" || name === "PendingFeature") out.push({ kind: "skip" });
-      else if (name === "Test" && /\benabled\s*=\s*false\b/.test(argText)) out.push({ kind: "skip" });
-      else if (/^(?:Disabled|Enabled)(?:On|If)\w*$/.test(name) || name === "IgnoreIf" || name === "Requires") {
+      if (name === "Disabled" || name === "Ignore" || name === "Ignored" || name === "PendingFeature") out.push({ kind: "skip" });
+      else if (name === "Test") {
+        if (/\benabled\s*=\s*false\b/.test(argText)) out.push({ kind: "skip" });
+        // JUnit 4's and TestNG's expected exception: an expected failure.
+        if (/\bexpected(?:Exceptions)?\s*=/.test(argText)) out.push({ kind: "skip", existing: true });
+      } else if (/^(?:Disabled|Enabled)(?:On|If)\w*$/.test(name) || name === "IgnoreIf" || name === "Requires") {
         out.push({ kind: "skip", condition: img.condition(item.at + 1, item.args !== null ? img.closeOf(item.args) + 1 : item.end) });
       } else if (name === "IgnoreRest") out.push({ kind: "focus" });
       return out;
@@ -728,11 +809,23 @@ class Model {
       else if (name === "cfg_attr" && args.length >= 2 && args.slice(1).some((r) => /^ignore\s*(?:=\s*""\s*)?$/.test(img.slice(r)))) {
         out.push({ kind: "skip", condition: img.condition(...args[0]) });
       } else if (inner === "cfg(any())" || inner === "cfg(FALSE)") out.push({ kind: "skip" });
+      // A cfg gate other than cfg(test) compiles the test only where its
+      // predicate holds: skipped where it does not.
+      else if (name === "cfg" && args.length === 1 && inner !== "cfg(test)") out.push({ kind: "skip", condition: negate(img.condition(...args[0])), existing: true });
+      else if (name === "should_panic") out.push({ kind: "skip", existing: true });
       return out;
     }
     if (lang === "csharp") {
       if (name === "Ignore" || name === "Explicit") out.push({ kind: "skip" });
-      else if (args.some((r) => /^Skip\s*=/.test(img.slice(r)))) out.push({ kind: "skip" });
+      // xUnit's Skip =, and NUnit's per-case Ignore =, IgnoreReason =, and
+      // Explicit = true.
+      else if (args.some((r) => /^(?:Skip|Ignore|IgnoreReason)\s*=|^Explicit\s*=\s*true$/.test(img.slice(r)))) out.push({ kind: "skip" });
+      return out;
+    }
+    if (lang === "php") {
+      // PHPUnit's #[RequiresPhp(...)], #[RequiresOperatingSystem(...)], and
+      // the rest skip the test where the requirement is not met.
+      if (/^Requires[A-Z]\w*$/.test(name)) out.push({ kind: "skip", condition: negate(img.condition(item.at, item.end)), existing: true });
       return out;
     }
     return out;
@@ -808,7 +901,9 @@ class Model {
   // -------------------------------------------------------- heads
 
   // Parse the heads on line n from offset `at`; returns the new decl indexes.
-  heads(n, at, run) {
+  // inside: the line is read again after a group's `{` on it, where only a
+  // statement head is new (call heads were read with the whole line).
+  heads(n, at, run, inside = false) {
     const { img, lang } = this;
     const added = [];
     const end = img.lineEnd(n);
@@ -819,8 +914,9 @@ class Model {
       const index = this.addDecl(statement, n, items, run);
       added.push(index);
       if (run) run.target = index;
+      if (lang === "php") this.phpDocRequires(run ? run.line : n, index);
     }
-    if (CALL_LANGS.has(lang) || lang === "ruby") {
+    if (!inside && (CALL_LANGS.has(lang) || lang === "ruby" || (lang === "go" && this.ginkgo))) {
       for (const head of this.callHeads(n, at, rest)) {
         if (head.statement) { this.playwright.push(head); continue; }
         const index = this.addDecl(head, n, EMPTY, null);
@@ -939,9 +1035,15 @@ class Model {
       const m = COFFEE_CALL.exec(rest);
       if (m && !/^\s*\(/.test(rest.slice(m[0].length))) out.push(this.rubyHead(n, at, [m[0], "", m[1]]));
     }
+    if (lang === "go") {
+      GINKGO_CALL.lastIndex = 0;
+      for (let m = GINKGO_CALL.exec(rest); m; m = GINKGO_CALL.exec(rest)) out.push(this.ginkgoHead(n, at + m.index, at + m.index + m[0].length, m));
+      return out.filter(Boolean);
+    }
     if (lang === "kotlin" && /^""\s*(?:\{|-\s*\{|\.config\s*\()/.test(rest)) out.push(this.kotestString(n, at));
-    JS_CALL.lastIndex = 0;
-    for (let m = JS_CALL.exec(rest); m; m = JS_CALL.exec(rest)) {
+    const callRe = lang === "kotlin" ? KOTLIN_CALL : JS_CALL;
+    callRe.lastIndex = 0;
+    for (let m = callRe.exec(rest); m; m = callRe.exec(rest)) {
       const head = this.jsHead(n, at + m.index, m[1], m[2]);
       if (head) out.push(head);
     }
@@ -1067,8 +1169,14 @@ class Model {
     let core = base;
     const markers = [];
     let prefix = "";
-    if (/^[xf](?:it|test|describe|context|specify)$/.test(base)) { prefix = base[0]; core = base.slice(1); }
-    let kind = GROUP_CORES.has(core) ? "group" : HOOK_CORES.has(core) ? "hook" : "test";
+    // Kotest's ShouldSpec, BehaviorSpec, FeatureSpec, and ExpectSpec calls.
+    const kotest = lang === "kotlin" && KOTEST_ONLY.test(base);
+    if (kotest && (chain.length || !this.kotest)) return null;
+    if (kotest) {
+      if (base[0] === "x") { prefix = "x"; core = base.slice(1); }
+      core = core.toLowerCase();
+    } else if (/^[xf](?:it|test|describe|context|specify)$/.test(base)) { prefix = base[0]; core = base.slice(1); }
+    let kind = GROUP_CORES.has(core) || (kotest && KOTEST_GROUPS.has(core)) ? "group" : HOOK_CORES.has(core) ? "hook" : "test";
     for (const member of chain) {
       if (member === "describe") kind = "group";
       else if (HOOK_MEMBERS.has(member)) kind = "hook";
@@ -1120,8 +1228,9 @@ class Model {
     const args = img.args(last);
     const first = args.length ? img.slice(args[0]) : "";
     const firstIsString = isString(first);
-    // x and f prefixes need a string title, as the line rules always required.
-    if (prefix && !firstIsString) return null;
+    // x and f prefixes need a string title, as the line rules always required;
+    // so do Kotest's other spec calls.
+    if ((prefix || kotest) && !firstIsString) return null;
     const js = lang === "js" || lang === null;
     if (kind === "hook") {
       return { kind: "hook", name: null, at, n, bodyOpen: last, bodyClose: img.partner[last], open: this.opensPast(n, at), markers,
@@ -1173,8 +1282,9 @@ class Model {
     const tail = this.chainMarkers(close);
     markers.push(...tail);
     // A titled test call with no function (Mocha's and Jasmine's pending
-    // test, Vitest's todo) runs nothing: a todo.
-    if (js && kind === "test" && !curried && args.length === 1 && firstIsString && !markers.length) markers.push({ kind: "todo" });
+    // test, Vitest's todo, Pest's todo) runs nothing: a todo.
+    const bareTodo = js || (lang === "php" && (core === "it" || core === "test"));
+    if (bareTodo && kind === "test" && !curried && args.length === 1 && firstIsString && !markers.length) markers.push({ kind: "todo" });
     const ident = markers.find((mk) => mk.pendingIdent);
     const head = {
       kind, name, at, n, bodyOpen: last, bodyClose: close, open: this.opensPast(n, at) || close < 0 || img.lineOf(close) > n,
@@ -1183,6 +1293,32 @@ class Model {
       ctx: js && kind === "test" ? this.callbackContext(args, close) : null,
     };
     return head;
+  }
+
+  // A Ginkgo container, spec, table entry, or hook call at `at`, its name
+  // ending at `nameEnd` (m: the GINKGO_CALL match). P and X prefixes and the
+  // Pending decorator make a pending node, a skip; F and the Focus decorator
+  // a focused one. A spec given only its title is pending too, read as a
+  // todo, as a JS it("x").
+  ginkgoHead(n, at, nameEnd, m) {
+    const { img } = this;
+    const open = img.skipSpace(nameEnd);
+    if (img.flat[open] !== "(") return null;
+    const close = img.partner[open];
+    const isOpen = this.opensPast(n, at) || close < 0 || img.lineOf(close) > n;
+    if (m[3]) return { kind: "hook", name: null, at, n, bodyOpen: open, bodyClose: close, open: isOpen, markers: [] };
+    const args = img.args(open);
+    if (!args.length || !isString(img.slice(args[0]))) return null;
+    const kind = GINKGO_GROUPS.has(m[2]) ? "group" : "test";
+    const markers = [];
+    if (m[1] === "P" || m[1] === "X") markers.push({ kind: "skip" });
+    if (m[1] === "F") markers.push({ kind: "focus" });
+    for (const r of args.slice(1)) {
+      const word = /^(?:ginkgo\.)?(Pending|Focus)$/.exec(img.slice(r));
+      if (word) markers.push({ kind: word[1] === "Pending" ? "skip" : "focus", at: r[0], line: img.lineOf(r[0]) });
+    }
+    if (kind === "test" && m[2] !== "Entry" && args.length === 1 && !markers.length) markers.push({ kind: "todo" });
+    return { kind, name: img.stringAt(args[0][0]), at, n, bodyOpen: open, bodyClose: close, open: isOpen, markers };
   }
 
   // A Kotest string spec: "name" { }, "name" - { }, "name".config(...) { }.
@@ -1209,11 +1345,28 @@ class Model {
       const m = /^(->|\.)\s*([A-Za-z_]\w*)\s*\(/.exec(img.flat.slice(j, j + 80));
       if (!m) break;
       const open = j + m[0].length - 1;
-      const found = m[1] === "->" ? this.pestMember(m[2], open, true) :(m[2] === "config" && /\benabled\s*=\s*false\b/.test(img.flat.slice(open, img.closeOf(open))) ? { kind: "skip" } : null);
+      const found = m[1] === "->" ? this.pestMember(m[2], open, true) : m[2] === "config" ? this.kotestConfig(open) : null;
       if (found) out.push({ ...found, line: img.lineOf(j), at: j });
       i = img.closeOf(open) + 1;
     }
     return out;
+  }
+
+  // Kotest's .config(enabled = X), .config(enabledIf = { ... }), and
+  // .config(enabledOrReasonIf = ...): skipped where X does not hold, so
+  // `enabled = false` is unconditional and `enabled = true` none. A
+  // lambda's body is the condition.
+  kotestConfig(open) {
+    const { img } = this;
+    for (const r of img.args(open)) {
+      const kv = /^(enabled|enabledIf|enabledOrReasonIf)\s*=\s*/.exec(img.slice(r));
+      if (!kv) continue;
+      let value = img.condition(r[0] + kv[0].length, r[1]);
+      const lambda = /^\{(?:[\w,]*->)?([^]*)\}$/.exec(value);
+      if (lambda) value = normalizeCondition(lambda[1]);
+      return { kind: "skip", condition: negate(value) };
+    }
+    return null;
   }
 
   // Pest's chained marker methods; null for anything else (->with, ->group).
@@ -1287,10 +1440,11 @@ class Model {
       const text = img.slice(r);
       const sym = /^:(skip|pending|focus)$/.exec(text);
       if (sym) { markers.push({ kind: sym[1] === "focus" ? "focus" : "skip" }); continue; }
-      const kv = /^(skip|pending|focus)\s*:\s*/.exec(text);
+      // `skip: v`, or the hash-rocket `:skip => v`.
+      const kv = /^(skip|pending|focus)\s*:\s*|^:(skip|pending|focus)\s*=>\s*/.exec(text);
       if (!kv) continue;
       const value = text.slice(kv[0].length);
-      const kindOf = kv[1] === "focus" ? "focus" : "skip";
+      const kindOf = (kv[1] || kv[2]) === "focus" ? "focus" : "skip";
       if (/^(?:false|nil)$/.test(value)) continue;
       if (value === "true" || isString(value)) markers.push({ kind: kindOf });
       else markers.push({ kind: kindOf, condition: img.condition(r[0] + kv[0].length, r[1]) });
@@ -1375,6 +1529,21 @@ class Model {
     return index;
   }
 
+  // PHPUnit's @requires in the doc comment above a test or a class head: the
+  // test or class is skipped where the requirement is not met.
+  phpDocRequires(n, index) {
+    if (!this.gates(index)) return;
+    const { img } = this;
+    for (let k = n - 1; k >= 0 && k >= n - 40; k--) {
+      const line = img.lines[k];
+      if (line.column >= 0) return;
+      const m = /(?:^|[\s*])@requires\s+(\S.*?)\s*$/.exec(line.comment);
+      if (!m) continue;
+      this.addMarker({ kind: "skip", form: "annotation", line: k, owner: index, condition: negate(normalizeCondition("requires " + m[1])),
+        at: img.starts[k], target: this.decls[index].line, existing: true });
+    }
+  }
+
   // PHPUnit's /** @test */ in the comment lines above a head.
   phpDocTest(n) {
     const { img } = this;
@@ -1424,7 +1593,7 @@ class Model {
     this.markers.push({
       kind: marker.kind, form: marker.form, line, owner: marker.owner === undefined ? null : marker.owner, via: marker.via || null,
       condition: marker.condition === undefined ? null : marker.condition, at, target: marker.target === undefined ? -1 : marker.target,
-      row: Boolean(marker.row), dup: marker.dup === undefined ? null : marker.dup,
+      row: Boolean(marker.row), dup: marker.dup === undefined ? null : marker.dup, existing: Boolean(marker.existing),
     });
   }
 
@@ -1451,9 +1620,10 @@ class Model {
       const code = img.lines[n].code;
       if (img.lines[n].column < 0 || !PREFILTER.test(code)) continue;
       for (const rule of rules) {
+        if (rule.ginkgo && !this.ginkgo) continue;
         rule.re.lastIndex = 0;
         for (let m = rule.re.exec(code); m; m = rule.re.exec(code)) {
-          const at = img.starts[n] + m.index + (rule.word ? m[0].search(/\w/) : 0);
+          const at = img.starts[n] + m.index + (rule.word ? m[0].search(/(?:skip|pending)$/) : 0);
           if (this.inAnnotation(at)) continue;
           if (rule.reference) {
             this.addMarker({ kind: m[1] === "only" ? "focus" : "skip", form: "reference", line: n, owner: null, at, condition: joinAll(this.sameLineGuards(n, at)) });
@@ -1509,7 +1679,7 @@ class Model {
           }
           let moduleLevel = false;
           if (rule.moduleLevel && hasArgs && args.some((r) => /^allow_module_level\s*=\s*True$/.test(img.slice(r)))) moduleLevel = true;
-          this.statement({ kind, line: n, at, condition: own, moduleLevel });
+          this.statement({ kind, line: n, at, condition: own, moduleLevel, existing: rule.existing });
         }
       }
     }
@@ -1654,7 +1824,7 @@ class Model {
   }
 
   // Place a statement marker: owner by scope, condition by guards.
-  statement({ kind, line, at, condition, moduleLevel }) {
+  statement({ kind, line, at, condition, moduleLevel, existing }) {
     const container = this.containerAt(line, at);
     let owner = null;
     let via = null;
@@ -1673,7 +1843,7 @@ class Model {
     const parts = [...guards];
     if (condition) parts.push(condition);
     const joined = joinAll(parts);
-    this.addMarker({ kind, form, line, owner, via, at, condition: joined });
+    this.addMarker({ kind, form, line, owner, via, at, condition: joined, existing });
   }
 
   // -------------------------------------------------------- guards
@@ -2181,6 +2351,7 @@ class Model {
         kind: mk.kind, form: mk.form, line: mk.line + 1, owner: mk.owner, via: mk.via, conditional, condition,
         text: (img.raw[mk.line] || "").trim(), key, row: mk.row,
       };
+      if (mk.existing) out.existing = true;
       if (mk.row) {
         out.bare = this.rowText(mk.line);
         out.scope = this.scopeName(typeof mk.owner === "number" ? mk.owner : this.innermost[mk.line]);

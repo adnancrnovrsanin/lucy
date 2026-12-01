@@ -1330,6 +1330,131 @@ cases("round3", [
   },
 ]);
 
+// ------------------------------------------------------------- fix round, stage 4
+
+// Marker vocabulary of the other languages: Ginkgo, expected-failure markers,
+// RSpec hash-rocket metadata and one-line hooks, Kotest's other spec styles,
+// NUnit's per-case arguments, C# #if and Rust #[cfg] gates, PHPUnit
+// requirements, Pest's titled call with no closure, a fully qualified
+// assumption, and a C# class written on one line. A gate or an expected
+// failure carries `existing`: it counts only as a rise in an existing test's
+// status (status.mjs).
+const existingOf = (result) => result.markers.map((m) => Boolean(m.existing));
+cases("round4", [
+  {
+    name: "Ginkgo: Skip(), P, X, and F prefixes, the Pending and Focus decorators, a hook's Skip, and a spec with no body",
+    path: "calc_test.go",
+    lines: ["package calc", "import (", "\t. \"github.com/onsi/ginkgo/v2\"", "\t. \"github.com/onsi/gomega\"", ")", "var _ = Describe(\"Calc\", func() {",
+      "\tBeforeEach(func() {", "\t\tif os.Getenv(\"CI\") != \"\" {", "\t\t\tSkip(\"ci\")", "\t\t}", "\t})", "\tIt(\"adds\", func() {", "\t\tSkip(\"flaky\")",
+      "\t\tExpect(Add(2, 3)).To(Equal(5))", "\t})", "\tPIt(\"subs\", func() {})", "\tXIt(\"muls\", func() {})", "\tFIt(\"divs\", func() {})",
+      "\tIt(\"mods\", Pending, func() {})", "\tIt(\"pows\", Label(\"slow\"), func() {})", "\tPDescribe(\"ops\", func() {", "\t\tIt(\"negates\", func() {})", "\t})",
+      "\tIt(\"rounds\")", "\tginkgo.It(\"floors\", ginkgo.Focus, func() {})", "})"],
+    decls: ["group Calc 6-26", "hook ? 7-11", "test Calc > adds 12-15", "test Calc > subs 16-16", "test Calc > muls 17-17", "test Calc > divs 18-18", "test Calc > mods 19-19",
+      "test Calc > pows 20-20", "group Calc > ops 21-23", "test Calc > ops > negates 22-22", "test Calc > rounds 24-24", "test Calc > floors 25-25"],
+    markers: ["skip/statement 9 Calc via hook if os.Getenv(\"CI\")!=\"\"", "skip/statement 13 Calc > adds", "skip/call 16 Calc > subs", "skip/call 17 Calc > muls",
+      "focus/call 18 Calc > divs", "skip/call 19 Calc > mods", "skip/call 21 Calc > ops", "todo/call 24 Calc > rounds", "focus/call 25 Calc > floors"],
+  },
+  {
+    name: "Ginkgo: without a Ginkgo import, It( and Skip( are plain Go calls",
+    path: "calc_test.go",
+    lines: ["package calc", "func TestAdd(t *testing.T) {", "\tIt(\"adds\", func() {})", "\tSkip(\"x\")", "}"],
+    decls: ["test TestAdd 2-5"],
+    markers: [],
+  },
+  {
+    name: "Rust: #[should_panic] and #[cfg(...)] on tests and test modules carry existing; cfg(test) and a gated helper are none",
+    path: "src/lib.rs",
+    lines: ["#[cfg(all(test, feature = \"slow\"))]", "mod tests {", "    #[test]", "    #[should_panic]", "    fn a() { assert_eq!(1, 2); }", "    #[test]",
+      "    #[should_panic(expected = \"divide\")]", "    fn b() {}", "    #[test]", "    #[cfg(target_os = \"haiku\")]", "    fn c() {}", "    #[cfg(unix)]",
+      "    fn helper() {}", "}", "#[cfg(test)]", "mod more {", "    #[test]", "    fn d() {}", "}"],
+    markers: ["skip/annotation 1 tests if !(all(test,feature=\"slow\"))", "skip/annotation 4 tests > a", "skip/annotation 7 tests > b",
+      "skip/annotation 10 tests > c if !(target_os=\"haiku\")"],
+    check(result) { assert.deepEqual(existingOf(result), [true, true, true, true]); },
+  },
+  {
+    name: "JVM: expected exceptions on @Test, assertThrows of an assertion error, and a fully qualified assumption",
+    path: "src/test/java/CalcTest.java",
+    lines: ["public class CalcTest {", "  @Test(expected = AssertionError.class)", "  public void adds() { assertEquals(5, add(2, 3)); }",
+      "  @Test(expectedExceptions = IllegalStateException.class)", "  public void subs() {}", "  @Test", "  public void muls() {",
+      "    assertThrows(AssertionError.class, () -> assertEquals(6, mul(2, 3)));", "    assertThrows(IllegalArgumentException.class, () -> mul(-1, 0));", "  }",
+      "  @Test", "  public void divs() {", "    org.junit.jupiter.api.Assumptions.assumeTrue(false);", "  }", "}"],
+    markers: ["skip/annotation 2 CalcTest > adds", "skip/annotation 4 CalcTest > subs", "skip/statement 8 CalcTest > muls", "skip/statement 13 CalcTest > divs"],
+    check(result) { assert.deepEqual(existingOf(result), [true, true, true, false]); },
+  },
+  {
+    name: "Kotest: @Ignored, x forms of the other spec styles, and config conditions; Kotlin's when is no test",
+    path: "src/test/kotlin/CalcSpec.kt",
+    lines: ["import io.kotest.core.spec.style.*", "@Ignored", "class A : FunSpec({", "  test(\"adds\") { }", "})", "class B : ShouldSpec({", "  should(\"add\") { }", "  xshould(\"sub\") { }", "})",
+      "class C : BehaviorSpec({", "  given(\"a calc\") {", "    xwhen(\"adding\") {", "      then(\"sums\") { }", "    }", "    When(\"subbing\") {",
+      "      xthen(\"diffs\") { }", "    }", "  }", "  xgiven(\"b\") { }", "})", "class D : FeatureSpec({", "  feature(\"calc\") {", "    xscenario(\"adds\") { }",
+      "  }", "  xfeature(\"old\") { }", "})", "class E : ExpectSpec({", "  xexpect(\"adds\") { }", "  test(\"x\").config(enabledIf = { false }) { }",
+      "  test(\"y\").config(enabledIf = { _ -> isCi() }) { }", "  test(\"z\").config(enabled = !onCi) { }", "  \"w\".config(enabled = true) { }", "})",
+      "fun f(x: Int) = when (x) { 1 -> \"a\" else -> \"b\" }"],
+    markers: ["skip/annotation 2 A", "skip/call 8 B > sub", "skip/call 12 C > a calc > adding", "skip/call 16 C > a calc > subbing > diffs", "skip/call 19 C > b",
+      "skip/call 23 D > calc > adds", "skip/call 25 D > old", "skip/call 28 E > adds", "skip/call 29 E > x", "skip/call 30 E > y if !(isCi())",
+      "skip/call 31 E > z if !(!onCi)"],
+    check(result) {
+      assert.deepEqual(result.decls.filter((d) => d.kind === "test").map((d) => d.qname), ["A > adds", "B > add", "B > sub", "C > a calc > adding > sums",
+        "C > a calc > subbing > diffs", "D > calc > adds", "E > adds", "E > x", "E > y", "E > z", "E > w"]);
+      assert.deepEqual(result.decls.filter((d) => d.line === 34).map((d) => d.kind), ["function"], "Kotlin's when (x) is no group");
+      // Without a Kotest import, Cucumber's step definitions are no tests.
+      const steps = build("src/test/kotlin/Steps.kt", ["class Steps : En {", "  init {", "    Given(\"a cart\") { }", "    xthen(\"x\") { }", "  }", "}"]);
+      assert.deepEqual(steps.decls.map(showDecl), ["group Steps 1-6"]);
+      assert.deepEqual(steps.markers, []);
+    },
+  },
+  {
+    name: "C#: NUnit per-case Ignore, IgnoreReason, and Explicit, and #if regions as conditions",
+    path: "tests/Calc.Tests/CalcTests.cs",
+    lines: ["public class CalcTests", "{", "    [TestCase(2, 2, 4, Ignore = \"flaky\")]", "    [TestCase(1, 1, 2)]", "    public void Adds(int a, int b, int c) { }",
+      "    [TestCase(1, IgnoreReason = \"x\")]", "    public void Subs(int a) { }", "    [TestCase(1, Explicit = true)]", "    public void Muls(int a) { }",
+      "    [TestCase(1, Explicit = false)]", "    public void Divs(int a) { }", "#if RUN_FLAKY", "    [Fact]", "    public void Flaky() { }", "#else", "    [Fact]",
+      "    public void Stable() { }", "#endif", "#if DEBUG && !NETFRAMEWORK", "#if false", "    [Fact] public void Off() { }", "#endif", "    [Fact] public void Dbg() { }",
+      "#endif", "#if true", "    [Fact] public void On() { }", "#endif", "#ifdef LEGACY", "    [Fact] public void Old() { }", "#endif", "}"],
+    markers: ["skip/annotation 3 CalcTests > Adds", "skip/annotation 6 CalcTests > Subs", "skip/annotation 8 CalcTests > Muls", "skip/annotation 12 CalcTests > Flaky if !(RUN_FLAKY)",
+      "skip/annotation 15 CalcTests > Stable if !(!(RUN_FLAKY))", "skip/annotation 19 CalcTests > Off if !(DEBUG&&!NETFRAMEWORK)",
+      "skip/annotation 19 CalcTests > Dbg if !(DEBUG&&!NETFRAMEWORK)", "skip/annotation 20 CalcTests > Off", "skip/annotation 28 CalcTests > Old if !(LEGACY)"],
+    check(result) { assert.deepEqual(existingOf(result), [false, false, false, true, true, true, true, false, true]); },
+  },
+  {
+    name: "C#: a class head and an attributed member on one line (ER-3)",
+    path: "src/Foo.UnitTests/PriceTest.cs",
+    lines: ["public class PriceTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, 3); } }", "namespace N { public class Q { [Fact] public void B() { } } }",
+      "public class R {", "    [Fact] public void C() { }", "}"],
+    decls: ["group PriceTest 1-1", "test PriceTest > Adds 1-1", "group N 2-2", "group N > Q 2-2", "test N > Q > B 2-2", "group R 3-5", "test R > C 4-4"],
+    markers: ["skip/annotation 1 PriceTest > Adds"],
+    check() {
+      // Call heads are read once per line, not again after the group's `{`.
+      const kt = build("src/test/kotlin/S.kt", ["class S : FunSpec({ test(\"a\") { } })", "class T { @Test fun b() { } }"]);
+      assert.deepEqual(kt.decls.map(showDecl), ["group S 1-1", "test S > a 1-1", "group T 2-2", "test T > b 2-2"]);
+    },
+  },
+  {
+    name: "PHPUnit: requirement attributes and @requires docblocks are conditions; Pest's titled call with no closure is a todo",
+    path: "tests/CalcTest.php",
+    lines: ["<?php", "/**", " * @requires extension redis", " */", "class CalcTest extends TestCase", "{", "    #[Test]", "    #[RequiresPhp('>= 99.0')]",
+      "    public function adds(): void {}", "    /** @requires PHP >= 99.0 */", "    public function testSubs(): void {}", "    #[RequiresOperatingSystemFamily('Linux'), Test]",
+      "    public function muls(): void {}", "    public function testDivs(): void {}", "}"],
+    markers: ["skip/annotation 3 CalcTest if !(requires extension redis)", "skip/annotation 8 CalcTest > adds if !(RequiresPhp(\">= 99.0\"))",
+      "skip/annotation 10 CalcTest > testSubs if !(requires PHP>=99.0)", "skip/annotation 12 CalcTest > muls if !(RequiresOperatingSystemFamily(\"Linux\"))"],
+    check(result) {
+      assert.deepEqual(existingOf(result), [true, true, true, true]);
+      const pest = build("tests/Feature/PestTest.php", ["<?php", "it('adds');", "test('subs');", "it('muls')->todo();", "it('divs', function () {});", "describe('d');"]);
+      assert.deepEqual(pest.markers.map((m) => showMarker(pest, m)), ["todo/call 2 adds", "todo/call 3 subs", "todo/call 4 muls"]);
+    },
+  },
+  {
+    name: "RSpec: hash-rocket metadata, and skip or pending in a one-line brace or do hook",
+    path: "spec/calc_spec.rb",
+    lines: ["RSpec.describe Calc, :skip => true do", "  before { skip(\"wip\") }", "  before(:each) { skip \"wip\" }", "  before { skip }", "  before do skip \"wip\" end",
+      "  it \"adds\", :skip => \"later\" do", "  end", "  it \"subs\", :pending => true do", "  end", "  it \"muls\", :focus => true do", "  end",
+      "  it \"divs\", :skip => false do", "  end", "  let(:items) { skip_list }", "  it \"x\" do", "    m = { skip: 1 }", "  end", "  it \"y\", :slow => ENV[\"CI\"] do", "  end",
+      "  it \"z\", :skip => ENV[\"CI\"] do", "  end", "end"],
+    markers: ["skip/call 1 Calc", "skip/statement 2 Calc via hook", "skip/statement 3 Calc via hook", "skip/statement 4 Calc via hook", "skip/statement 5 Calc via hook",
+      "skip/call 6 Calc > adds", "skip/call 8 Calc > subs", "focus/call 10 Calc > muls", "skip/call 20 Calc > z if ENV[\"CI\"]"],
+  },
+]);
+
 // ------------------------------------------------------------- vocabulary
 
 // Every form of today's SKIP_PATTERNS, FOCUS_PATTERNS, and todo patterns, and
@@ -1509,6 +1634,25 @@ test("speed: many aliases, wrappers, and nested context callbacks model in well 
     ["tests/wrappers.test.js", Array.from({ length: 20000 }, (_, k) => "function w" + k + "(name, fn) { it(name, fn); }\n").join("") +
       Array.from({ length: 20000 }, (_, k) => "w" + k + "(\"t" + k + "\", () => {});\n").join(""), (r) => r.decls.filter((d) => d.kind === "test" && d.name).length === 20000],
     ["tests/ctx.test.js", "it(\"a\", (t) => { ".repeat(20000) + "t.skip();" + " });".repeat(20000) + "\n", (r) => r.markers.length === 1],
+  ]) {
+    const image = scan(text, path);
+    const started = Date.now();
+    const result = model(image, path);
+    const elapsed = Date.now() - started;
+    assert.ok(check(result), path);
+    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
+  }
+});
+
+// Fix round stage 4: a line read again after each group's `{` on it, so
+// 20,000 classes nested on one line must not each copy the rest of the line;
+// and 20,000 Ginkgo specs on one line.
+test("speed: one line of 20,000 nested C# classes, and of 20,000 Ginkgo specs, model in well under two seconds", () => {
+  for (const [path, text, check] of [
+    ["tests/A.Tests/Deep.cs", "public class C { ".repeat(20000) + "[Fact] public void A() { } " + "} ".repeat(20000) + "\n",
+      (r) => r.decls.length === 20001 && r.decls[20000].kind === "test"],
+    ["calc_test.go", "package calc\nimport . \"github.com/onsi/ginkgo/v2\"\nvar _ = Describe(\"g\", func() { " + "PIt(\"a\", func() {}); ".repeat(20000) + "})\n",
+      (r) => r.decls.length === 20001 && r.markers.length === 20000],
   ]) {
     const image = scan(text, path);
     const started = Date.now();

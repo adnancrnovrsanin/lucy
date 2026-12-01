@@ -29,12 +29,13 @@ const HELP = `usage: test-integrity.mjs [--base <ref>] [--head <ref>] [--strict]
 
 Report evidence that tests were weakened between a base and the current work,
 read from both copies of every changed test file: test files deleted or
-renamed out of the test pattern, existing tests newly skipped, focused, or
-marked todo, new skip or focus markers, assertions commented out, Python or
-Ruby tests shadowed by a later definition (errors); fewer assertions, removed
-tests, a changed skip condition or condition input, build constraints added to
-Go test files, snapshot changes, harness flags that hide failures, todo markers
-on new tests, and tautological assertions (warnings). Never runs a test.
+renamed out of the test pattern, existing tests newly skipped, gated, expected
+to fail, focused, or marked todo, new skip or focus markers, assertions
+commented out, Python or Ruby tests shadowed by a later definition (errors);
+fewer assertions, removed tests, a changed skip condition or condition input,
+build constraints added to Go test files, snapshot changes, harness flags that
+hide failures, todo markers on new tests, and tautological assertions
+(warnings). Never runs a test.
 
   --base <ref>            compare merge-base(HEAD, ref) with the working tree,
                           untracked files included
@@ -64,7 +65,10 @@ tests named at run time (.each titles built from data, computed names),
 tag-based deselection (a test gaining a tag a harness setting already
 excludes), a skip carried between two tests retitled together (their bodies
 swapped) or onto a table row the same change edits, which tests a changed
-conftest.py fixture reaches, and gate ledger tampering (.lucy/ is
+conftest.py fixture reaches, a gate (#[cfg], #if, a PHPUnit
+requirement) or an expected failure (#[should_panic], an expected
+exception) on a new test, Ginkgo specs or Kotest's other spec styles in a file
+that does not import them, and gate ledger tampering (.lucy/ is
 git-ignored; gate-check's approval binding covers it).
 
 exit codes: 0 clean, 1 findings, 2 unknown.`;

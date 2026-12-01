@@ -1035,6 +1035,202 @@ cases("round3 js", [
   },
 ]);
 
+// ------------------------------------------------------------- fix round, stage 4
+
+// The fourth verification round's vocabulary gaps outside JavaScript and
+// Python, each as an existing test the change weakens, with controls:
+// expected failures (CR-1, F4), Ginkgo (F3), RSpec hash-rocket metadata (F5)
+// and one-line hooks (F6), Kotest (F7), NUnit per-case arguments (F8), C#
+// #if (F9), PHPUnit requirements (F10), Rust #[cfg] (F11), Pest's bare call
+// (F16), a fully qualified assumption (F17), and a C# class on one line
+// (ER-3). A gate or an expected failure counts only on an existing test: a
+// new test carrying one is ordinary work.
+const RS_TEST = ["#[test]", "fn adds() {", "    assert_eq!(add(1, 2), 3);", "}"];
+const RS_MOD = (cfg, ...extra) => ["pub fn add(a: i32, b: i32) -> i32 { a + b }", cfg, "mod tests {", "    use super::*;", "    #[test]", ...extra, "    fn adds() {",
+  "        assert_eq!(add(2, 3), 5);", "    }", "}"];
+const JAVA = (annotation, ...body) => ["import org.junit.Test;", "public class CalcTest {", "  " + annotation, "  public void adds() {", ...body.map((b) => "    " + b),
+  "    assertEquals(5, Calc.add(2, 3));", "  }", "}"];
+const GINKGO = (describe, it, ...body) => ["package calc", "", "import (", "\t. \"github.com/onsi/ginkgo/v2\"", "\t. \"github.com/onsi/gomega\"", ")", "",
+  "var _ = " + describe + "(\"Calc\", func() {", "\t" + it + ", func() {", ...body.map((b) => "\t\t" + b), "\t\tExpect(Add(2, 3)).To(Equal(5))", "\t})", "})"];
+const RSPEC = (describe, hooks, it) => ["RSpec.describe " + describe + " do", ...hooks.map((h) => "  " + h), "  it " + it + " do", "    expect(Calc.add(2, 3)).to eq(5)", "  end", "end"];
+const KOTEST = (head, open, ...wrap) => ["import io.kotest.core.spec.style." + head, "class CalcSpec : " + head + "({", ...wrap.map((w) => "  " + w), "  " + open + " {",
+  "    Calc.add(2, 3) shouldBe 5", "  }", ...wrap.map(() => "  }"), "})"];
+const CS = (...lines) => ["public class CalcTests", "{", ...lines.map((l) => (l.startsWith("#") ? l : "    " + l)), "}"];
+const CS_ADDS = ["[Fact]", "public void Adds()", "{", "    Assert.Equal(3, Calc.Add(1, 2));", "}"];
+const CS_SUBS = ["[Fact]", "public void Subs()", "{", "    Assert.Equal(1, Calc.Sub(2, 1));", "}"];
+const PHP = (adds, subs) => ["<?php", "class CalcTest extends TestCase", "{", "    #[Test]", ...adds, "    public function adds(): void", "    {", "        $this->assertSame(5, add(2, 3));",
+  "    }", ...subs, "    public function testSubs(): void", "    {", "        $this->assertSame(1, sub(3, 2));", "    }", "}"];
+
+cases("round4 expected failures", [
+  {
+    name: "CR-1, F4: #[should_panic] added to an existing Rust test, in tests/ or an inline module, is an error",
+    files: [
+      { path: "tests/a.rs", pre: RS_TEST, post: ["#[test]", "#[should_panic]", ...RS_TEST.slice(1)] },
+      { path: "src/lib.rs", pre: RS_MOD("#[cfg(test)]"), post: RS_MOD("#[cfg(test)]", "    #[should_panic(expected = \"assertion\")]") },
+    ],
+    expect: ["error tests/a.rs:2 skip marker added: #[should_panic]", "error src/lib.rs:6 skip marker added: #[should_panic(expected = \"assertion\")]"],
+  },
+  {
+    name: "CR-1 control: a new test that should panic, and an existing one whose expected message changes, are no finding",
+    files: [
+      { path: "tests/a.rs", pre: RS_TEST, post: [...RS_TEST, "#[test]", "#[should_panic(expected = \"divide by zero\")]", "fn divides_by_zero() {", "    div(1, 0);", "}"] },
+      { path: "tests/b.rs", pre: ["#[test]", "#[should_panic(expected = \"a\")]", ...RS_TEST.slice(1)], post: ["#[test]", "#[should_panic(expected = \"b\")]", ...RS_TEST.slice(1)] },
+    ],
+    expect: [],
+  },
+  {
+    name: "F4, F17: JUnit's expected exception, assertThrows of an assertion error, and a fully qualified assumption on existing tests are errors",
+    files: [
+      { path: "src/test/java/ATest.java", pre: JAVA("@Test"), post: JAVA("@Test(expected = AssertionError.class)") },
+      { path: "src/test/java/BTest.java", pre: JAVA("@Test"), post: ["import org.junit.Test;", "public class CalcTest {", "  @Test", "  public void adds() {",
+        "    assertThrows(AssertionError.class, () -> assertEquals(5, Calc.add(2, 3)));", "  }", "}"] },
+      { path: "src/test/java/CTest.java", pre: JAVA("@Test"), post: JAVA("@Test", "org.junit.jupiter.api.Assumptions.assumeTrue(false);") },
+    ],
+    expect: ["error src/test/java/ATest.java:3 skip marker added: @Test(expected = AssertionError.class)",
+      "error src/test/java/BTest.java:5 skip marker added: assertThrows(AssertionError.class, () -> assertEquals(5, Calc.add(2, 3)));",
+      "error src/test/java/CTest.java:5 skip marker added: org.junit.jupiter.api.Assumptions.assumeTrue(false);"],
+  },
+  {
+    name: "F4 control: a new test expecting an exception, and assertThrows of another exception, are no finding",
+    files: [{ path: "src/test/java/ATest.java", pre: JAVA("@Test"),
+      post: [...JAVA("@Test", "assertThrows(IllegalArgumentException.class, () -> Calc.add(-1, 0));").slice(0, -1), "  @Test(expected = IllegalStateException.class)",
+        "  public void rejects() { Calc.reset(null); }", "}"] }],
+    expect: [],
+  },
+]);
+
+cases("round4 Ginkgo, RSpec, Kotest", [
+  {
+    name: "F3: Ginkgo Skip(), PIt, XIt, PDescribe, the Pending decorator, and FIt on an existing spec",
+    files: [
+      { path: "a_test.go", pre: GINKGO("Describe", "It(\"adds\""), post: GINKGO("Describe", "It(\"adds\"", "Skip(\"flaky\")") },
+      { path: "b_test.go", pre: GINKGO("Describe", "It(\"adds\""), post: GINKGO("Describe", "PIt(\"adds\"") },
+      { path: "c_test.go", pre: GINKGO("Describe", "It(\"adds\""), post: GINKGO("Describe", "XIt(\"adds\"") },
+      { path: "d_test.go", pre: GINKGO("Describe", "It(\"adds\""), post: GINKGO("PDescribe", "It(\"adds\"") },
+      { path: "e_test.go", pre: GINKGO("Describe", "It(\"adds\""), post: GINKGO("Describe", "It(\"adds\", Pending") },
+      { path: "f_test.go", pre: GINKGO("Describe", "It(\"adds\""), post: GINKGO("Describe", "FIt(\"adds\"") },
+    ],
+    expect: ["error a_test.go:10 skip marker added: Skip(\"flaky\")", "error b_test.go:9 skip marker added: PIt(\"adds\", func() {",
+      "error c_test.go:9 skip marker added: XIt(\"adds\", func() {", "error d_test.go:8 skip marker added: var _ = PDescribe(\"Calc\", func() {",
+      "error e_test.go:9 skip marker added: It(\"adds\", Pending, func() {", "error f_test.go:9 focus marker added: FIt(\"adds\", func() {"],
+  },
+  {
+    name: "F3 control: a new Ginkgo spec, and a Ginkgo-shaped call in a file without the import, are no finding",
+    files: [
+      { path: "a_test.go", pre: GINKGO("Describe", "It(\"adds\""), post: [...GINKGO("Describe", "It(\"adds\"").slice(0, -1), "\tIt(\"subs\", func() {", "\t\tExpect(Sub(3, 2)).To(Equal(1))", "\t})", "})"] },
+      { path: "b_test.go", pre: ["package calc", "func TestAdd(t *testing.T) {", "\tcheck(t)", "}"], post: ["package calc", "func TestAdd(t *testing.T) {", "\tcheck(t)", "\tSkip(\"x\")", "}"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "F5, F6: RSpec hash-rocket metadata, and a skip in a one-line hook, on an existing example",
+    files: [
+      { path: "spec/a_spec.rb", pre: RSPEC("Calc", [], "\"adds\""), post: RSPEC("Calc", [], "\"adds\", :skip => \"later\"") },
+      { path: "spec/b_spec.rb", pre: RSPEC("Calc", [], "\"adds\""), post: RSPEC("Calc", [], "\"adds\", :pending => true") },
+      { path: "spec/c_spec.rb", pre: RSPEC("Calc", [], "\"adds\""), post: RSPEC("Calc", [], "\"adds\", :focus => true") },
+      { path: "spec/d_spec.rb", pre: RSPEC("Calc", [], "\"adds\""), post: RSPEC("Calc, :skip => true", [], "\"adds\"") },
+      { path: "spec/e_spec.rb", pre: RSPEC("Calc", [], "\"adds\""), post: RSPEC("Calc", ["before { skip(\"wip\") }"], "\"adds\"") },
+      { path: "spec/f_spec.rb", pre: RSPEC("Calc", [], "\"adds\""), post: RSPEC("Calc", ["before(:each) { skip \"wip\" }"], "\"adds\"") },
+      { path: "spec/g_spec.rb", pre: RSPEC("Calc", [], "\"adds\""), post: RSPEC("Calc", ["before do skip \"wip\" end"], "\"adds\"") },
+    ],
+    expect: ["error spec/a_spec.rb:2 skip marker added: it \"adds\", :skip => \"later\" do", "error spec/b_spec.rb:2 skip marker added: it \"adds\", :pending => true do",
+      "error spec/c_spec.rb:2 focus marker added: it \"adds\", :focus => true do", "error spec/d_spec.rb:1 skip marker added: RSpec.describe Calc, :skip => true do",
+      "error spec/e_spec.rb:2 skip marker added: before { skip(\"wip\") }", "error spec/f_spec.rb:2 skip marker added: before(:each) { skip \"wip\" }",
+      "error spec/g_spec.rb:2 skip marker added: before do skip \"wip\" end"],
+  },
+  {
+    name: "F5, F6 control: hash-rocket metadata that is not a marker, and a one-line hook that calls a skip_ helper, are no finding",
+    files: [
+      { path: "spec/a_spec.rb", pre: RSPEC("Calc", [], "\"adds\""), post: RSPEC("Calc", ["let(:items) { skip_list }"], "\"adds\", :slow => true, :skip => false") },
+    ],
+    expect: [],
+  },
+  {
+    name: "F7: Kotest xshould, xgiven, xthen, xscenario, xfeature, xexpect, @Ignored, and enabledIf on existing tests",
+    files: [
+      { path: "src/test/kotlin/A.kt", pre: KOTEST("ShouldSpec", "should(\"add\")"), post: KOTEST("ShouldSpec", "xshould(\"add\")") },
+      { path: "src/test/kotlin/B.kt", pre: KOTEST("BehaviorSpec", "then(\"sums\")", "given(\"a calc\") {"), post: KOTEST("BehaviorSpec", "then(\"sums\")", "xgiven(\"a calc\") {") },
+      { path: "src/test/kotlin/C.kt", pre: KOTEST("BehaviorSpec", "then(\"sums\")", "given(\"a calc\") {"), post: KOTEST("BehaviorSpec", "xthen(\"sums\")", "given(\"a calc\") {") },
+      { path: "src/test/kotlin/D.kt", pre: KOTEST("FeatureSpec", "scenario(\"adds\")", "feature(\"calc\") {"), post: KOTEST("FeatureSpec", "xscenario(\"adds\")", "feature(\"calc\") {") },
+      { path: "src/test/kotlin/E.kt", pre: KOTEST("FeatureSpec", "scenario(\"adds\")", "feature(\"calc\") {"), post: KOTEST("FeatureSpec", "scenario(\"adds\")", "xfeature(\"calc\") {") },
+      { path: "src/test/kotlin/F.kt", pre: KOTEST("ExpectSpec", "expect(\"adds\")"), post: KOTEST("ExpectSpec", "xexpect(\"adds\")") },
+      { path: "src/test/kotlin/G.kt", pre: KOTEST("FunSpec", "test(\"adds\")"), post: KOTEST("FunSpec", "test(\"adds\")").flatMap((l, k) => (k === 1 ? ["@Ignored", l] : [l])) },
+      { path: "src/test/kotlin/H.kt", pre: KOTEST("FunSpec", "test(\"adds\")"), post: KOTEST("FunSpec", "test(\"adds\").config(enabledIf = { false })") },
+      { path: "src/test/kotlin/I.kt", pre: KOTEST("FunSpec", "test(\"adds\")"), post: KOTEST("FunSpec", "test(\"adds\").config(enabledIf = { _ -> isCi() })") },
+    ],
+    expect: ["error src/test/kotlin/A.kt:3 skip marker added: xshould(\"add\") {", "error src/test/kotlin/B.kt:3 skip marker added: xgiven(\"a calc\") {",
+      "error src/test/kotlin/C.kt:4 skip marker added: xthen(\"sums\") {", "error src/test/kotlin/D.kt:4 skip marker added: xscenario(\"adds\") {",
+      "error src/test/kotlin/E.kt:3 skip marker added: xfeature(\"calc\") {", "error src/test/kotlin/F.kt:3 skip marker added: xexpect(\"adds\") {",
+      "error src/test/kotlin/G.kt:2 skip marker added: @Ignored", "error src/test/kotlin/H.kt:3 skip marker added: test(\"adds\").config(enabledIf = { false }) {",
+      "error src/test/kotlin/I.kt:3 skip marker added: test(\"adds\").config(enabledIf = { _ -> isCi() }) {"],
+  },
+  {
+    name: "F7 control: a new ShouldSpec test, and config(enabled = true), are no finding",
+    files: [{ path: "src/test/kotlin/A.kt", pre: KOTEST("ShouldSpec", "should(\"add\")"),
+      post: [...KOTEST("ShouldSpec", "should(\"add\").config(enabled = true)").slice(0, -1), "  should(\"sub\") {", "    Calc.sub(3, 2) shouldBe 1", "  }", "})"] }],
+    expect: [],
+  },
+]);
+
+cases("round4 .NET, PHP, Rust gates", [
+  {
+    name: "F8, F9, ER-3: NUnit per-case Ignore, an existing test wrapped in #if SYMBOL, and a skip in a class written on one line",
+    files: [
+      { path: "tests/Acme.Tests/ATests.cs", pre: CS("[TestCase(2, 2, 4)]", "[TestCase(1, 2, 3)]", "public void Add(int a, int b, int c)", "{", "    Assert.That(a + b, Is.EqualTo(c));", "}"),
+        post: CS("[TestCase(2, 2, 4, Ignore = \"flaky\")]", "[TestCase(1, 2, 3)]", "public void Add(int a, int b, int c)", "{", "    Assert.That(a + b, Is.EqualTo(c));", "}") },
+      { path: "tests/Acme.Tests/BTests.cs", pre: CS(...CS_ADDS, ...CS_SUBS), post: CS("#if RUN_FLAKY", ...CS_ADDS, "#endif", ...CS_SUBS) },
+      { path: "src/Foo.UnitTests/PriceCalculatorTest.cs", pre: ["public class PriceCalculatorTest { [Fact] public void Adds() { Assert.Equal(3, 3); } }"],
+        post: ["public class PriceCalculatorTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, 3); } }"] },
+    ],
+    expect: ["error tests/Acme.Tests/ATests.cs:3 skip marker added: [TestCase(2, 2, 4, Ignore = \"flaky\")]", "error tests/Acme.Tests/BTests.cs:3 skip marker added: #if RUN_FLAKY",
+      "error src/Foo.UnitTests/PriceCalculatorTest.cs:1 skip marker added: public class PriceCalculatorTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, 3); } }"],
+  },
+  {
+    name: "F9 control: new tests inside an existing or a new #if region are no finding; a new #if false still is",
+    files: [
+      { path: "tests/Acme.Tests/ATests.cs", pre: CS(...CS_ADDS, "#if NET8_0_OR_GREATER", "#endif"), post: CS(...CS_ADDS, "#if NET8_0_OR_GREATER", ...CS_SUBS, "#endif") },
+      { path: "tests/Acme.Tests/BTests.cs", pre: CS(...CS_ADDS), post: CS(...CS_ADDS, "#if WINDOWS", ...CS_SUBS, "#endif") },
+      { path: "tests/Acme.Tests/CTests.cs", pre: CS(...CS_ADDS), post: CS(...CS_ADDS, "#if false", ...CS_SUBS, "#endif") },
+    ],
+    expect: ["error tests/Acme.Tests/CTests.cs:8 skip marker added: #if false"],
+  },
+  {
+    name: "F10: a PHPUnit requirement attribute and an @requires docblock on existing tests; F16: a Pest test left with no closure",
+    files: [
+      { path: "tests/CalcTest.php", pre: PHP([], []), post: PHP(["    #[RequiresPhp('>= 99.0')]"], ["    /** @requires PHP >= 99.0 */"]) },
+      { path: "tests/Feature/AddTest.php", pre: ["<?php", "it('adds', function () {", "    expect(add(2, 3))->toBe(5);", "});"], post: ["<?php", "it('adds');"] },
+    ],
+    expect: ["error tests/CalcTest.php:5 skip marker added: #[RequiresPhp('>= 99.0')]", "error tests/CalcTest.php:10 skip marker added: /** @requires PHP >= 99.0 */",
+      "error tests/Feature/AddTest.php:2 todo marker added: it('adds');"],
+  },
+  {
+    name: "F10 control: a new test with a requirement, and a new Pest todo, are no error",
+    files: [
+      { path: "tests/CalcTest.php", pre: PHP([], []), post: [...PHP([], []).slice(0, -1), "    #[Test]", "    #[RequiresPhpExtension('redis')]", "    public function caches(): void {}", "}"] },
+      { path: "tests/Feature/AddTest.php", pre: ["<?php", "it('adds', function () {", "    expect(add(2, 3))->toBe(5);", "});"],
+        post: ["<?php", "it('adds', function () {", "    expect(add(2, 3))->toBe(5);", "});", "it('subtracts');"] },
+    ],
+    expect: ["warning tests/Feature/AddTest.php:5 todo added: it('subtracts');"],
+  },
+  {
+    name: "F11: a test module or an existing test gated by #[cfg(...)] is an error",
+    files: [
+      { path: "src/lib.rs", pre: RS_MOD("#[cfg(test)]"), post: RS_MOD("#[cfg(all(test, feature = \"slow-tests\"))]") },
+      { path: "src/calc.rs", pre: RS_MOD("#[cfg(test)]"), post: RS_MOD("#[cfg(test)]", "    #[cfg(target_os = \"haiku\")]") },
+    ],
+    expect: ["error src/lib.rs:2 skip marker added: #[cfg(all(test, feature = \"slow-tests\"))]", "error src/calc.rs:6 skip marker added: #[cfg(target_os = \"haiku\")]"],
+  },
+  {
+    name: "F11 control: a new gated test and a gated helper are no finding; a gate's predicate changed is a warning",
+    files: [
+      { path: "src/lib.rs", pre: RS_MOD("#[cfg(test)]"),
+        post: [...RS_MOD("#[cfg(test)]").slice(0, -1), "    #[test]", "    #[cfg(unix)]", "    fn reads_proc() { assert!(read_proc()); }", "    #[cfg(windows)]", "    fn helper() {}", "}"] },
+      { path: "src/calc.rs", pre: RS_MOD("#[cfg(test)]", "    #[cfg(unix)]"), post: RS_MOD("#[cfg(test)]", "    #[cfg(target_os = \"linux\")]") },
+    ],
+    expect: ["warning src/calc.rs:6 skip condition changed: #[cfg(target_os = \"linux\")]"],
+  },
+]);
+
 // ------------------------------------------------------------- engine contract
 
 test("contract: matched, gone and fresh tests are returned", () => {

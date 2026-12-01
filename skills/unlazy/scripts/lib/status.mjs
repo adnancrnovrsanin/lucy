@@ -44,7 +44,9 @@
 //    its kind, at least as strong, on a gone test in the same file (a
 //    retitle), when that file's new tests run at least as often as its gone
 //    ones. What is left is an error, or a warning for todo. Paired
-//    conditional markers get rule 5's input check too.
+//    conditional markers get rule 5's input check too. A marker that
+//    carries `existing` (a gate or an expected failure) stays out of this
+//    rule: it counts only through rules 1 and 2.
 // 5. A matched test whose status is conditional on both sides with the same
 //    condition set, where a module-level binding of a name the condition reads
 //    differs between the images, is a warning (`skip condition input
@@ -477,13 +479,17 @@ export function compare(files) {
     });
   }
 
-  // Rule 3: markers that cover no matched test, paired by kind and owner.
+  // Rule 3: markers that cover no matched test, paired by kind and owner. A
+  // gate or an expected failure (marker.existing: a Rust #[cfg] or
+  // #[should_panic], a C# #if region, a PHPUnit requirement, JUnit's
+  // expected exception) acts only through rules 1 and 2: on a new test it is
+  // ordinary work, and it pays for no other marker.
   const pool = (side) => {
     const list = [];
     images.forEach((image, f) => {
       const img = image[side];
       if (!img) return;
-      img.m.markers.forEach((marker, i) => { if (!coversMatched(side, f, i)) list.push(pairItem(img, f, i)); });
+      img.m.markers.forEach((marker, i) => { if (!marker.existing && !coversMatched(side, f, i)) list.push(pairItem(img, f, i)); });
     });
     return list;
   };

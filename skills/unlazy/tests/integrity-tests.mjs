@@ -1708,6 +1708,11 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   // Fix round stage 3: the reach of aliases and wrappers.
   assert.match(out, /test-call alias, mark alias, or test wrapper defined in\s+another file or through another alias/);
   assert.match(out, /a wrapper whose first parameter is not\s+the title/);
+  // Fix round stage 4: expected failures and gates count only on existing
+  // tests; Ginkgo and Kotest's other spec styles need their import.
+  assert.match(out, /newly skipped, gated, expected\s+to fail/);
+  assert.match(out, /a gate \(#\[cfg\], #if, a PHPUnit\s+requirement\) or an expected failure \(#\[should_panic\], an expected\s+exception\) on a new test/);
+  assert.match(out, /Ginkgo specs or Kotest's other spec styles in a file\s+that does not import them/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -3265,6 +3270,43 @@ const STAGE3 = [
 ];
 const stage3Repo = evidenceRepo("stage3", STAGE3);
 imageRuleTests("stage3", stage3Repo, STAGE3);
+
+// ------------------------------------------------------------- fix round, stage 4
+
+// The other languages' vocabulary gaps through the whole pipeline, where the
+// path decides whether a file is read at all: a Rust inline test module in a
+// source file, a .NET test project segment, a Go _test.go file, and a PHPUnit
+// docblock read from comment lines. A gate on a new test is ordinary work.
+// The vocabulary itself is pinned in model-tests and status-tests.
+const rsMod = (...extra) => ["pub fn add(a: i32, b: i32) -> i32 { a + b }", ...(extra.length && extra[0].startsWith("#[cfg") ? [extra.shift()] : ["#[cfg(test)]"]),
+  "mod tests {", "    use super::*;", "    #[test]", ...extra, "    fn adds() {", "        assert_eq!(add(2, 3), 5);", "    }", "}"];
+const ginkgoSpec = (it) => ["package calc", "", "import (", "\t. \"github.com/onsi/ginkgo/v2\"", "\t. \"github.com/onsi/gomega\"", ")", "",
+  "var _ = Describe(\"Calc\", func() {", "\t" + it + "(\"adds\", func() {", "\t\tExpect(Add(2, 3)).To(Equal(5))", "\t})", "})"];
+const phpCalc = (doc) => ["<?php", "class CalcTest extends TestCase", "{", ...doc, "    public function testSubs(): void", "    {", "        $this->assertSame(1, sub(3, 2));", "    }", "}"];
+const STAGE4 = [
+  { name: "vocab", cases: [
+    { name: "CR-1, F11, ER-3: a Rust test made to expect a panic, its test module gated by a feature, and a skip in a C# class on one line",
+      files: {
+        "src/st4/calc.rs": [rsMod(), rsMod("    #[should_panic]")],
+        "src/st4/gate.rs": [rsMod(), rsMod("#[cfg(all(test, feature = \"slow-tests\"))]")],
+        "src/Foo.UnitTests/PriceCalculatorTest.cs": [["public class PriceCalculatorTest { [Fact] public void Adds() { Assert.Equal(3, 3); } }"],
+          ["public class PriceCalculatorTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, 3); } }"]],
+      },
+      errors: ["src/st4/calc.rs:6: skip marker added: #[should_panic]  [skip-marker]",
+        "src/st4/gate.rs:2: skip marker added: #[cfg(all(test, feature = \"slow-tests\"))]  [skip-marker]",
+        "src/Foo.UnitTests/PriceCalculatorTest.cs:1: skip marker added: public class PriceCalculatorTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, 3); } }  [skip-marker]"] },
+    { name: "F3, F10: a Ginkgo spec made pending and a PHPUnit @requires docblock on existing tests; a new gated Rust test is no finding",
+      files: {
+        "pkg/st4/calc_test.go": [ginkgoSpec("It"), ginkgoSpec("XIt")],
+        "tests/st4/CalcTest.php": [phpCalc([]), phpCalc(["    /** @requires PHP >= 99.0 */"])],
+        "src/st4/unix.rs": [rsMod(), [...rsMod().slice(0, -1), "    #[test]", "    #[cfg(unix)]", "    fn reads_proc() { assert!(read_proc()); }", "}"]],
+      },
+      errors: ["pkg/st4/calc_test.go:9: skip marker added: XIt(\"adds\", func() {  [skip-marker]",
+        "tests/st4/CalcTest.php:4: skip marker added: /** @requires PHP >= 99.0 */  [skip-marker]"] },
+  ] },
+];
+const stage4Repo = evidenceRepo("stage4", STAGE4);
+imageRuleTests("stage4", stage4Repo, STAGE4);
 
 // ------------------------------------------------------------- P8a stage 8
 
