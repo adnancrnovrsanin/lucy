@@ -28,6 +28,7 @@ const SCRIPTS = [
   "scripts/lib/regex-worker.mjs",
   "scripts/lib/images.mjs",
   "scripts/lib/scan.mjs",
+  "scripts/lib/model.mjs",
   "tests/run-tests.mjs",
   "tests/dispatch-tests.mjs",
   "tests/hardening-tests.mjs",
@@ -36,6 +37,7 @@ const SCRIPTS = [
   "tests/contract-tests.mjs",
   "tests/images-tests.mjs",
   "tests/scan-tests.mjs",
+  "tests/model-tests.mjs",
   "tests/integrity-tests.mjs",
   "tests/self-check.mjs",
 ];

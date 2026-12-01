@@ -1,0 +1,1711 @@
+// model.mjs : declarations, scopes, and markers of one image, for
+// test-integrity.mjs. Dependency-free.
+//
+// model(image, path) reads the scan() result of one image (lib/scan.mjs) and
+// returns a summary that keeps no source text beyond single lines:
+//
+//   decls:   every declaration head, in order: { kind, name, qname, line, end,
+//            column, parent, calls }. kind is "test", "group", "hook", or
+//            "function" (a helper). line and end are 1-based and inclusive;
+//            parent is an index into decls or -1. qname is the group path and
+//            name ("TestCart > test_empty"), null for a nameless declaration.
+//            calls (tests and hooks only) lists the names of this image's
+//            helper functions that the body mentions.
+//   markers: { kind, form, line, owner, via, conditional, condition, text, key }.
+//            kind is "skip", "focus", or "todo". form is "call", "annotation",
+//            "statement", "module", "data", or "reference". owner is a decl
+//            index, "module", or null (no declaration owner). via is "hook"
+//            when a statement in a hook was credited to the hook's group or
+//            module, "helper" when the owner is a helper function, else null.
+//            condition is the normalized condition text when conditional.
+//            key is the normalized marker code plus the normalized code of
+//            its enclosing head line (and, for an annotation, its target
+//            line), for markers that pairing cannot place by owner.
+//   constraints: Go build constraints other than ignore, as { line, text }.
+//   bindings: module-level bindings, name to a digest of their code.
+//
+// A declaration opens at its head and closes at the next code line whose first
+// code column is at or below the head line's, ignoring lines that hold only
+// brackets and `end`, and ignoring continuation lines: a line that starts
+// inside a bracket or a multi-line literal opened on or after the head line
+// never closes it. A marker on the head line belongs to the declaration when
+// it sits inside the declaration's body there.
+
+import { createHash } from "node:crypto";
+
+const EMPTY = Object.freeze([]);
+
+// ------------------------------------------------------------- conditions
+
+const LITERAL_WORDS = new Set(["true", "false", "True", "False", "TRUE", "FALSE", "null", "nil", "None", "undefined",
+  "not", "and", "or", "is", "in", "NaN"]);
+const JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
+
+// Collapse whitespace: drop it, except one space between two word characters.
+function squeeze(text) {
+  return text.replace(/\s+/g, " ").trim().replace(/(?<=[^\w$]) | (?=[^\w$])/g, "");
+}
+
+// The index of the bracket that closes the one at `at`, or -1.
+function closeOf(text, at) {
+  let depth = 0;
+  let quote = false;
+  for (let i = at; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === "\\") i++; else if (c === "\"") quote = false; continue; }
+    if (c === "\"") quote = true;
+    else if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+
+function stripParens(text) {
+  let out = text;
+  while (out.startsWith("(") && closeOf(out, 0) === out.length - 1) out = out.slice(1, -1).trim();
+  return out;
+}
+
+// Normalize condition code: whitespace removed, trailing commas dropped, a
+// trailing `{`, `:`, `then`, `do`, `;`, or `,` removed, outer parentheses
+// stripped. Strings are kept as JSON text.
+export function normalizeCondition(text) {
+  let out = squeeze(text).replace(/,(?=[)\]}])/g, "");
+  for (let before = ""; before !== out;) {
+    before = out;
+    out = out.replace(/(?:[{:;,]|(?<![\w$])(?:then|do))$/, "").trim();
+    out = stripParens(out);
+  }
+  return out;
+}
+
+// Split text at top level (outside brackets and strings) by a separator regex.
+function splitTop(text, separator) {
+  const parts = [];
+  let depth = 0;
+  let quote = false;
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === "\\") i++; else if (c === "\"") quote = false; continue; }
+    if (c === "\"") { quote = true; continue; }
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (depth === 0) {
+      separator.lastIndex = i;
+      const m = separator.exec(text);
+      if (m && m.index === i && (i === 0 || !/[\w$]/.test(text[i - 1]) || !/^\w/.test(m[0]))) {
+        parts.push(text.slice(from, i));
+        from = i + m[0].length;
+        i = from - 1;
+      }
+    }
+  }
+  parts.push(text.slice(from));
+  return parts.map((p) => p.trim());
+}
+
+const TRUE_WORDS = new Set(["true", "True", "TRUE", "1"]);
+const FALSE_WORDS = new Set(["false", "False", "FALSE", "0", "null", "nil", "None", "undefined"]);
+
+// Evaluate a condition made only of boolean literals, !, not, &&, ||, and, or,
+// and parentheses. Returns true, false, or null when it is not of that shape.
+function evaluate(text) {
+  const tokens = text.match(/&&|\|\||[()!]|[A-Za-z_$][\w$]*|\d+|\S/g) || [];
+  let i = 0;
+  const peek = () => tokens[i];
+  function primary() {
+    const t = tokens[i++];
+    if (t === "(") { const v = or(); if (tokens[i++] !== ")") throw 0; return v; }
+    if (t === "!" || t === "not") return !primary();
+    if (TRUE_WORDS.has(t)) return true;
+    if (FALSE_WORDS.has(t)) return false;
+    throw 0;
+  }
+  function and() { let v = primary(); while (peek() === "&&" || peek() === "and") { i++; const r = primary(); v = v && r; } return v; }
+  function or() { let v = and(); while (peek() === "||" || peek() === "or") { i++; const r = and(); v = v || r; } return v; }
+  try {
+    const v = or();
+    return i === tokens.length ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+// "always", "never", or "conditional". A condition with no identifier, or one
+// joined at top level to a literal true by || or or, is always true; one made
+// only of literals that evaluates to false never holds.
+export function classifyCondition(condition) {
+  const code = String(condition).replace(JSON_STRING, "\"\"");
+  for (const part of splitTop(stripParens(code), /\|\||or(?![\w$])/y)) {
+    const bare = stripParens(part);
+    if (TRUE_WORDS.has(bare) || bare === "!false" || bare === "!False" || bare === "not False" || bare === "notFalse") return "always";
+  }
+  const identifiers = (code.match(/[A-Za-z_$][\w$]*/g) || []).filter((w) => !LITERAL_WORDS.has(w));
+  if (identifiers.length) return "conditional";
+  const value = evaluate(code);
+  return value === false ? "never" : "always";
+}
+
+const negate = (c) => "!(" + c + ")";
+function joinAll(parts) {
+  const kept = parts.filter((p) => p !== null && p !== "");
+  if (!kept.length) return null;
+  if (kept.length === 1) return kept[0];
+  return kept.map((p) => "(" + p + ")").join("&&");
+}
+
+// ------------------------------------------------------------- vocabulary
+
+const MODIFIERS = String.raw`(?:(?:public|private|protected|internal|static|final|abstract|async|suspend|override|open|inner|data|sealed|export|default|unsafe|extern|virtual|partial|readonly|synchronized|native|strictfp|operator|infix|inline|tailrec|actual|expect|mutating|nonmutating|fileprivate|lazy|implicit|lateinit|annotation|enum|value|companion|declare|required|convenience|dynamic|new|pub(?:\s*\([^)]*\))?)\s+)*`;
+const GROUP_HEAD = new RegExp("^" + MODIFIERS + String.raw`(class|object|struct|interface|trait|impl|mod|module|namespace|extension)\b(?!\s*(?:func|var|let)\b)`);
+const TYPED_HEAD = new RegExp("^(" + MODIFIERS + String.raw`)(?:<[^()]*>\s*)?([A-Za-z_][\w.]*(?:<[^()]*?>)?(?:\[\])*\??)\s+([A-Za-z_]\w*|"")\s*\(`);
+const NOT_TYPES = new Set(["return", "new", "throw", "else", "case", "await", "yield", "goto", "delete", "typeof", "in", "of",
+  "is", "as", "using", "echo", "print", "import", "package", "if", "for", "while", "switch", "catch", "do", "try", "assert", "var", "val", "let", "const"]);
+const FUNCTION_HEADS = {
+  python: [/^(?:async\s+)?def\s+([A-Za-z_]\w*)/],
+  ruby: [/^def\s+(?:self\.)?([A-Za-z_]\w*[?!=]?)/],
+  groovy: [new RegExp("^" + MODIFIERS + String.raw`def\s+([A-Za-z_]\w*|"")`)],
+  scala: [new RegExp("^" + MODIFIERS + String.raw`def\s+([A-Za-z_]\w*)`)],
+  go: [/^func\s+(?:\(([^)]*)\)\s*)?([A-Za-z_]\w*)/],
+  rust: [new RegExp("^" + MODIFIERS + String.raw`(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:""\s+)?)?fn\s+([A-Za-z_]\w*)`)],
+  kotlin: [new RegExp("^" + MODIFIERS + String.raw`fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?(\x60[^\x60]+\x60|[A-Za-z_]\w*)`)],
+  swift: [new RegExp("^" + MODIFIERS + String.raw`(?:class\s+)?func\s+(\x60[^\x60]+\x60|[A-Za-z_]\w*)`)],
+  js: [/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/],
+  php: [new RegExp("^" + MODIFIERS + String.raw`function\s+&?([A-Za-z_]\w*)`)],
+  shell: [/^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\s*\)/],
+};
+FUNCTION_HEADS[null] = FUNCTION_HEADS.js;
+FUNCTION_HEADS.coffee = [];
+FUNCTION_HEADS.elixir = [/^defp?\s+([A-Za-z_]\w*[?!]?)/];
+FUNCTION_HEADS.c = [];
+const JS_ARROW_HEAD = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?/;
+const TYPED_LANGS = new Set(["java", "csharp", "groovy", "c", null]);
+
+const TEST_ANNOTATIONS = new Set(["Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate", "Fact", "Theory",
+  "TestMethod", "TestCase", "TestCaseSource", "DataTestMethod", "SkippableFact", "SkippableTheory", "test", "rstest", "test_case"]);
+const HOOK_ANNOTATION = /^(?:(?:Before|After)(?:Each|All|Class|Method|Test|Suite|Groups|TestClass)?|SetUp|TearDown|OneTimeSetUp|OneTimeTearDown|TestInitialize|TestCleanup|ClassInitialize|ClassCleanup|AssemblyInitialize|AssemblyCleanup)$/;
+const HOOK_NAME = /^(?:setUp\w*|setup(?:_\w+|Spec|WithError)?|tearDown\w*|teardown(?:_\w+)?|before_setup|after_teardown|cleanup(?:Spec)?|TestMain)$/;
+const TEST_NAME = {
+  python: /^test/, ruby: /^test_/, php: /^test/, go: /^Test(?!Main$)/, swift: /^test/,
+};
+
+// Call heads: the bases of JS-like and Ruby test calls, by language.
+const JS_BASES = "it|test|specify|describe|context|suite|xit|xtest|xdescribe|xcontext|xspecify|fit|fdescribe|fcontext";
+const JS_HOOKS = "beforeEach|beforeAll|afterEach|afterAll|before|after|setup|teardown|suiteSetup|suiteTeardown";
+const RUBY_BASES = "it|specify|example|scenario|describe|context|feature|test|xit|xspecify|xexample|xscenario|xdescribe|xcontext|xfeature|fit|fspecify|fexample|fscenario|fdescribe|fcontext|ffeature";
+const RUBY_HOOKS = "before|after|around|let!?|subject|prepend_before|append_before|prepend_after|append_after";
+const JS_CALL = new RegExp(String.raw`(?<![\w$.\\>:])(${JS_BASES}|${JS_HOOKS})((?:\.[A-Za-z_$][\w$]*)*)(?=\s*\(|"")`, "g");
+const RUBY_CALL = new RegExp(String.raw`^(RSpec\.)?(${RUBY_BASES}|${RUBY_HOOKS})(?=\s*\(|\s+(?:""|:|[A-Z]|do\b)|\s*\{|\s*$)`);
+const COFFEE_CALL = new RegExp(String.raw`^(${JS_BASES}|${JS_HOOKS})(?=\s*\(|\s+"")`);
+const CALL_LANGS = new Set(["js", "php", "kotlin", "groovy", "scala", "swift", "c", "coffee", null]);
+
+const GROUP_CORES = new Set(["describe", "context", "suite", "feature"]);
+const HOOK_CORES = new Set([...JS_HOOKS.split("|"), "around", "let", "let!", "subject", "prepend_before", "append_before", "prepend_after", "append_after"]);
+const SKIP_MEMBERS = new Set(["skip", "fixme", "fails", "failing", "expectFailure"]);
+const PLAIN_MEMBERS = new Set(["each", "for", "concurrent", "sequential", "serial", "parallel", "shuffle", "describe", "test", "it"]);
+const HOOK_MEMBERS = new Set(["beforeEach", "beforeAll", "afterEach", "afterAll", "before", "after", "step", "use", "extend", "configure"]);
+const PLAYWRIGHT_STATEMENTS = new Set(["skip", "fixme", "fail"]);
+
+// Statement markers, matched on code lines that pass the keyword prefilter.
+const PREFILTER = /skip|Skip|only|todo|fail|pending|Ignore|Inconclusive|assume|markTest|pytestmark/;
+const STATEMENTS = [
+  { langs: "js null coffee", re: /(?<![\w$.])this\.skip\(\s*\)/g, kind: "skip" },
+  { langs: "js null coffee", re: /(?<![\w$.])t\.skip\(/g, kind: "skip" },
+  { langs: "js null coffee", re: /(?<![\w$.])t\.todo\(/g, kind: "todo" },
+  { langs: "js null coffee php kotlin", re: /(?<![\w$.])(?:it|test|describe|context|suite|specify)\.(skip|only)\b(?!\s*(?:\(|""|\.))/g, reference: true },
+  { langs: "python", re: /(?<![\w.])pytest\.(?:skip|xfail)\(/g, kind: "skip", moduleLevel: true },
+  { langs: "python", re: /(?<![\w$])\w+\.skipTest\(/g, kind: "skip" },
+  { langs: "python", re: /(?<![\w.])raise\s+(?:unittest\.)?SkipTest\b/g, kind: "skip" },
+  { langs: "python", re: /(?<![\w.])pytest\.importorskip\(/g, kind: "skip", whole: true },
+  { langs: "python", re: /(?<![\w.])pytest\.mark\.(?:skip|skipif|xfail)\b/g, kind: "skip", pyMark: true },
+  { langs: "go", re: /(?<![\w$])(?:[A-Za-z_]\w*\.T\(\)|t|b|tb)\.Skip(?:f|Now)?\(/g, kind: "skip" },
+  { langs: "java kotlin groovy scala", re: /(?<![\w$.])(?:(?:Assumptions|Assume)\.)?assume(True|False|That|NotNull|NoException)?\s*\(/g, kind: "skip", assume: true },
+  { langs: "csharp", re: /(?<![\w$.])Assert\.(Ignore|Inconclusive|Skip|SkipWhen|SkipUnless)\s*\(/g, kind: "skip", dotnet: true },
+  { langs: "csharp", re: /(?<![\w$.])Skip\.(If|IfNot)\s*\(/g, kind: "skip", dotnet: true },
+  { langs: "php", re: /(?<![\w$])markTest(?:Skipped|Incomplete)\s*\(/g, kind: "skip" },
+  { langs: "php", re: /->\s*(skip|only|todo|skipOn\w+|onlyOn\w+)\s*\(/g, pest: true },
+  { langs: "ruby", re: /(?:^|;)\s*(?:skip|pending)(?=\s*\(|\s+""|\s*$|\s*;|\s+(?:if|unless)\b)/g, kind: "skip", word: true },
+  { langs: "swift", re: /(?<![\w$])throw\s+XCTSkip\s*\(/g, kind: "skip" },
+  { langs: "swift", re: /(?<![\w$])XCTSkip(If|Unless)\s*\(/g, kind: "skip", xct: true },
+].map((s) => ({ ...s, langs: new Set(s.langs.split(" ").map((l) => (l === "null" ? null : l))) }));
+const DATA_KEY = /(?<![\w$.?:])(skip|only|todo)\s*:\s*true\b/g;
+const DATA_LANGS = new Set(["js", "go", "ruby", "coffee", null]);
+const GO_IGNORE = /^\s*\/\/(?:go:build|\s*\+build)\s+ignore\b/;
+const KIND_OF = { skip: "skip", only: "focus", todo: "todo" };
+
+const BRACKET_ONLY = /^[\s{}()[\];,]*(?:(?:end|fi|done|esac)\b[\s{}()[\];,.]*)*$/;
+const GUARD = /^(else\s+if|elif|elsif|else|if|unless|case|when|switch|except|catch|rescue)(?![\w$])/;
+
+// ------------------------------------------------------------- image context
+
+class Image {
+  constructor(image, path) {
+    this.path = path;
+    this.language = image.language === undefined ? null : image.language;
+    this.family = image.family;
+    this.lines = image.lines;
+    this.raw = image.raw;
+    const N = this.lines.length;
+    this.N = N;
+    this.starts = new Int32Array(N + 1);
+    let total = 0;
+    for (let n = 0; n < N; n++) { this.starts[n] = total; total += this.lines[n].code.length + 1; }
+    this.starts[N] = total;
+    this.flat = this.lines.map((l) => l.code).join("\n");
+    this.brackets();
+    this.literals();
+  }
+
+  brackets() {
+    const { flat, N, starts } = this;
+    const partner = new Int32Array(flat.length + 1).fill(-1);
+    const openAt = new Int32Array(N).fill(-1);
+    const stack = [];
+    const OPEN = { ")": "(", "]": "[", "}": "{" };
+    for (let n = 0; n < N; n++) {
+      openAt[n] = stack.length ? stack[stack.length - 1] : -1;
+      const end = starts[n + 1] - 1;
+      for (let i = starts[n]; i < end; i++) {
+        const c = flat.charCodeAt(i);
+        if (c === 40 || c === 91 || c === 123) stack.push(i);
+        else if (c === 41 || c === 93 || c === 125) {
+          const want = OPEN[flat[i]];
+          let k = stack.length - 1;
+          const floor = Math.max(0, stack.length - 4);
+          while (k >= floor && flat[stack[k]] !== want) k--;
+          if (k < floor) continue;
+          const open = stack[k];
+          stack.length = k;
+          partner[open] = i;
+          partner[i] = open;
+        }
+      }
+    }
+    this.partner = partner;
+    this.openAt = openAt;
+  }
+
+  literals() {
+    const { N, lines } = this;
+    const from = new Int32Array(N).fill(-1);
+    for (let n = 0; n < N; n++) {
+      for (const s of lines[n].strings) {
+        let newlines = 0;
+        for (let k = s.indexOf("\n"); k >= 0; k = s.indexOf("\n", k + 1)) newlines++;
+        for (let m = n + 1; m <= n + newlines && m < N; m++) if (from[m] < 0) from[m] = n;
+      }
+    }
+    // A line that starts inside a bracket or a literal opened on line L does
+    // not close a declaration whose head is on line L or earlier.
+    this.contLimit = new Int32Array(N).fill(-1);
+    for (let n = 0; n < N; n++) {
+      const bracket = this.openAt[n] >= 0 ? this.lineOf(this.openAt[n]) : -1;
+      this.contLimit[n] = Math.max(bracket, from[n]);
+    }
+  }
+
+  lineOf(offset) {
+    let lo = 0;
+    let hi = this.N - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (this.starts[mid] <= offset) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  lineEnd(n) { return this.starts[n + 1] - 1; }
+
+  // The value of the string placeholder whose first quote is at `offset`.
+  stringAt(offset) {
+    const n = this.lineOf(offset);
+    const code = this.lines[n].code;
+    let k = 0;
+    const col = offset - this.starts[n];
+    for (let i = code.indexOf("\"\""); i >= 0 && i < col; i = code.indexOf("\"\"", i + 2)) k++;
+    const s = this.lines[n].strings[k];
+    return s === undefined ? "" : s;
+  }
+
+  // Flat text [a, b) with each string placeholder replaced by its JSON value.
+  text(a, b) {
+    const slice = this.flat.slice(a, b);
+    if (!slice.includes("\"\"")) return slice;
+    let out = "";
+    let last = 0;
+    for (let i = slice.indexOf("\"\""); i >= 0; i = slice.indexOf("\"\"", i + 2)) {
+      out += slice.slice(last, i) + JSON.stringify(this.stringAt(a + i));
+      last = i + 2;
+    }
+    return out + slice.slice(last);
+  }
+
+  // Normalized code of [a, b), strings kept.
+  norm(a, b) {
+    const slice = this.flat.slice(a, b);
+    const values = [];
+    for (let i = slice.indexOf("\"\""); i >= 0; i = slice.indexOf("\"\"", i + 2)) values.push(JSON.stringify(this.stringAt(a + i)));
+    let k = 0;
+    return squeeze(slice).replace(/""/g, () => values[k++] || "\"\"");
+  }
+
+  lineNorm(n) {
+    if (n < 0) return "";
+    if (!this.normCache) this.normCache = new Map();
+    let text = this.normCache.get(n);
+    if (text === undefined) { text = this.norm(this.starts[n], this.lineEnd(n)); this.normCache.set(n, text); }
+    return text;
+  }
+
+  condition(a, b) {
+    const slice = this.flat.slice(a, b);
+    const values = [];
+    for (let i = slice.indexOf("\"\""); i >= 0; i = slice.indexOf("\"\"", i + 2)) values.push(JSON.stringify(this.stringAt(a + i)));
+    let k = 0;
+    return normalizeCondition(slice).replace(/""/g, () => values[k++] || "\"\"");
+  }
+
+  skipSpace(offset, limit = this.flat.length) {
+    let i = offset;
+    while (i < limit && /\s/.test(this.flat[i])) i++;
+    return i;
+  }
+
+  // The close of the bracket at `open`, or the end of its line when unmatched.
+  closeOf(open) {
+    const p = this.partner[open];
+    return p >= 0 ? p : this.lineEnd(this.lineOf(open));
+  }
+
+  // Top-level argument ranges of the call whose opening bracket is at `open`.
+  args(open) {
+    const close = this.closeOf(open);
+    const out = [];
+    let from = open + 1;
+    for (let i = open + 1; i < close; i++) {
+      const c = this.flat[i];
+      if ((c === "(" || c === "[" || c === "{") && this.partner[i] > i) { i = this.partner[i]; continue; }
+      if (c === ",") { out.push(this.trim(from, i)); from = i + 1; }
+    }
+    const last = this.trim(from, close);
+    if (last[1] > last[0] || out.length) out.push(last);
+    return out;
+  }
+
+  trim(a, b) {
+    let x = a;
+    let y = b;
+    while (x < y && /\s/.test(this.flat[x])) x++;
+    while (y > x && /\s/.test(this.flat[y - 1])) y--;
+    return [x, y];
+  }
+
+  slice(range) { return this.flat.slice(range[0], range[1]); }
+}
+
+// A string or template literal argument: a placeholder plus any template holes.
+const isString = (code) => /^""(?:\$\{[^]*\})?$/.test(code);
+
+// ------------------------------------------------------------- the model
+
+export function model(image, path) {
+  const img = new Image(image, String(path));
+  const m = new Model(img);
+  m.run();
+  return m.result();
+}
+
+class Model {
+  constructor(img) {
+    this.img = img;
+    this.lang = img.language;
+    this.decls = [];
+    this.markers = [];
+    this.constraints = [];
+    this.headsOn = new Map(); // line -> decl indexes on it
+    this.innermost = new Int32Array(img.N).fill(-1);
+    this.optionSpans = []; // [a, b) ranges already read as test call options
+    this.optionIdents = new Map(); // identifier -> decl indexes passing it as options
+    this.annotationSpans = []; // [a, b) ranges of annotations
+    this.playwright = []; // Playwright statement forms found among call heads
+    this.pyImports = this.lang === "python" ? pythonImports(img) : null;
+  }
+
+  // -------------------------------------------------------- pass over lines
+
+  run() {
+    const { img } = this;
+    const stack = [];
+    let run = null; // the pending annotation run: { items, line, target }
+    let region = 0; // depth of an #if false / #if 0 region, 0 when outside
+    let regionLine = -1;
+    let resume = -1;
+    for (let n = 0; n < img.N; n++) {
+      const line = img.lines[n];
+      if (line.constraint) this.constraint(n, line.constraint);
+      if (line.column < 0) { this.innermost[n] = stack.length ? stack[stack.length - 1] : -1; continue; }
+      const lineStart = img.starts[n];
+      if (resume > lineStart) {
+        this.innermost[n] = stack.length ? stack[stack.length - 1] : -1;
+        if (resume >= img.lineEnd(n)) continue;
+      } else {
+        const code = line.code;
+        if ((this.lang === "csharp" || this.lang === "c") && /^\s*#\s*(?:if|ifdef|ifndef|else|elif|endif)\b/.test(code)) {
+          const directive = code.trim();
+          if (region) {
+            if (/^#\s*(?:if|ifdef|ifndef)\b/.test(directive)) region++;
+            else if (/^#\s*endif\b/.test(directive)) region--;
+            else if (region === 1 && /^#\s*(?:else|elif)\b/.test(directive)) region = 0;
+          } else if (/^#\s*if\s+(?:false|0)\s*$/.test(directive)) { region = 1; regionLine = n; }
+          this.innermost[n] = stack.length ? stack[stack.length - 1] : -1;
+          continue;
+        }
+        if (!BRACKET_ONLY.test(code)) {
+          const limit = img.contLimit[n];
+          while (stack.length) {
+            const top = this.decls[stack[stack.length - 1]];
+            if (top.line <= limit || line.column > top.indent) break;
+            top.end = this.lastInside(top, n);
+            stack.pop();
+          }
+        }
+        this.innermost[n] = stack.length ? stack[stack.length - 1] : -1;
+      }
+      const from = resume > lineStart ? resume : lineStart + Math.max(0, line.code.search(/\S/));
+      resume = -1;
+      // Annotations at the statement start, possibly continuing a run.
+      let at = from;
+      const parsed = this.annotations(at);
+      if (parsed) {
+        if (!run) run = { items: [], line: n };
+        run.items.push(...parsed.items);
+        at = parsed.end;
+        const endLine = img.lineOf(Math.max(at - 1, from));
+        if (img.skipSpace(at, img.lineEnd(endLine)) >= img.lineEnd(endLine)) {
+          if (endLine > n) resume = img.lineEnd(endLine);
+          continue;
+        }
+        at = img.skipSpace(at, img.lineEnd(endLine));
+        if (endLine > n) {
+          for (let k = n + 1; k <= endLine; k++) this.innermost[k] = this.innermost[n];
+          resume = at;
+          n = endLine - 1; // the rest of endLine is read on the next turn
+          continue;
+        }
+      }
+      const added = this.heads(n, at, run);
+      if (run) {
+        this.annotationMarkers(run, n);
+        run = null;
+      }
+      for (const index of added) {
+        const d = this.decls[index];
+        if (region && (d.kind === "test" || d.kind === "group")) this.addMarker({ kind: "skip", form: "annotation", line: regionLine, owner: index });
+        if (d.open) stack.push(index);
+        else d.end = n;
+      }
+    }
+    if (run) { run.target = -1; this.annotationMarkers(run, img.N); }
+    for (const index of stack) this.decls[index].end = this.lastInside(this.decls[index], img.N);
+    this.statementMarkers();
+    this.dataMarkers();
+    this.qualify();
+    this.calls();
+  }
+
+  // The last line of decl d's scope when line n closes it: the last code line
+  // before n at or past its head line's column, or its head line.
+  lastInside(d, n) {
+    const { img } = this;
+    for (let k = n - 1; k > d.line; k--) {
+      const column = img.lines[k].column;
+      if (column >= d.indent) return k;
+    }
+    return d.line;
+  }
+
+  // -------------------------------------------------------- annotations
+
+  // Parse a run of annotations starting at `at`. Returns { items, end }, or
+  // null when none starts there.
+  annotations(at) {
+    const { img } = this;
+    const items = [];
+    let i = at;
+    for (;;) {
+      const item = this.annotation(i);
+      if (!item) break;
+      items.push(item);
+      const lineEnd = img.lineEnd(img.lineOf(item.end - 1 >= i ? item.end - 1 : i));
+      i = img.skipSpace(item.end, lineEnd);
+      if (i >= lineEnd) { i = item.end; break; }
+    }
+    if (!items.length) return null;
+    for (const item of items) this.annotationSpans.push([item.at, item.end]);
+    return { items, end: i };
+  }
+
+  annotation(at) {
+    const { img, lang } = this;
+    const f = img.flat;
+    if (f[at] === "@" && (lang === "python" || lang === "java" || lang === "kotlin" || lang === "groovy" || lang === "scala" ||
+      lang === "swift" || lang === "js" || lang === null)) {
+      const m = /^@([A-Za-z_][\w.:]*)/.exec(f.slice(at, at + 200));
+      if (!m) return null;
+      let end = at + m[0].length;
+      let args = null;
+      if (f[end] === "(") { args = end; end = img.closeOf(end) + 1; }
+      return { at, end, path: m[1], name: m[1].split(/[.:]/).pop(), args, style: "at" };
+    }
+    if (f[at] === "#" && f[at + 1] === "[" && (lang === "rust" || lang === "php")) {
+      const end = img.closeOf(at + 1) + 1;
+      return { at, end, inner: [at + 2, end - 1], style: "hash" };
+    }
+    if (f[at] === "[" && lang === "csharp" && /^\[\s*[A-Za-z_]/.test(f.slice(at, at + 40))) {
+      const end = img.closeOf(at) + 1;
+      return { at, end, inner: [at + 1, end - 1], style: "bracket" };
+    }
+    return null;
+  }
+
+  // Split a bracketed attribute ([Test, Ignore("x")], #[cfg_attr(...)]) into
+  // its items: { name, path, args (offset of "(" or null), at, end }.
+  attributeItems(item) {
+    const { img } = this;
+    if (item.style === "at") return [item];
+    const out = [];
+    const [a, b] = item.inner;
+    let from = a;
+    const push = (x, y) => {
+      const [s, e] = img.trim(x, y);
+      const m = /^\\?([A-Za-z_][\w:\\]*)/.exec(img.flat.slice(s, e));
+      if (!m) return;
+      const open = img.flat.indexOf("(", s);
+      out.push({ at: s, end: e, path: m[1], name: m[1].split(/::|\\/).pop(), args: open >= 0 && open < e ? open : null, style: item.style });
+    };
+    for (let i = a; i < b; i++) {
+      const c = img.flat[i];
+      if ((c === "(" || c === "[" || c === "{") && img.partner[i] > i) { i = img.partner[i]; continue; }
+      if (c === ",") { push(from, i); from = i + 1; }
+    }
+    push(from, b);
+    return out;
+  }
+
+  // Annotation markers of a finished run; run.target is a decl index or -1.
+  annotationMarkers(run, targetLine) {
+    const { img } = this;
+    const target = run.target >= 0 ? run.target : null;
+    const targetLineN = target !== null ? this.decls[target].line : targetLine;
+    for (const raw of run.items) {
+      for (const item of this.attributeItems(raw)) {
+        for (const found of this.annotationVocabulary(item)) {
+          const line = img.lineOf(item.at);
+          this.addMarker({
+            kind: found.kind, form: "annotation", line, owner: target, condition: found.condition || null,
+            target: targetLineN < img.N ? targetLineN : -1, at: item.at,
+          });
+        }
+      }
+    }
+  }
+
+  // The markers one annotation item makes: [{ kind, condition }].
+  annotationVocabulary(item) {
+    const { img, lang } = this;
+    const args = item.args !== null ? img.args(item.args) : [];
+    const argText = item.args !== null ? img.flat.slice(item.args, img.closeOf(item.args) + 1) : "";
+    const out = [];
+    const name = item.name;
+    if (lang === "python") {
+      const path = item.path;
+      const imported = this.pyImports;
+      const pytest = (mark) => path === "pytest.mark." + mark || (imported.mark && path === "mark." + mark);
+      const unit = (word) => path === "unittest." + word || (imported.unittest.has(word) && path === word);
+      if (pytest("skip") || unit("skip") || unit("expectedFailure")) out.push({ kind: "skip" });
+      else if (pytest("skipif") || pytest("xfail")) {
+        const cond = this.positionalOrKeyword(args, "condition");
+        out.push({ kind: "skip", condition: cond });
+      } else if (unit("skipIf")) out.push({ kind: "skip", condition: args.length ? img.condition(...args[0]) : null });
+      else if (unit("skipUnless")) out.push({ kind: "skip", condition: args.length ? negate(img.condition(...args[0])) : null });
+      else if (item.args !== null) {
+        // Marks inside a decorator's arguments: pytest.param(..., marks=pytest.mark.skip).
+        const re = /(?<![\w.])pytest\.mark\.(skip|skipif|xfail)\b/g;
+        const base = item.args;
+        for (let mm = re.exec(argText); mm; mm = re.exec(argText)) {
+          const open = base + mm.index + mm[0].length;
+          if (mm[1] !== "skip" && img.flat[open] === "(") out.push({ kind: "skip", condition: this.positionalOrKeyword(img.args(open), "condition") });
+          else out.push({ kind: "skip" });
+        }
+      }
+      return out;
+    }
+    if (lang === "java" || lang === "kotlin" || lang === "groovy" || lang === "scala") {
+      if (name === "Disabled" || name === "Ignore" || name === "PendingFeature") out.push({ kind: "skip" });
+      else if (name === "Test" && /\benabled\s*=\s*false\b/.test(argText)) out.push({ kind: "skip" });
+      else if (/^(?:Disabled|Enabled)(?:On|If)\w*$/.test(name) || name === "IgnoreIf" || name === "Requires") {
+        out.push({ kind: "skip", condition: img.condition(item.at + 1, item.args !== null ? img.closeOf(item.args) + 1 : item.end) });
+      } else if (name === "IgnoreRest") out.push({ kind: "focus" });
+      return out;
+    }
+    if (lang === "rust") {
+      const inner = img.flat.slice(item.at, item.end).replace(/\s+/g, "");
+      if (/^ignore(?:=""|$)/.test(inner)) out.push({ kind: "skip" });
+      else if (name === "cfg_attr" && args.length >= 2 && args.slice(1).some((r) => /^ignore\s*(?:=\s*""\s*)?$/.test(img.slice(r)))) {
+        out.push({ kind: "skip", condition: img.condition(...args[0]) });
+      } else if (inner === "cfg(any())" || inner === "cfg(FALSE)") out.push({ kind: "skip" });
+      return out;
+    }
+    if (lang === "csharp") {
+      if (name === "Ignore" || name === "Explicit") out.push({ kind: "skip" });
+      else if (args.some((r) => /^Skip\s*=/.test(img.slice(r)))) out.push({ kind: "skip" });
+      return out;
+    }
+    return out;
+  }
+
+  // pytest's condition argument: the first positional one, or condition=.
+  positionalOrKeyword(args, keyword) {
+    const { img } = this;
+    for (const r of args) {
+      const text = img.slice(r);
+      const kw = /^([A-Za-z_]\w*)\s*=(?!=)/.exec(text);
+      if (!kw) return img.condition(...r);
+      if (kw[1] === keyword) return img.condition(r[0] + kw[0].length, r[1]);
+    }
+    return null;
+  }
+
+  isTestAnnotation(item) {
+    if (item.style === "at" && this.lang === "python") return false;
+    if (TEST_ANNOTATIONS.has(item.name)) return true;
+    return item.style === "hash" && this.lang === "rust" && /(?:^|::)test$/.test(item.path);
+  }
+
+  isHookAnnotation(item) {
+    if (this.lang === "python") {
+      return /(?:^|\.)fixture$/.test(item.path) && item.args !== null &&
+        /\bautouse\s*=\s*True\b/.test(this.img.flat.slice(item.args, this.img.closeOf(item.args)));
+    }
+    return HOOK_ANNOTATION.test(item.name);
+  }
+
+  // -------------------------------------------------------- heads
+
+  // Parse the heads on line n from offset `at`; returns the new decl indexes.
+  heads(n, at, run) {
+    const { img, lang } = this;
+    const added = [];
+    const end = img.lineEnd(n);
+    const rest = img.flat.slice(at, end);
+    const items = run ? run.items.flatMap((item) => this.attributeItems(item)) : EMPTY;
+    const statement = this.statementHead(n, at, rest, items.length > 0);
+    if (statement) {
+      const index = this.addDecl(statement, n, items, run);
+      added.push(index);
+      if (run) run.target = index;
+    }
+    if (CALL_LANGS.has(lang) || lang === "ruby") {
+      for (const head of this.callHeads(n, at, rest)) {
+        if (head.statement) { this.playwright.push(head); continue; }
+        const index = this.addDecl(head, n, EMPTY, null);
+        added.push(index);
+        if (run && run.target === undefined && head.at === at) run.target = index;
+        for (const mk of head.markers) {
+          this.addMarker({ ...mk, owner: index, form: mk.form || "call", line: mk.line !== undefined ? mk.line : n, at: mk.at !== undefined ? mk.at : head.at });
+        }
+      }
+    }
+    if (run && run.target === undefined) run.target = -1;
+    return added;
+  }
+
+  // A function, method, or group head at the statement start, or null.
+  statementHead(n, at, rest, annotated) {
+    const { img, lang } = this;
+    const group = GROUP_HEAD.exec(rest);
+    if (group && !(lang === "ruby" && /^class\s*<</.test(rest))) {
+      const after = rest.slice(group[0].length);
+      let name = null;
+      if (group[1] === "impl") {
+        const m = /^(?:\s*<[^{]*?>)?\s+([^{]+?)\s*(?:\{|where\b|$)/.exec(after);
+        if (m) {
+          const target = m[1].split(/\s+for\s+/).pop();
+          name = target.replace(/<.*$/, "").trim() || null;
+        }
+      } else {
+        const m = /^\s+([A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*)/.exec(after);
+        name = m ? m[1] : (group[1] === "object" && /companion\s+object/.test(group[0]) ? "Companion" : null);
+      }
+      return this.shapeHead({ kind: "group", name, at, n, nameEnd: at + group[0].length });
+    }
+    for (const re of FUNCTION_HEADS[lang] || EMPTY) {
+      const m = re.exec(rest);
+      if (!m) continue;
+      let name = m[m.length - 1];
+      let receiver = null;
+      if (lang === "go" && m[1]) receiver = (m[1].match(/([A-Za-z_]\w*)\s*$/) || [])[1] || null;
+      const nameAt = at + m[0].length - name.length;
+      if (name === "\"\"") name = img.stringAt(nameAt);
+      else if (name.startsWith("`")) name = name.slice(1, -1);
+      return this.shapeHead({ kind: "function", name, at, n, nameEnd: at + m[0].length, receiver });
+    }
+    if (lang === "js" || lang === null) {
+      const m = JS_ARROW_HEAD.exec(rest);
+      if (m) {
+        let i = at + m[0].length;
+        let fn = false;
+        if (img.flat.startsWith("function", i)) fn = true;
+        else {
+          if (img.flat[i] === "(") i = img.closeOf(i) + 1;
+          else { const id = /^[A-Za-z_$][\w$]*/.exec(img.flat.slice(i, i + 100)); if (id) i += id[0].length; else i = -1; }
+          if (i > 0) {
+            i = img.skipSpace(i);
+            const type = /^:\s*[^=]*?(?==>)/.exec(img.flat.slice(i, i + 200));
+            if (type) i += type[0].length;
+            fn = img.flat.startsWith("=>", i);
+          }
+        }
+        if (fn) return this.shapeHead({ kind: "function", name: m[1], at, n, nameEnd: at + m[0].length });
+      }
+    }
+    if (TYPED_LANGS.has(lang)) {
+      const m = TYPED_HEAD.exec(rest);
+      if (m && !NOT_TYPES.has(m[2]) && (annotated || m[1].trim() || m[2] === "void")) {
+        let name = m[3];
+        if (name === "\"\"") name = img.stringAt(at + m[0].lastIndexOf("\"\""));
+        return this.shapeHead({ kind: "function", name, at, n, nameEnd: at + m[0].length - 1 });
+      }
+    }
+    return null;
+  }
+
+  // Body span and openness of a statement head.
+  shapeHead(head) {
+    const { img, lang } = this;
+    const end = img.lineEnd(head.n);
+    let i = head.nameEnd;
+    // Skip generics and a parameter list.
+    const paren = img.flat.indexOf("(", i);
+    if (head.kind === "function" && paren >= 0 && paren < end && /^[\s\w<>,.?:[\]`'&*]*$/.test(img.flat.slice(i, paren))) {
+      head.params = paren;
+      i = img.closeOf(paren) + 1;
+    }
+    head.bodyOpen = -1;
+    head.bodyClose = -1;
+    if (lang === "python" || lang === "ruby" || lang === "elixir" || lang === "coffee" || lang === "shell") {
+      head.bodyOpen = Math.min(i, end);
+      head.open = true;
+      return head;
+    }
+    const brace = img.flat.indexOf("{", i);
+    if (brace >= 0 && brace < end) {
+      head.bodyOpen = brace;
+      head.bodyClose = img.partner[brace];
+      head.open = head.bodyClose < 0 || head.bodyClose > end;
+    } else head.open = true;
+    return head;
+  }
+
+  // Call heads (it, test, describe, hooks, RSpec, Kotest strings) on line n.
+  callHeads(n, at, rest) {
+    const { img, lang } = this;
+    const out = [];
+    if (lang === "ruby") {
+      const m = RUBY_CALL.exec(rest);
+      if (m) out.push(this.rubyHead(n, at, m));
+      return out.filter(Boolean);
+    }
+    if (lang === "coffee") {
+      const m = COFFEE_CALL.exec(rest);
+      if (m && !/^\s*\(/.test(rest.slice(m[0].length))) out.push(this.rubyHead(n, at, [m[0], "", m[1]]));
+    }
+    if (lang === "kotlin" && /^""\s*(?:\{|-\s*\{|\.config\s*\()/.test(rest)) out.push(this.kotestString(n, at));
+    JS_CALL.lastIndex = 0;
+    for (let m = JS_CALL.exec(rest); m; m = JS_CALL.exec(rest)) {
+      const head = this.jsHead(n, at + m.index, m[1], m[2]);
+      if (head) out.push(head);
+    }
+    return out.filter(Boolean);
+  }
+
+  // A JS-like test, group, or hook call at offset `at`.
+  jsHead(n, at, base, chainText) {
+    const { img, lang } = this;
+    const chain = chainText ? chainText.slice(1).split(".") : [];
+    let core = base;
+    const markers = [];
+    let prefix = "";
+    if (/^[xf](?:it|test|describe|context|specify)$/.test(base)) { prefix = base[0]; core = base.slice(1); }
+    let kind = GROUP_CORES.has(core) ? "group" : HOOK_CORES.has(core) ? "hook" : "test";
+    for (const member of chain) {
+      if (member === "describe") kind = "group";
+      else if (HOOK_MEMBERS.has(member)) kind = "hook";
+      else if (!SKIP_MEMBERS.has(member) && !PLAIN_MEMBERS.has(member) && member !== "only" && member !== "todo" &&
+        member !== "skipIf" && member !== "runIf" && !(member === "fail" && core === "test")) return null;
+    }
+    if (kind === "hook" && HOOK_CORES.has(core) && chain.length) return null;
+    let i = at + base.length + chainText.length;
+    let open;
+    let curried = false;
+    const calls = [];
+    if (img.flat.startsWith("\"\"", i)) {
+      i += 2;
+      for (;;) {
+        i = img.skipSpace(i);
+        if (img.flat.startsWith("${", i) && img.partner[i + 1] > i) { i = img.partner[i + 1] + 1; continue; }
+        break;
+      }
+      if (img.flat[i] !== "(") return null;
+      open = i;
+      curried = true;
+    } else {
+      open = img.skipSpace(i);
+      if (img.flat[open] !== "(") return null;
+    }
+    calls.push(open);
+    for (;;) {
+      const close = img.partner[open];
+      if (close < 0) break;
+      const next = img.skipSpace(close + 1);
+      if (img.flat[next] !== "(") break;
+      open = next;
+      calls.push(open);
+      curried = true;
+    }
+    const last = calls[calls.length - 1];
+    const args = img.args(last);
+    const first = args.length ? img.slice(args[0]) : "";
+    const firstIsString = isString(first);
+    // x and f prefixes need a string title, as the line rules always required.
+    if (prefix && !firstIsString) return null;
+    if (kind === "hook") return { kind: "hook", name: null, at, n, bodyOpen: last, bodyClose: img.partner[last], open: this.opensPast(n, at), markers };
+    // Playwright statement forms: test.skip(), test.skip(cond, "reason").
+    if (core === "test" && !curried && chain.length === 1 && PLAYWRIGHT_STATEMENTS.has(chain[0]) && !firstIsString &&
+      (args.length <= 1 || isString(img.slice(args[args.length - 1])))) {
+      return { statement: true, at, n, kind: "skip", condition: args.length ? img.condition(...args[0]) : null };
+    }
+    let name = null;
+    if (firstIsString) name = img.stringAt(args[0][0]);
+    else if (kind === "group" && /^[A-Za-z_$][\w$.]*$/.test(first)) name = first;
+    if (prefix === "x") markers.push({ kind: "skip" });
+    if (prefix === "f") markers.push({ kind: "focus" });
+    let k = 0;
+    for (const member of chain) {
+      if (SKIP_MEMBERS.has(member) || (member === "fail" && core === "test")) markers.push({ kind: "skip" });
+      else if (member === "only") markers.push({ kind: "focus" });
+      else if (member === "todo") markers.push({ kind: "todo" });
+      else if (member === "skipIf" || member === "runIf") {
+        const condOpen = calls[k];
+        const condArgs = condOpen !== undefined && (condOpen !== last || !curried) ? img.args(condOpen) : [];
+        const c = condArgs.length ? img.condition(...condArgs[0]) : null;
+        markers.push({ kind: "skip", condition: member === "runIf" ? (c === null ? null : negate(c)) : c });
+        k++;
+      } else if (member === "each" || member === "for") k++;
+    }
+    if ((chain.includes("skipIf") || chain.includes("runIf") || chain.includes("each") || chain.includes("for")) && !curried) {
+      // it.runIf(cond) with no call after it: a reference, not a declaration.
+      for (const mk of markers) this.addMarker({ ...mk, form: "reference", line: n, owner: null, at });
+      return null;
+    }
+    if (lang === "kotlin" && name !== null) {
+      if (name.startsWith("!")) { markers.push({ kind: "skip" }); name = name.slice(1); }
+      else if (name.startsWith("f:")) { markers.push({ kind: "focus" }); name = name.slice(2); }
+    }
+    // node:test options: the second argument, inline or through an identifier.
+    if (args.length >= 2 && (kind === "test" || kind === "group")) {
+      const second = args[1];
+      if (img.flat[second[0]] === "{" && img.partner[second[0]] > 0) {
+        markers.push(...this.options(second[0]).map((o) => ({ ...o, form: "data" })));
+      } else if (/^[A-Za-z_$][\w$]*$/.test(img.slice(second))) {
+        const head = { pendingIdent: img.slice(second) };
+        markers.push(head);
+      }
+    }
+    const close = img.partner[last];
+    const tail = this.chainMarkers(close);
+    markers.push(...tail);
+    const ident = markers.find((mk) => mk.pendingIdent);
+    const head = {
+      kind, name, at, n, bodyOpen: last, bodyClose: close, open: this.opensPast(n, at) || close < 0 || img.lineOf(close) > n,
+      markers: markers.filter((mk) => !mk.pendingIdent), optionIdent: ident ? ident.pendingIdent : null,
+    };
+    return head;
+  }
+
+  // A Kotest string spec: "name" { }, "name" - { }, "name".config(...) { }.
+  kotestString(n, at) {
+    const { img } = this;
+    let name = img.stringAt(at);
+    const markers = [];
+    if (name.startsWith("!")) { markers.push({ kind: "skip" }); name = name.slice(1); } else if (name.startsWith("f:")) { markers.push({ kind: "focus" }); name = name.slice(2); }
+    const container = /^""\s*-\s*\{/.test(img.flat.slice(at, at + 20));
+    markers.push(...this.chainMarkers(at + 1));
+    const brace = img.flat.indexOf("{", at);
+    return { kind: container ? "group" : "test", name, at, n, bodyOpen: brace, bodyClose: img.partner[brace], open: this.opensPast(n, at), markers };
+  }
+
+  // Markers chained after a call's closing bracket: Pest ->skip(), ->only(),
+  // ->todo(), ->skipOn*(), ->onlyOn*(); Kotest .config(enabled = false).
+  chainMarkers(close) {
+    const { img } = this;
+    const out = [];
+    if (close < 0) return out;
+    let i = close + 1;
+    for (let guard = 0; guard < 20; guard++) {
+      const j = img.skipSpace(i);
+      const m = /^(->|\.)\s*([A-Za-z_]\w*)\s*\(/.exec(img.flat.slice(j, j + 80));
+      if (!m) break;
+      const open = j + m[0].length - 1;
+      const found = m[1] === "->" ? this.pestMember(m[2], open) : (m[2] === "config" && /\benabled\s*=\s*false\b/.test(img.flat.slice(open, img.closeOf(open))) ? { kind: "skip" } : null);
+      if (found) out.push({ ...found, line: img.lineOf(j), at: j });
+      i = img.closeOf(open) + 1;
+    }
+    return out;
+  }
+
+  // Pest's chained marker methods; null for anything else (->with, ->group).
+  pestMember(member, open) {
+    const { img } = this;
+    const args = img.args(open);
+    const first = args.length ? img.slice(args[0]) : "";
+    if (member === "skip") {
+      // A collection's ->skip(10) takes a count and is not a marker.
+      if (!args.length || isString(first)) return { kind: "skip" };
+      if (/^(?:fn|function|static)\b|^true$|^!/.test(first)) return { kind: "skip", condition: img.condition(...args[0]) };
+      return null;
+    }
+    if (member === "only") return args.length ? null : { kind: "focus" };
+    if (member === "todo") return !args.length || isString(first) ? { kind: "todo" } : null;
+    if (/^skipOn\w+$|^onlyOn\w+$/.test(member)) return { kind: "skip", condition: img.condition(open - member.length, img.closeOf(open) + 1) };
+    return null;
+  }
+
+  // RSpec, Minitest, and CoffeeScript calls: it "x" do, describe Foo do,
+  // it("x", skip: true) { }, before do.
+  rubyHead(n, at, m) {
+    const { img } = this;
+    const base = m[2];
+    let core = base;
+    let prefix = "";
+    if (/^[xf](?:it|specify|example|scenario|describe|context|feature)$/.test(base)) { prefix = base[0]; core = base.slice(1); }
+    const kind = HOOK_CORES.has(core) ? "hook" : GROUP_CORES.has(core) ? "group" : "test";
+    let i = img.skipSpace(at + m[0].length, img.lineEnd(n));
+    const paren = img.flat[i] === "(";
+    let argsEnd;
+    if (paren) argsEnd = img.closeOf(i);
+    else {
+      // Arguments run to a `do` or `{` block, or the end of the line.
+      const lineEnd = img.lineEnd(n);
+      argsEnd = lineEnd;
+      for (let j = i; j < lineEnd; j++) {
+        const c = img.flat[j];
+        if ((c === "(" || c === "[") && img.partner[j] > j) { j = img.partner[j]; continue; }
+        if (c === "{" || (/\bdo\b/y.test(img.flat.slice(j, j + 3)) && !/[\w$]/.test(img.flat[j - 1] || " ") && img.flat.slice(j, j + 2) === "do" && !/[\w$]/.test(img.flat[j + 2] || " "))) { argsEnd = j; break; }
+        if (c === "-" && img.flat[j + 1] === ">") { argsEnd = j; break; }
+      }
+    }
+    const argsFrom = paren ? i + 1 : i;
+    const args = [];
+    {
+      let from = argsFrom;
+      for (let j = argsFrom; j < argsEnd; j++) {
+        const c = img.flat[j];
+        if ((c === "(" || c === "[" || c === "{") && img.partner[j] > j && img.partner[j] < argsEnd) { j = img.partner[j]; continue; }
+        if (c === ",") { args.push(img.trim(from, j)); from = j + 1; }
+      }
+      const lastArg = img.trim(from, argsEnd);
+      if (lastArg[1] > lastArg[0]) args.push(lastArg);
+    }
+    const first = args.length ? img.slice(args[0]) : "";
+    if (prefix && !isString(first) && !/^[A-Z]/.test(first)) return null;
+    if (kind === "hook") {
+      return { kind, name: null, at, n, bodyOpen: argsEnd, bodyClose: img.flat[argsEnd] === "{" ? img.partner[argsEnd] : -1, open: true, markers: [] };
+    }
+    let name = null;
+    if (isString(first)) name = img.stringAt(args[0][0]);
+    else if (kind === "group" && /^[A-Z][\w:]*$/.test(first)) name = first;
+    const markers = [];
+    if (prefix === "x") markers.push({ kind: "skip" });
+    if (prefix === "f") markers.push({ kind: "focus" });
+    for (const r of args.slice(name !== null || first === "" ? 1 : 0)) {
+      const text = img.slice(r);
+      const sym = /^:(skip|pending|focus)$/.exec(text);
+      if (sym) { markers.push({ kind: sym[1] === "focus" ? "focus" : "skip" }); continue; }
+      const kv = /^(skip|pending|focus)\s*:\s*/.exec(text);
+      if (!kv) continue;
+      const value = text.slice(kv[0].length);
+      const kindOf = kv[1] === "focus" ? "focus" : "skip";
+      if (/^(?:false|nil)$/.test(value)) continue;
+      if (value === "true" || isString(value)) markers.push({ kind: kindOf });
+      else markers.push({ kind: kindOf, condition: img.condition(r[0] + kv[0].length, r[1]) });
+    }
+    if (args.length) this.optionSpans.push([args[0][0], argsEnd]);
+    return { kind, name, at, n, bodyOpen: argsEnd, bodyClose: img.flat[argsEnd] === "{" ? img.partner[argsEnd] : -1, open: true, markers };
+  }
+
+  // Keys skip, only, todo of an options object at `open`: true or a string is
+  // unconditional, false nothing, anything else conditional.
+  options(open) {
+    const { img } = this;
+    const close = img.partner[open];
+    this.optionSpans.push([open, close]);
+    const out = [];
+    for (const r of img.args(open)) {
+      const text = img.slice(r);
+      const kv = /^(skip|only|todo)\s*:\s*/.exec(text);
+      if (!kv) continue;
+      const value = text.slice(kv[0].length);
+      if (value === "false") continue;
+      const kind = KIND_OF[kv[1]];
+      if (value === "true" || isString(value)) out.push({ kind, line: img.lineOf(r[0]), at: r[0] });
+      else out.push({ kind, condition: img.condition(r[0] + kv[0].length, r[1]), line: img.lineOf(r[0]), at: r[0] });
+    }
+    return out;
+  }
+
+  // True when a bracket opened on line n at or after `at` stays open past it.
+  opensPast(n, at) {
+    const { img } = this;
+    const end = img.lineEnd(n);
+    for (let i = at; i < end; i++) {
+      const c = img.flat[i];
+      if ((c === "(" || c === "[" || c === "{") && (img.partner[i] < 0 || img.partner[i] > end)) return true;
+    }
+    if (this.lang === "ruby" || this.lang === "coffee" || this.lang === "python") return true;
+    return false;
+  }
+
+  addDecl(head, n, items, run) {
+    const { img, lang } = this;
+    let kind = head.kind;
+    if (kind === "function") {
+      const name = head.name || "";
+      const annotatedTest = items.some((item) => this.isTestAnnotation(item)) || (lang === "php" && this.phpDocTest(run ? run.line : n));
+      if (annotatedTest) kind = "test";
+      else if (items.some((item) => this.isHookAnnotation(item)) || HOOK_NAME.test(name)) kind = "hook";
+      else if (TEST_NAME[lang] && TEST_NAME[lang].test(name)) kind = "test";
+      else if ((lang === "groovy" || lang === "scala") && /^def\s+""/.test(img.flat.slice(head.at, head.at + 10))) kind = "test";
+    }
+    const index = this.decls.length;
+    const parent = this.containerAt(n, head.at);
+    const decl = {
+      kind, name: head.name === undefined ? null : head.name, line: n, end: n, at: head.at, indent: img.lines[n].column,
+      parent, bodyOpen: head.bodyOpen, bodyClose: head.bodyClose, open: head.open, params: head.params === undefined ? -1 : head.params,
+      receiver: head.receiver || null,
+    };
+    this.decls.push(decl);
+    if (!this.headsOn.has(n)) this.headsOn.set(n, []);
+    this.headsOn.get(n).push(index);
+    if (head.optionIdent) {
+      if (!this.optionIdents.has(head.optionIdent)) this.optionIdents.set(head.optionIdent, []);
+      this.optionIdents.get(head.optionIdent).push(index);
+    }
+    return index;
+  }
+
+  // PHPUnit's /** @test */ in the comment lines above a head.
+  phpDocTest(n) {
+    const { img } = this;
+    for (let k = n - 1; k >= 0 && k >= n - 40; k--) {
+      const line = img.lines[k];
+      if (line.column >= 0) return false;
+      if (/(?:^|[\s*])@test\b/.test(line.comment)) return true;
+    }
+    return false;
+  }
+
+  // The innermost declaration containing offset `at` on line n.
+  containerAt(n, at) {
+    let best = -1;
+    let bestAt = -1;
+    for (const index of this.headsOn.get(n) || EMPTY) {
+      const d = this.decls[index];
+      if (d.at >= at || d.at < bestAt) continue;
+      if (d.bodyOpen >= 0 && d.bodyOpen < at && (d.bodyClose < 0 || at < d.bodyClose)) { best = index; bestAt = d.at; }
+    }
+    return best >= 0 ? best : this.innermost[n];
+  }
+
+  // -------------------------------------------------------- markers
+
+  addMarker(marker) {
+    const { img } = this;
+    const line = marker.line;
+    const at = marker.at !== undefined ? marker.at : (marker.owner !== null && marker.owner !== undefined && typeof marker.owner === "number" ? this.decls[marker.owner].at : img.starts[line]);
+    this.markers.push({
+      kind: marker.kind, form: marker.form, line, owner: marker.owner === undefined ? null : marker.owner, via: marker.via || null,
+      condition: marker.condition === undefined ? null : marker.condition, at, target: marker.target === undefined ? -1 : marker.target,
+    });
+  }
+
+  constraint(n, text) {
+    if (GO_IGNORE.test(text)) this.addMarker({ kind: "skip", form: "module", line: n, owner: "module", at: this.img.starts[n] });
+    else this.constraints.push({ line: n + 1, text: text.trim() });
+  }
+
+  statementMarkers() {
+    const { img, lang } = this;
+    for (const head of this.playwright) this.statement({ kind: "skip", line: head.n, at: head.at, condition: head.condition });
+    const rules = STATEMENTS.filter((s) => s.langs.has(lang));
+    if (!rules.length) return;
+    const pytestmark = lang === "python" ? this.pytestmarkSpans() : [];
+    for (let n = 0; n < img.N; n++) {
+      const code = img.lines[n].code;
+      if (img.lines[n].column < 0 || !PREFILTER.test(code)) continue;
+      for (const rule of rules) {
+        rule.re.lastIndex = 0;
+        for (let m = rule.re.exec(code); m; m = rule.re.exec(code)) {
+          const at = img.starts[n] + m.index + (rule.word ? m[0].search(/\w/) : 0);
+          if (this.inAnnotation(at)) continue;
+          if (rule.reference) {
+            this.addMarker({ kind: m[1] === "only" ? "focus" : "skip", form: "reference", line: n, owner: null, at, condition: joinAll(this.sameLineGuards(n, at)) });
+            continue;
+          }
+          const open = img.starts[n] + m.index + m[0].length - 1;
+          const hasArgs = img.flat[open] === "(";
+          const args = hasArgs ? img.args(open) : [];
+          let kind = rule.kind;
+          let own = null;
+          if (rule.pest) {
+            const arrow = img.starts[n] + m.index;
+            const close = img.flat.lastIndexOf(")", arrow);
+            if (close >= 0 && /^\s*$/.test(img.flat.slice(close + 1, arrow)) && this.chainedToHead(close)) continue;
+            const found = this.pestMember(m[1], open);
+            if (!found) continue;
+            kind = found.kind;
+            own = found.condition || null;
+          } else if (rule.assume) {
+            const c = args.length ? img.condition(...args[0]) : null;
+            own = m[1] === "True" ? (c === null ? null : negate(c)) : m[1] === "False" ? c : img.condition(at, img.closeOf(open) + 1);
+          } else if (rule.dotnet) {
+            const c = args.length ? img.condition(...args[0]) : null;
+            if (m[1] === "SkipWhen" || m[1] === "If") own = c;
+            else if (m[1] === "SkipUnless" || m[1] === "IfNot") own = c === null ? null : negate(c);
+          } else if (rule.xct) {
+            const c = args.length ? img.condition(...args[0]) : null;
+            own = m[1] === "If" ? c : c === null ? null : negate(c);
+          } else if (rule.whole) own = img.condition(at, img.closeOf(open) + 1);
+          if (rule.pyMark) {
+            const inMark = pytestmark.find(([a, b]) => at >= a && at < b);
+            const markOpen = at + m[0].length;
+            const markCond = m[0].endsWith("skip") || img.flat[markOpen] !== "(" ? null : this.positionalOrKeyword(img.args(markOpen), "condition");
+            if (inMark) {
+              const container = this.innermost[n] >= 0 ? this.groupOf(this.innermost[n]) : null;
+              this.addMarker({ kind: "skip", form: "module", line: n, owner: container === null ? "module" : container, at, condition: markCond });
+              continue;
+            }
+            own = markCond;
+          }
+          let moduleLevel = false;
+          if (rule.moduleLevel && hasArgs && args.some((r) => /^allow_module_level\s*=\s*True$/.test(img.slice(r)))) moduleLevel = true;
+          this.statement({ kind, line: n, at, condition: own, moduleLevel });
+        }
+      }
+    }
+  }
+
+  // Whether the call closing at `close` is a declaration head's call.
+  chainedToHead(close) {
+    const open = this.img.partner[close];
+    if (open < 0) return false;
+    if (!this.bodyOpens) this.bodyOpens = new Set(this.decls.map((d) => d.bodyOpen));
+    return this.bodyOpens.has(open);
+  }
+
+  // Whether `at` lies inside an annotation; spans are in offset order.
+  inAnnotation(at) {
+    return inSpans(this.annotationSpans, at);
+  }
+
+  // pytestmark statements: [a, b) flat ranges.
+  pytestmarkSpans() {
+    const { img } = this;
+    const spans = [];
+    for (let n = 0; n < img.N; n++) {
+      const code = img.lines[n].code;
+      if (!/^\s*pytestmark\s*(?::[^=]*)?=/.test(code)) continue;
+      const a = img.starts[n];
+      let b = img.lineEnd(n);
+      const open = code.search(/[([]/);
+      if (open >= 0) b = Math.max(b, img.closeOf(a + open) + 1);
+      spans.push([a, b]);
+    }
+    return spans;
+  }
+
+  // The nearest enclosing group of decl `index` (itself if a group), or null.
+  groupOf(index) {
+    for (let k = index; k >= 0; k = this.decls[k].parent) if (this.decls[k].kind === "group") return k;
+    return null;
+  }
+
+  // Place a statement marker: owner by scope, condition by guards.
+  statement({ kind, line, at, condition, moduleLevel }) {
+    const container = this.containerAt(line, at);
+    let owner = null;
+    let via = null;
+    let form = "statement";
+    if (container >= 0) {
+      const d = this.decls[container];
+      if (moduleLevel && d.kind === "group") { owner = container; form = "module"; }
+      else if (d.kind === "hook") {
+        const group = d.parent >= 0 ? this.groupOf(d.parent) : null;
+        owner = group === null ? "module" : group;
+        via = "hook";
+      } else if (d.kind === "function") { owner = container; via = "helper"; }
+      else owner = container;
+    } else if (moduleLevel) { owner = "module"; form = "module"; }
+    const guards = this.guards(line, at, container);
+    const parts = [...guards];
+    if (condition) parts.push(condition);
+    const joined = joinAll(parts);
+    this.addMarker({ kind, form, line, owner, via, at, condition: joined });
+  }
+
+  // -------------------------------------------------------- guards
+
+  // The guard conditions of a statement at `at` on line n, outermost first:
+  // every enclosing guard line within its container, then same-line guards.
+  guards(n, at, container) {
+    const { img } = this;
+    const out = [];
+    const stopLine = container >= 0 ? this.decls[container].line : -1;
+    let limit = img.lines[n].column;
+    for (let k = n - 1; k > stopLine && limit > 0; k--) {
+      const line = img.lines[k];
+      if (line.column < 0 || line.column >= limit) continue;
+      let target = k;
+      const code = line.code.trim();
+      const leading = /^[)\]}]+/.exec(code);
+      if (leading && !GUARD.test(code.slice(leading[0].length).trim())) {
+        // `) {`, `):`, or `})` closes a bracket opened above: read the line
+        // that opened it.
+        const closer = img.starts[k] + line.code.indexOf(leading[0]) + leading[0].length - 1;
+        const opener = img.partner[closer];
+        if (opener < 0) continue;
+        target = img.lineOf(opener);
+        if (target <= stopLine) break;
+      } else if (!leading && this.continues(k)) continue;
+      limit = img.lines[target].column;
+      const guard = this.guardAt(target);
+      if (guard !== null) out.unshift(guard);
+      k = target;
+    }
+    out.push(...this.sameLineGuards(n, at));
+    return out;
+  }
+
+  // Line k continues a statement: it starts inside a ( or [ bracket opened
+  // above, or inside a multi-line literal.
+  continues(k) {
+    const { img } = this;
+    const open = img.openAt[k];
+    if (open >= 0 && img.flat[open] !== "{") return true;
+    return img.contLimit[k] >= 0 && (open < 0 || img.lineOf(open) < img.contLimit[k]);
+  }
+
+  // The condition of the guard that opens the block on line k, or null. The
+  // block is the last `{` on the line that stays open past it; without one,
+  // the line's head (after leading closers) is read, as in Python and Ruby.
+  guardAt(k) {
+    const { img } = this;
+    const lineStart = img.starts[k];
+    const end = img.lineEnd(k);
+    let brace = -1;
+    for (let i = end - 1; i >= lineStart; i--) {
+      if (img.flat[i] === "{" && (img.partner[i] < 0 || img.partner[i] > end)) { brace = i; break; }
+    }
+    const branch = brace >= 0 ? this.branchBefore(brace) : this.branchAtLine(k);
+    return branch ? this.guardCondition(branch) : null;
+  }
+
+  // The branch statement whose block opens at `opener` ({, or Python's :).
+  branchBefore(opener) {
+    const { img } = this;
+    const k = img.lineOf(opener);
+    const { start } = this.statementStart(img.starts[k], opener);
+    const branch = this.branchFrom(start, k);
+    if (branch) return branch;
+    // Go's `if x := f(); x != nil {` holds a ; in its head.
+    const head = this.branchAtLine(k);
+    if (head && !/[{}]/.test(img.flat.slice(head.stmt, opener))) return head;
+    return null;
+  }
+
+  branchAtLine(k) {
+    const { img } = this;
+    const lead = /^\s*[)\]}]*\s*/.exec(img.lines[k].code)[0].length;
+    return this.branchFrom(img.starts[k] + lead, k);
+  }
+
+  // A branch keyword at the statement starting at `start` on line k.
+  branchFrom(start, k) {
+    const { img } = this;
+    const text = img.flat.slice(start, img.lineEnd(k));
+    const lead = /^\s*/.exec(text)[0].length;
+    const g = GUARD.exec(text.slice(lead));
+    if (!g) return null;
+    return { keyword: g[1].replace(/\s+/g, " "), stmt: start + lead, exprAt: start + lead + g[0].length, line: k };
+  }
+
+  // A guard's condition. else, elif, else if, elsif, and when add the
+  // negated conditions of the branches before them.
+  guardCondition(branch) {
+    const { keyword } = branch;
+    const own = keyword === "else" ? null : this.guardExpression(branch.exprAt);
+    if (keyword === "except" || keyword === "catch" || keyword === "rescue") return keyword + "(" + (own || "") + ")";
+    const mine = keyword === "unless" ? (own === null ? null : negate(own)) : own;
+    if (keyword === "else" || keyword === "elif" || keyword === "else if" || keyword === "elsif" || keyword === "when") {
+      return joinAll([...this.earlierBranches(branch).map(negate), mine]) || keyword;
+    }
+    return mine;
+  }
+
+  // The expression after a guard keyword: a parenthesized expression followed
+  // by the body, or the text up to a body opener (`{`, Python `:`, Ruby
+  // `then`) or the end of the line.
+  guardExpression(at) {
+    const { img, lang } = this;
+    const lineEnd = img.lineEnd(img.lineOf(at));
+    const i = img.skipSpace(at, lineEnd);
+    if (i >= lineEnd) return null;
+    if (img.flat[i] === "(" && img.partner[i] > i) {
+      const close = img.partner[i];
+      const closeEnd = img.lineEnd(img.lineOf(close));
+      const after = img.skipSpace(close + 1, closeEnd);
+      const rest = img.flat.slice(after, Math.min(closeEnd, after + 5));
+      if (after >= closeEnd || /^[{:]/.test(rest) || /^(?:then|do)\b/.test(rest) || (/^[A-Za-z_$]/.test(rest) && !/^(?:and|or|is|in|not)\b/.test(rest))) {
+        return img.condition(i, close + 1);
+      }
+    }
+    let j = i;
+    const limit = Math.min(img.flat.length, i + 4000);
+    for (; j < limit; j++) {
+      const c = img.flat[j];
+      if (c === "(" || c === "[" || (c === "{" && (lang === "python" || lang === "ruby"))) {
+        if (img.partner[j] > j) { j = img.partner[j]; continue; }
+        break;
+      }
+      if (c === "\n") {
+        if (lang === "python" && img.flat.slice(i, j).trimEnd().endsWith("\\")) continue;
+        break;
+      }
+      if (c === "{" || (c === ";" && lang !== "go")) break;
+      if (c === ":" && lang === "python") break;
+      if (lang === "ruby" && (c === "t" || c === "d") && /^(?:then|do)\b/.test(img.flat.slice(j, j + 5)) && !/[\w$]/.test(img.flat[j - 1])) break;
+    }
+    return img.condition(i, j);
+  }
+
+  // Conditions of the branches before an else, elif, else if, elsif, or when
+  // branch, in order. A brace chain is followed through the `}` before each
+  // branch; an indentation chain through the line above at the same column.
+  earlierBranches(branch) {
+    const { img } = this;
+    const out = [];
+    let cur = branch;
+    for (let step = 0; step < 64; step++) {
+      let i = cur.stmt - 1;
+      while (i >= 0 && /\s/.test(img.flat[i])) i--;
+      let prev = null;
+      if (i >= 0 && img.flat[i] === "}" && img.partner[i] >= 0) prev = this.branchBefore(img.partner[i]);
+      else if (img.flat.slice(img.starts[cur.line], cur.stmt).trim() === "") {
+        const col = img.lines[cur.line].column;
+        for (let j = cur.line - 1; j >= 0; j--) {
+          const l = img.lines[j];
+          if (l.column < 0 || l.column > col) continue;
+          if (l.column === col) prev = this.branchAtLine(j);
+          break;
+        }
+      }
+      if (!prev || prev.keyword === "else") break;
+      const expr = this.guardExpression(prev.exprAt);
+      if (expr !== null) out.unshift(prev.keyword === "unless" ? negate(expr) : expr);
+      if (prev.keyword !== "elif" && prev.keyword !== "else if" && prev.keyword !== "elsif" && prev.keyword !== "when") break;
+      cur = prev;
+    }
+    return out;
+  }
+
+  // Where the statement holding `at` starts on its line, and the `{` (or
+  // Python `:`) on this line whose block encloses it, or -1.
+  statementStart(lineStart, at) {
+    const { img, lang } = this;
+    for (let i = at - 1; i >= lineStart; i--) {
+      const c = img.flat[i];
+      if (c === ")" || c === "]" || c === "}") {
+        const opener = img.partner[i];
+        if (c !== "}" && opener >= lineStart && opener < i) { i = opener; continue; }
+        return { start: i + 1, opener: -1 };
+      }
+      if (c === "{" || (c === ":" && lang === "python")) return { start: i + 1, opener: i };
+      if (c === "(" || c === "[" || c === ";" || c === ",") return { start: i + 1, opener: -1 };
+      if (c === "=" && !/[=!<>+\-*/%&|^:]/.test(img.flat[i - 1] || "") && !/[=>~]/.test(img.flat[i + 1] || "")) return { start: i + 1, opener: -1 };
+    }
+    return { start: lineStart, opener: -1 };
+  }
+
+  // Same-line guards: an if or else block opened earlier on the line, an if
+  // or unless, &&, ||, or ternary ? (not ?. or ??) before the marker in its
+  // statement, or a trailing Ruby or Python if or unless after it.
+  sameLineGuards(n, at) {
+    const { img, lang } = this;
+    const out = [];
+    const lineStart = img.starts[n];
+    const { start, opener } = this.statementStart(lineStart, at);
+    if (opener >= 0) {
+      const branch = this.branchBefore(opener);
+      const c = branch ? this.guardCondition(branch) : null;
+      if (c !== null) out.push(c);
+    }
+    const stmt = img.flat.slice(start, at).replace(/^\s*(?:return|yield|await|void|else)\b/, (w) => " ".repeat(w.length));
+    const base = start;
+    const ifm = /(?:^|[^\w$.])(if|unless)\b/.exec(stmt);
+    if (ifm) {
+      const c = this.guardExpression(base + ifm.index + ifm[0].length);
+      if (c) out.push(ifm[1] === "unless" ? negate(c) : c);
+      return out;
+    }
+    const ops = [];
+    for (let i = 0; i < stmt.length; i++) {
+      const c = stmt[i];
+      const abs = base + i;
+      if ((c === "(" || c === "[" || c === "{") && img.partner[abs] > abs && img.partner[abs] < at) { i = img.partner[abs] - base; continue; }
+      if (c === "&" && stmt[i + 1] === "&") { ops.push({ op: "&&", i }); i++; }
+      else if (c === "|" && stmt[i + 1] === "|") { ops.push({ op: "||", i }); i++; }
+      else if (c === "?" && /\s/.test(stmt[i - 1] || "") && !/[.?:]/.test(stmt[i + 1] || "")) ops.push({ op: "?", i });
+      else if (c === ":" && ops.some((o) => o.op === "?")) ops.push({ op: ":", i });
+    }
+    const ternary = ops.find((o) => o.op === "?");
+    if (ternary) {
+      const c = img.condition(base, base + ternary.i);
+      if (c) out.push(ops.some((o) => o.op === ":" && o.i > ternary.i) ? negate(c) : c);
+    } else if (ops.length) {
+      const last = ops[ops.length - 1];
+      const c = img.condition(base, base + last.i);
+      if (c) out.push(last.op === "||" ? negate(c) : c);
+    }
+    if (lang === "ruby" || lang === "python") {
+      const lineEnd = img.lineEnd(n);
+      for (let j = at; j < lineEnd; j++) {
+        const c = img.flat[j];
+        if ((c === "(" || c === "[" || c === "{") && img.partner[j] > j) { j = img.partner[j]; continue; }
+        const t = /^(if|unless)\b/.exec(img.flat.slice(j, j + 7));
+        if (!t || /[\w$.]/.test(img.flat[j - 1])) continue;
+        let to = lineEnd;
+        const rest = img.flat.slice(j, lineEnd);
+        const elseAt = lang === "python" ? rest.search(/(?<![\w$.])else\b/) : -1;
+        if (elseAt > 0) to = j + elseAt;
+        const cond = img.condition(j + t[0].length, to);
+        if (cond) out.push(t[1] === "unless" ? negate(cond) : cond);
+        break;
+      }
+    }
+    return out;
+  }
+
+  // -------------------------------------------------------- data markers
+
+  dataMarkers() {
+    const { img, lang } = this;
+    // Options objects bound to an identifier that a test call passes.
+    for (const [ident, users] of this.optionIdents) {
+      const re = new RegExp(String.raw`(?<![\w$.])(?:const|let|var)\s+` + ident.replace(/\$/g, "\\$") + String.raw`\s*(?::[^=\n]*)?=\s*\{`, "g");
+      const m = re.exec(img.flat);
+      if (!m) continue;
+      const open = m.index + m[0].length - 1;
+      if (img.partner[open] < 0) continue;
+      for (const found of this.options(open)) {
+        for (const user of users) this.addMarker({ ...found, form: "data", owner: user });
+      }
+    }
+    if (!DATA_LANGS.has(lang)) return;
+    const covered = mergeSpans(this.optionSpans);
+    for (let n = 0; n < img.N; n++) {
+      const code = img.lines[n].code;
+      if (img.lines[n].column < 0 || !/(?:skip|only|todo)\s*:/.test(code)) continue;
+      DATA_KEY.lastIndex = 0;
+      for (let m = DATA_KEY.exec(code); m; m = DATA_KEY.exec(code)) {
+        const at = img.starts[n] + m.index;
+        if (inSpans(covered, at)) continue;
+        if (img.flat[this.enclosingBracket(at)] !== "{") continue;
+        this.addMarker({ kind: KIND_OF[m[1]], form: "data", line: n, owner: null, at });
+      }
+    }
+  }
+
+  // The offset of the innermost bracket enclosing `at`, or -1.
+  enclosingBracket(at) {
+    const { img } = this;
+    for (let i = at - 1; i >= 0 && i > at - 20000; i--) {
+      const c = img.flat[i];
+      if (c === ")" || c === "]" || c === "}") {
+        if (img.partner[i] >= 0 && img.partner[i] < i) { i = img.partner[i]; continue; }
+        return -1;
+      }
+      if (c === "(" || c === "[" || c === "{") return i;
+    }
+    return -1;
+  }
+
+  // The nearest line above n that encloses it: a smaller column, not a
+  // continuation; a line of leading closers is read as the line it closes.
+  enclosingLine(n) {
+    const { img } = this;
+    let limit = img.lines[n].column;
+    if (limit < 0) return -1;
+    for (let k = n - 1; k >= 0; k--) {
+      const line = img.lines[k];
+      if (line.column < 0 || line.column >= limit) continue;
+      const leading = /^\s*([)\]}]+)/.exec(line.code);
+      if (leading && !GUARD.test(line.code.slice(leading[0].length).trim())) {
+        const opener = img.partner[img.starts[k] + leading[0].length - 1];
+        if (opener < 0) continue;
+        return img.lineOf(opener);
+      }
+      if (!leading && this.continues(k)) continue;
+      return k;
+    }
+    return -1;
+  }
+
+  // -------------------------------------------------------- names and calls
+
+  qualify() {
+    for (const d of this.decls) {
+      if (d.kind !== "test" && d.kind !== "group") { d.qname = null; continue; }
+      if (d.name === null) { d.qname = null; continue; }
+      const path = [];
+      for (let k = d.parent; k >= 0; k = this.decls[k].parent) {
+        const p = this.decls[k];
+        if (p.kind === "group" || p.kind === "test") path.unshift(p.name === null ? "?" : p.name);
+      }
+      if (d.receiver) path.push(d.receiver);
+      path.push(d.name);
+      d.qname = path.join(" > ");
+    }
+  }
+
+  calls() {
+    const { img } = this;
+    const helpers = new Set(this.decls.filter((d) => d.kind === "function" && d.name).map((d) => d.name));
+    for (const d of this.decls) {
+      d.calls = EMPTY;
+      if (!helpers.size || (d.kind !== "test" && d.kind !== "hook")) continue;
+      const from = d.params >= 0 ? d.params : d.at;
+      const to = img.lineEnd(d.end);
+      const found = new Set();
+      const re = /[A-Za-z_$][\w$]*/g;
+      const text = img.flat.slice(from, to);
+      for (let m = re.exec(text); m; m = re.exec(text)) if (helpers.has(m[0]) && m[0] !== d.name) found.add(m[0]);
+      d.calls = [...found];
+    }
+  }
+
+  // -------------------------------------------------------- result
+
+  result() {
+    const { img } = this;
+    const decls = this.decls.map((d) => ({
+      kind: d.kind, name: d.name, qname: d.qname, line: d.line + 1, end: d.end + 1, column: img.lines[d.line].column,
+      parent: d.parent, calls: d.calls,
+    }));
+    const markers = [];
+    const seen = new Set();
+    for (const mk of this.markers) {
+      let conditional = false;
+      let condition = null;
+      if (mk.condition !== null) {
+        const c = classifyCondition(mk.condition);
+        if (c === "never") continue;
+        if (c === "conditional") { conditional = true; condition = mk.condition; }
+      }
+      const id = mk.kind + "|" + mk.form + "|" + mk.at + "|" + mk.owner;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const ownerLine = typeof mk.owner === "number" ? this.decls[mk.owner].line : -1;
+      let key = img.lineNorm(mk.line) + "|" + img.lineNorm(this.enclosingLine(mk.line));
+      if (mk.form === "annotation") key += "|" + img.lineNorm(mk.target >= 0 ? mk.target : ownerLine);
+      markers.push({
+        kind: mk.kind, form: mk.form, line: mk.line + 1, owner: mk.owner, via: mk.via, conditional, condition,
+        text: (img.raw[mk.line] || "").trim(), key,
+      });
+    }
+    markers.sort((a, b) => a.line - b.line);
+    return {
+      language: img.language, family: img.family, decls, markers, constraints: this.constraints, bindings: bindings(img, this),
+    };
+  }
+}
+
+// Sorted, disjoint [a, b) spans from any list of spans.
+function mergeSpans(spans) {
+  const sorted = spans.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+  const out = [];
+  for (const [a, b] of sorted) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+// Whether `at` lies in one of sorted, disjoint spans.
+function inSpans(spans, at) {
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid][1] <= at) lo = mid + 1;
+    else if (spans[mid][0] > at) hi = mid - 1;
+    else return true;
+  }
+  return false;
+}
+
+// Names Python imports straight from unittest, and whether pytest's mark is.
+function pythonImports(img) {
+  const unittest = new Set();
+  let mark = false;
+  for (const line of img.lines) {
+    const code = line.code;
+    const u = /^\s*from\s+unittest\s+import\s+(.+)$/.exec(code);
+    if (u) for (const w of u[1].replace(/[()]/g, "").split(",")) unittest.add(w.trim().split(/\s+as\s+/)[0]);
+    if (/^\s*from\s+pytest\s+import\s+.*\bmark\b/.test(code)) mark = true;
+  }
+  if (unittest.has("*")) for (const w of ["skip", "skipIf", "skipUnless", "expectedFailure"]) unittest.add(w);
+  return { unittest, mark };
+}
+
+// Module-level bindings: NAME =, const|let|var NAME =, def NAME, func NAME,
+// function NAME. The value is a digest of the binding's normalized code.
+const BINDING = [
+  /^(?:export\s+)?(?:const|let|var|val|static)\s+(?:mut\s+)?([A-Za-z_$][\w$]*)/,
+  /^(?:async\s+)?def\s+([A-Za-z_]\w*)/,
+  /^func\s+([A-Za-z_]\w*)/,
+  /^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/,
+  /^([A-Za-z_][\w]*)\s*(?::[^=]*)?=(?![=>])/,
+];
+function bindings(img, m) {
+  const out = Object.create(null);
+  for (let n = 0; n < img.N; n++) {
+    const line = img.lines[n];
+    if (line.column !== 0 || m.innermost[n] >= 0 || img.contLimit[n] >= 0) continue;
+    let name = null;
+    for (const re of BINDING) { const b = re.exec(line.code); if (b) { name = b[1]; break; } }
+    if (!name) continue;
+    let end = n;
+    for (let k = n + 1; k < img.N; k++) {
+      const l = img.lines[k];
+      if (l.column < 0) continue;
+      if (l.column === 0 && img.contLimit[k] < n && !BRACKET_ONLY.test(l.code)) break;
+      end = k;
+    }
+    const text = img.norm(img.starts[n], img.lineEnd(end));
+    const digest = createHash("sha1").update(text).digest("hex").slice(0, 16);
+    out[name] = out[name] ? createHash("sha1").update(out[name] + digest).digest("hex").slice(0, 16) : digest;
+  }
+  return out;
+}

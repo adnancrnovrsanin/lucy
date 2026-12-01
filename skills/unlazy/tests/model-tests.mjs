@@ -1,0 +1,1206 @@
+#!/usr/bin/env node
+// model-tests.mjs : unit tests for scripts/lib/model.mjs, the declaration,
+// scope, and marker model of test-integrity.mjs. Zero dependencies, no git,
+// table-driven, one family at a time.
+//
+//   node tests/model-tests.mjs            run all
+//   node tests/model-tests.mjs python     run tests whose name contains "python"
+//
+// Prints "N/N passed" on success.
+
+import assert from "node:assert/strict";
+import { scan } from "../scripts/lib/scan.mjs";
+import { classifyCondition, model, normalizeCondition } from "../scripts/lib/model.mjs";
+
+const filter = process.argv[2] || "";
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
+
+const build = (path, lines) => model(scan(lines.join("\n") + "\n", path), path);
+
+// A declaration as "kind qname start-end"; helpers and hooks show their name.
+const showDecl = (d) => `${d.kind} ${d.qname || d.name || "?"} ${d.line}-${d.end}`;
+function ownerName(result, owner) {
+  if (owner === null) return "none";
+  if (owner === "module") return "module";
+  const d = result.decls[owner];
+  return d.qname || d.name || d.kind + "@" + d.line;
+}
+// A marker as "kind/form line owner [via x] [if condition]".
+const showMarker = (result, m) => `${m.kind}/${m.form} ${m.line} ${ownerName(result, m.owner)}` +
+  (m.via ? " via " + m.via : "") + (m.conditional ? " if " + m.condition : "");
+
+// Each case: a name, a path, the image's lines, and optionally the exact
+// declarations and markers it must yield (in line order).
+function cases(family, list) {
+  for (const c of list) {
+    test(`${family}: ${c.name}`, () => {
+      const result = build(c.path, c.lines);
+      if (c.decls) assert.deepEqual(result.decls.map(showDecl), c.decls, "declarations");
+      if (c.markers) assert.deepEqual(result.markers.map((m) => showMarker(result, m)), c.markers, "markers");
+      if (c.check) c.check(result);
+    });
+  }
+}
+
+// ------------------------------------------------------------- conditions
+
+test("conditions: normalization drops keywords' leftovers, whitespace, parens, trailing commas", () => {
+  assert.equal(normalizeCondition(" ( !process.env.DB_URL ||\n  !process.env.DB_USER ) "), "!process.env.DB_URL||!process.env.DB_USER");
+  assert.equal(normalizeCondition("x) {".replace(")", "")), "x");
+  assert.equal(normalizeCondition("not HAS_DB:"), "not HAS_DB");
+  assert.equal(normalizeCondition("ENV[\"CI\"] then"), "ENV[\"CI\"]");
+  assert.equal(normalizeCondition("f(a, b,)"), "f(a,b)");
+  assert.equal(normalizeCondition("(a) && (b)"), "(a)&&(b)");
+});
+
+test("conditions: literal-only, or-true, and identifier conditions", () => {
+  const table = [
+    ["true", "always"], ["True", "always"], ["1", "always"], ["!(false)", "always"], ["not False", "always"],
+    ["false", "never"], ["False", "never"], ["0", "never"], ["!(true)", "never"], ["not True", "never"],
+    ["not HAS_DB or True", "always"], ["!env.DB||true", "always"], ["(a||true)", "always"],
+    ["(a)&&(b||true)", "conditional"], ["HAS_DB", "conditional"], ["sys.platform==\"win32\"", "conditional"],
+    ["\"a\"==\"b\"", "always"], ["process.env.DB===\"none\"", "conditional"], ["except(ImportError)", "conditional"],
+  ];
+  for (const [condition, expected] of table) assert.equal(classifyCondition(condition), expected, condition);
+});
+
+// ------------------------------------------------------------- JS-like
+
+cases("js", [
+  {
+    name: "nested describes qualify same-named tests; scopes close by column",
+    path: "tests/math.test.js",
+    lines: [
+      "describe('math', () => {",
+      "  it('adds', () => {",
+      "    expect(add(1, 2)).toBe(3);",
+      "  });",
+      "  describe('ops', () => {",
+      "    it('adds', () => {});",
+      "  });",
+      "});",
+      "it('top', () => {});",
+    ],
+    decls: ["group math 1-8", "test math > adds 2-4", "group math > ops 5-7", "test math > ops > adds 6-6", "test top 9-9"],
+    markers: [],
+  },
+  {
+    name: "call markers: prefixes and member chains",
+    path: "tests/a.test.js",
+    lines: [
+      "it.skip('a', () => {});",
+      "it.only('b', () => {});",
+      "it.todo('c');",
+      "xit('d', () => {});",
+      "fit('e', () => {});",
+      "describe.skip('f', () => {});",
+      "test.fixme('g', async () => {});",
+      "test.fail('h', async () => {});",
+      "it.concurrent.skip('i', async () => {});",
+      "xdescribe('j', () => {});",
+      "test.describe.only('k', () => {});",
+    ],
+    markers: [
+      "skip/call 1 a", "focus/call 2 b", "todo/call 3 c", "skip/call 4 d", "focus/call 5 e", "skip/call 6 f",
+      "skip/call 7 g", "skip/call 8 h", "skip/call 9 i", "skip/call 10 j", "focus/call 11 k",
+    ],
+  },
+  {
+    name: "x and f prefixes need a string title (a fit() helper is not a test)",
+    path: "tests/a.test.js",
+    lines: ["const m = fit(model);", "xit(name, () => {});"],
+    decls: [],
+    markers: [],
+  },
+  {
+    name: "curried names come from the call that follows (COND shape)",
+    path: "tests/a.test.js",
+    lines: [
+      "it.skipIf(process.env.DB === 'none')('reads', () => {});",
+      "it('writes', () => {});",
+      "it.runIf(false)('adds', () => {});",
+      "it.runIf(isLinux)('paths', () => {});",
+      "it.each([[1, 2]])('adds %i', (a, b) => {});",
+      "describe.each([1])('suite %i', () => {});",
+      "test.for([1])('for %i', () => {});",
+      "it.skipIf(true)('always', () => {});",
+    ],
+    decls: ["test reads 1-1", "test writes 2-2", "test adds 3-3", "test paths 4-4", "test adds %i 5-5", "group suite %i 6-6", "test for %i 7-7", "test always 8-8"],
+    markers: ["skip/call 1 reads if process.env.DB===\"none\"", "skip/call 3 adds", "skip/call 4 paths if !(isLinux)", "skip/call 8 always"],
+  },
+  {
+    name: "a tagged-template each table over several lines does not close the scope",
+    path: "tests/a.test.js",
+    lines: [
+      "describe('math', () => {",
+      "  it.each`",
+      "    a    | b",
+      "    ${1} | ${2}",
+      "  `('adds $a', ({ a, b }) => {",
+      "    this.skip();",
+      "  });",
+      "});",
+    ],
+    decls: ["group math 1-8", "test math > adds $a 2-7"],
+    markers: ["skip/statement 6 math > adds $a"],
+  },
+  {
+    name: "hooks, steps, configure, and use declare nothing; a hook's marker belongs to its group",
+    path: "tests/a.test.js",
+    lines: [
+      "describe('suite', function () {",
+      "  it('legacy', function () {",
+      "    expect(legacy()).to.equal(1);",
+      "  });",
+      "  beforeEach(function () {",
+      "    this.skip();",
+      "  });",
+      "  it('adds', function () { expect(add(1, 2)).to.equal(3); });",
+      "  test.step('login', async () => {});",
+      "  test.describe.configure({ mode: 'serial' });",
+      "  test.use({ locale: 'en' });",
+      "});",
+      "beforeAll(() => { this.skip(); });",
+    ],
+    check(result) {
+      assert.deepEqual(result.decls.filter((d) => d.kind === "test" || d.kind === "group").map(showDecl),
+        ["group suite 1-12", "test suite > legacy 2-4", "test suite > adds 8-8"]);
+      assert.deepEqual(result.markers.map((m) => showMarker(result, m)), ["skip/statement 6 suite via hook", "skip/statement 13 module via hook"]);
+    },
+  },
+  {
+    name: "a statement marker in a one-line body belongs to that test, not the next",
+    path: "tests/a.test.js",
+    lines: [
+      "it('a', function () { this.skip(); });",
+      "it('b', function () { expect(b()).to.equal(1); });",
+      "it('c', () => {}); this.skip();",
+    ],
+    markers: ["skip/statement 1 a", "skip/statement 3 none"],
+  },
+  {
+    name: "Playwright statement forms are conditional by their first argument; a titled test.skip is a call marker",
+    path: "tests/pw.spec.ts",
+    lines: [
+      "test('loads', async ({ browserName }) => {",
+      "  test.skip(browserName === 'webkit', 'not supported');",
+      "  test.skip();",
+      "  test.fixme(({ browserName }) => browserName === 'firefox', 'flaky');",
+      "  test.fail();",
+      "});",
+      "test.skip('titled', async () => {});",
+      "test.skip(c.name, async () => {});",
+    ],
+    decls: ["test loads 1-6", "test titled 7-7", "test ? 8-8"],
+    markers: [
+      "skip/statement 2 loads if browserName===\"webkit\"", "skip/statement 3 loads",
+      "skip/statement 4 loads if ({browserName})=>browserName===\"firefox\"", "skip/statement 5 loads",
+      "skip/call 7 titled", "skip/call 8 test@8",
+    ],
+  },
+  {
+    name: "guards: block, Prettier-wrapped, else, catch, and same-line forms",
+    path: "tests/db.test.js",
+    lines: [
+      "it('a', function () {",
+      "  if (!process.env.DB_URL) {",
+      "    this.skip();",
+      "  }",
+      "});",
+      "it('b', function () {",
+      "  if (",
+      "    !process.env.DB_URL ||",
+      "    !process.env.DB_USER",
+      "  ) {",
+      "    this.skip();",
+      "  }",
+      "});",
+      "it('c', function () {",
+      "  if (hasDb) {",
+      "    connect();",
+      "  } else {",
+      "    this.skip();",
+      "  }",
+      "});",
+      "it('d', function () {",
+      "  try { require('pg'); } catch (e) {",
+      "    this.skip();",
+      "  }",
+      "});",
+      "it('e', function () { if (x) this.skip(); });",
+      "it('f', function () { x && this.skip(); });",
+      "it('g', function () { x || this.skip(); });",
+      "it('h', function () { const s = x ? this.skip() : 0; });",
+      "it('i', function () { if (x) { this.skip(); } });",
+    ],
+    markers: [
+      "skip/statement 3 a if !process.env.DB_URL",
+      "skip/statement 11 b if !process.env.DB_URL||!process.env.DB_USER",
+      "skip/statement 18 c if !(hasDb)",
+      "skip/statement 23 d if catch(e)",
+      "skip/statement 26 e if x",
+      "skip/statement 27 f if x",
+      "skip/statement 28 g if !(x)",
+      "skip/statement 29 h if x",
+      "skip/statement 30 i if x",
+    ],
+  },
+  {
+    name: "guards: the eslint curly reformat keeps the condition text",
+    path: "tests/db.test.js",
+    lines: [
+      "it('a', function () {",
+      "  if (x) this.skip();",
+      "});",
+      "it('b', function () {",
+      "  if (x) {",
+      "    this.skip();",
+      "  }",
+      "});",
+    ],
+    check(result) {
+      const [a, b] = result.markers;
+      assert.equal(a.condition, "x");
+      assert.equal(b.condition, "x");
+    },
+  },
+  {
+    name: "guards: literal conditions, or-true, and ?. or ?? are not guards",
+    path: "tests/db.test.js",
+    lines: [
+      "it('a', function () { if (true) this.skip(); });",
+      "it('b', function () { if (false) this.skip(); });",
+      "it('c', function () { if (!env.DB || true) this.skip(); });",
+      "it('d', function () { x?.y; this.skip(); });",
+      "it('e', function () { const v = a ?? b; this.skip(); });",
+      "it('f', function () {",
+      "  if (a) {",
+      "    foo();",
+      "  }",
+      "  this.skip();",
+      "});",
+    ],
+    markers: ["skip/statement 1 a", "skip/statement 3 c", "skip/statement 4 d", "skip/statement 5 e", "skip/statement 10 f"],
+  },
+  {
+    name: "node:test options: inline, through a bound identifier, conditional, and string",
+    path: "tests/opts.test.js",
+    lines: [
+      "const opts = {",
+      "  skip: true,",
+      "};",
+      "test('adds', opts, () => assert.equal(add(1, 2), 3));",
+      "test('subs', { skip: 'flaky' }, () => {});",
+      "test('muls', { skip: process.env.CI }, () => {});",
+      "test('divs', { only: true }, () => {});",
+      "test('mods', { todo: 'later' }, () => {});",
+      "test('pows', { skip: false }, () => {});",
+    ],
+    markers: ["skip/data 2 adds", "skip/data 5 subs", "skip/data 6 muls if process.env.CI", "focus/data 7 divs", "todo/data 8 mods"],
+  },
+  {
+    name: "data keys: literal true is a no-owner marker, strings and counts are not markers",
+    path: "tests/wizard.test.js",
+    lines: [
+      "const labels = { next: \"Next\", skip: \"Skip\" };",
+      "const multi = {",
+      "  skip: \"Skip\",",
+      "};",
+      "const params = { skip: \"20\", take: \"5\" };",
+      "db.find(q, { skip: \"20\" });",
+      "const expected = { skip: true };",
+      "expect(x).toEqual({ only: true });",
+      "f(skip: true);",
+    ],
+    markers: ["skip/data 7 none", "focus/data 8 none"],
+  },
+  {
+    name: "references: .skip and .only without a call, guarded by a ternary",
+    path: "tests/a.test.js",
+    lines: [
+      "const itDb = process.env.DB ? it : it.skip;",
+      "const itNever = it.skip;",
+      "const only = describe.only;",
+      "const itIf = it.runIf(process.env.DB);",
+    ],
+    markers: ["skip/reference 1 none if !(process.env.DB)", "skip/reference 2 none", "focus/reference 3 none", "skip/reference 4 none if !(process.env.DB)"],
+  },
+  {
+    name: "a regex after => holding slash-star hides nothing (critique desync)",
+    path: "tests/a.test.js",
+    lines: [
+      "const trim = (p) => /\\/*$/.test(p);",
+      "it.only('pays', () => {",
+      "  expect(pay()).toBe(1);",
+      "});",
+      "/** doc */",
+    ],
+    markers: ["focus/call 2 pays"],
+  },
+  {
+    name: "JSX apostrophe before an added only (B2 shape)",
+    path: "tests/Button.test.tsx",
+    lines: [
+      "render(<p>Don't save</p>);",
+      "it.only('saves', () => {",
+      "});",
+    ],
+    markers: ["focus/call 2 saves"],
+  },
+  {
+    name: "markers in strings and comments are not markers",
+    path: "tests/messages.test.js",
+    lines: [
+      "const a = \"if (x) this.skip();\";",
+      "const b = 'expected: it.only( to be gone';",
+      "// it.only('x', () => {})",
+      "const t = `",
+      "it.only('x', () => {})",
+      "`;",
+    ],
+    decls: [],
+    markers: [],
+  },
+  {
+    name: "helpers: a function's marker is the helper's, and callers list it",
+    path: "tests/db.test.js",
+    lines: [
+      "function requireDb(t) {",
+      "  if (!process.env.DB) t.skip('no db');",
+      "}",
+      "const needsNet = () => {",
+      "  this.skip();",
+      "};",
+      "test('query', (t) => {",
+      "  requireDb(t);",
+      "});",
+      "test('adds', () => {});",
+    ],
+    check(result) {
+      assert.deepEqual(result.markers.map((m) => showMarker(result, m)), ["skip/statement 2 requireDb via helper if !process.env.DB", "skip/statement 5 needsNet via helper"]);
+      assert.deepEqual(result.decls.map((d) => [d.name, d.calls]), [["requireDb", []], ["needsNet", []], ["query", ["requireDb"]], ["adds", []]]);
+    },
+  },
+  {
+    name: "no-owner keys tell loops apart",
+    path: "tests/a.test.js",
+    lines: [
+      "for (const c of slowCases) {",
+      "  it.skip(c.name, () => run(c));",
+      "}",
+      "for (const c of cases) {",
+      "  it(c.name, () => run(c));",
+      "}",
+    ],
+    check(result) {
+      assert.equal(result.markers.length, 1);
+      assert.equal(result.markers[0].key, "it.skip(c.name,()=>run(c));|for(const c of slowCases){");
+    },
+  },
+]);
+
+// ------------------------------------------------------------- Python
+
+cases("python", [
+  {
+    name: "classes qualify same-named tests; the decorator goes to its own def",
+    path: "tests/test_cart.py",
+    lines: [
+      "import pytest",
+      "",
+      "class TestCart:",
+      "    def test_empty(self):",
+      "        assert cart() == []",
+      "",
+      "class TestOrder:",
+      "    @pytest.mark.skip(reason=\"flaky\")",
+      "    def test_empty(self):",
+      "        assert order() == []",
+      "",
+      "def test_adds():",
+      "    assert add(1, 2) == 3",
+    ],
+    decls: ["group TestCart 3-5", "test TestCart > test_empty 4-5", "group TestOrder 7-10", "test TestOrder > test_empty 9-10", "test test_adds 12-13"],
+    markers: ["skip/annotation 8 TestOrder > test_empty"],
+  },
+  {
+    name: "decorator conditions by argument shape, over several lines",
+    path: "tests/test_paths.py",
+    lines: [
+      "@pytest.mark.skipif(",
+      "    sys.platform == \"win32\",  # paths",
+      "    reason=\"posix only\",",
+      ")",
+      "def test_a(): pass",
+      "@pytest.mark.skipif(True, reason=\"x\")",
+      "def test_b(): pass",
+      "@pytest.mark.skipif(not HAS_DB or True, reason=\"db\")",
+      "def test_c(): pass",
+      "@pytest.mark.xfail(reason=\"path bug\")",
+      "def test_d(): pass",
+      "@pytest.mark.xfail(sys.platform == \"win32\", reason=\"path bug\")",
+      "def test_e(): pass",
+      "@pytest.mark.skipif(condition=not HAS_DB, reason=\"db\")",
+      "def test_f(): pass",
+      "@pytest.mark.skipif(False, reason=\"never\")",
+      "def test_g(): pass",
+      "@unittest.skipUnless(HAS_DB, \"db\")",
+      "def test_h(): pass",
+    ],
+    markers: [
+      "skip/annotation 1 test_a if sys.platform==\"win32\"", "skip/annotation 6 test_b", "skip/annotation 8 test_c",
+      "skip/annotation 10 test_d", "skip/annotation 12 test_e if sys.platform==\"win32\"", "skip/annotation 14 test_f if not HAS_DB",
+      "skip/annotation 18 test_h if !(HAS_DB)",
+    ],
+  },
+  {
+    name: "an annotation run spans blank and comment lines; stacked decorators reorder freely",
+    path: "tests/test_a.py",
+    lines: [
+      "@pytest.mark.slow",
+      "",
+      "# flaky on CI",
+      "@pytest.mark.skip(reason=\"flaky\")",
+      "@pytest.mark.parametrize(\"x\", [1, pytest.param(2, marks=pytest.mark.xfail)])",
+      "def test_a(x):",
+      "    pass",
+    ],
+    markers: ["skip/annotation 4 test_a", "skip/annotation 5 test_a"],
+  },
+  {
+    name: "imported decorator names count only when imported that way",
+    path: "tests/test_u.py",
+    lines: [
+      "from unittest import skip, skipIf",
+      "from pytest import mark",
+      "@skip(\"x\")",
+      "def test_a(): pass",
+      "@skipIf(IS_WIN, \"x\")",
+      "def test_b(): pass",
+      "@mark.xfail(reason=\"x\")",
+      "def test_c(): pass",
+      "@skipUnless(HAS_DB, \"x\")",
+      "def test_d(): pass",
+    ],
+    markers: ["skip/annotation 3 test_a", "skip/annotation 5 test_b if IS_WIN", "skip/annotation 7 test_c"],
+  },
+  {
+    name: "pytestmark is a module marker, every line of a list, or the class inside one",
+    path: "tests/test_m.py",
+    lines: [
+      "pytestmark = [",
+      "    pytest.mark.slow,",
+      "    pytest.mark.skipif(IS_WIN, reason=\"x\"),",
+      "]",
+      "class TestA:",
+      "    pytestmark = pytest.mark.skip(reason=\"y\")",
+      "    def test_a(self): pass",
+    ],
+    markers: ["skip/module 3 module if IS_WIN", "skip/module 6 TestA"],
+  },
+  {
+    name: "allow_module_level under a guard is a conditional module marker",
+    path: "tests/test_posix.py",
+    lines: [
+      "import sys",
+      "if sys.platform == \"win32\":",
+      "    pytest.skip(\"posix only\", allow_module_level=True)",
+      "def test_a(): pass",
+    ],
+    markers: ["skip/module 3 module if sys.platform==\"win32\""],
+  },
+  {
+    name: "one-line bodies own their markers",
+    path: "tests/test_one.py",
+    lines: [
+      "def test_a(): pytest.skip(\"flaky\")",
+      "def test_b(): assert b() == 1",
+    ],
+    markers: ["skip/statement 1 test_a"],
+  },
+  {
+    name: "guards: if block, try and except, elif and else chains, same line",
+    path: "tests/test_g.py",
+    lines: [
+      "def test_a():",
+      "    if not HAS_DB:",
+      "        pytest.skip(\"no db\")",
+      "def test_b():",
+      "    try:",
+      "        import numpy",
+      "    except ImportError:",
+      "        pytest.skip(\"needs numpy\")",
+      "def test_c():",
+      "    if a:",
+      "        x()",
+      "    elif b:",
+      "        y()",
+      "    else:",
+      "        pytest.skip(\"neither\")",
+      "def test_d():",
+      "    if not HAS_DB: pytest.skip(\"no db\")",
+      "def test_e():",
+      "    pytest.skip(\"x\") if IS_WIN else None",
+      "def test_f():",
+      "    if (a or",
+      "            b):",
+      "        self.skipTest(\"x\")",
+    ],
+    markers: [
+      "skip/statement 3 test_a if not HAS_DB", "skip/statement 8 test_b if except(ImportError)",
+      "skip/statement 15 test_c if (!(a))&&(!(b))", "skip/statement 17 test_d if not HAS_DB", "skip/statement 19 test_e if IS_WIN",
+      "skip/statement 23 test_f if a or b",
+    ],
+  },
+  {
+    name: "unittest hooks and autouse fixtures give their markers to the class or module",
+    path: "tests/test_h.py",
+    lines: [
+      "class TestDb(unittest.TestCase):",
+      "    def setUp(self):",
+      "        if not HAS_DB:",
+      "            self.skipTest(\"no db\")",
+      "    def test_q(self):",
+      "        pass",
+      "@pytest.fixture(autouse=True)",
+      "def needs_net():",
+      "    pytest.skip(\"offline\")",
+    ],
+    markers: ["skip/statement 4 TestDb via hook if not HAS_DB", "skip/statement 9 module via hook"],
+  },
+  {
+    name: "helpers and same-file fixtures are listed by the tests that use them",
+    path: "tests/test_helpers.py",
+    lines: [
+      "def require_db():",
+      "    pytest.skip(\"no db\")",
+      "@pytest.fixture",
+      "def db():",
+      "    pytest.skip(\"no db\")",
+      "def test_a():",
+      "    require_db()",
+      "def test_b(db):",
+      "    pass",
+      "def test_c():",
+      "    pass",
+    ],
+    check(result) {
+      assert.deepEqual(result.markers.map((m) => showMarker(result, m)), ["skip/statement 2 require_db via helper", "skip/statement 5 db via helper"]);
+      assert.deepEqual(result.decls.filter((d) => d.kind === "test").map((d) => [d.name, d.calls]), [["test_a", ["require_db"]], ["test_b", ["db"]], ["test_c", []]]);
+    },
+  },
+  {
+    name: "other statement forms",
+    path: "tests/test_s.py",
+    lines: [
+      "def test_a():",
+      "    raise unittest.SkipTest(\"x\")",
+      "def test_b():",
+      "    np = pytest.importorskip(\"numpy\")",
+      "def test_c():",
+      "    pytest.xfail(\"x\")",
+      "def test_d():",
+      "    \"\"\"Example:",
+      "    pytest.skip(\"no db\")",
+      "    \"\"\"",
+    ],
+    markers: ["skip/statement 2 test_a", "skip/statement 4 test_b if pytest.importorskip(\"numpy\")", "skip/statement 6 test_c"],
+  },
+  {
+    name: "a decorator left over a deleted def lands on the next test (FALL)",
+    path: "tests/test_f.py",
+    lines: [
+      "@pytest.mark.skip(reason=\"flaky\")",
+      "",
+      "",
+      "def test_checkout_total():",
+      "    assert total() == 42",
+    ],
+    markers: ["skip/annotation 1 test_checkout_total"],
+  },
+]);
+
+// ------------------------------------------------------------- Go
+
+cases("go", [
+  {
+    name: "tests, receivers, and helpers",
+    path: "pkg/math_test.go",
+    lines: [
+      "package math",
+      "",
+      "func requireDB(t *testing.T) {",
+      "\tif os.Getenv(\"DB_URL\") == \"\" {",
+      "\t\tt.Skip(\"no database\")",
+      "\t}",
+      "}",
+      "",
+      "func TestQuery(t *testing.T) { requireDB(t) }",
+      "",
+      "func (s *MathSuite) TestAdds() {",
+      "\ts.T().Skip(\"x\")",
+      "}",
+    ],
+    decls: ["function requireDB 3-7", "test TestQuery 9-9", "test MathSuite > TestAdds 11-13"],
+    check(result) {
+      assert.deepEqual(result.markers.map((m) => showMarker(result, m)), [
+        "skip/statement 5 requireDB via helper if os.Getenv(\"DB_URL\")==\"\"", "skip/statement 12 MathSuite > TestAdds",
+      ]);
+      assert.deepEqual(result.decls[1].calls, ["requireDB"]);
+    },
+  },
+  {
+    name: "gofmt else, one-line if, and the init statement in the condition",
+    path: "pkg/db_test.go",
+    lines: [
+      "func TestDB(t *testing.T) {",
+      "\tif dsn := os.Getenv(\"DB\"); dsn != \"\" {",
+      "\t\tdb = open(dsn)",
+      "\t} else {",
+      "\t\tt.Skip(\"no db\")",
+      "\t}",
+      "}",
+      "func TestShort(t *testing.T) {",
+      "\tif testing.Short() { t.Skip(\"short\") }",
+      "}",
+    ],
+    markers: ["skip/statement 5 TestDB if !(dsn:=os.Getenv(\"DB\");dsn!=\"\")", "skip/statement 9 TestShort if testing.Short()"],
+  },
+  {
+    name: "build constraints: ignore is a module marker, others are listed",
+    path: "pkg/x_test.go",
+    lines: [
+      "//go:build ignore",
+      "// +build integration",
+      "",
+      "package x",
+      "",
+      "func TestA(t *testing.T) {}",
+    ],
+    check(result) {
+      assert.deepEqual(result.markers.map((m) => showMarker(result, m)), ["skip/module 1 module"]);
+      assert.deepEqual(result.constraints, [{ line: 2, text: "// +build integration" }]);
+    },
+  },
+  {
+    name: "a table row's skip: true is a no-owner data marker",
+    path: "pkg/t_test.go",
+    lines: [
+      "func TestTable(t *testing.T) {",
+      "\ttests := []struct{ name string; skip bool }{",
+      "\t\t{",
+      "\t\t\tname: \"adds\",",
+      "\t\t\tskip: true,",
+      "\t\t},",
+      "\t}",
+      "\tfor _, tc := range tests {",
+      "\t\tif tc.skip { t.Skip(\"todo\") }",
+      "\t}",
+      "}",
+    ],
+    markers: ["skip/data 5 none", "skip/statement 9 TestTable if tc.skip"],
+  },
+]);
+
+// ------------------------------------------------------------- Rust
+
+cases("rust", [
+  {
+    name: "test attributes with modifiers, path-qualified, and in a test module",
+    path: "src/lib.rs",
+    lines: [
+      "fn parse<'a>(s: &'a str) -> Tok<'a> {",
+      "    Tok(s)",
+      "}",
+      "#[cfg(test)]",
+      "mod tests {",
+      "    #[test]",
+      "    #[ignore]",
+      "    fn adds() { assert_eq!(add(1, 2), 3); }",
+      "    #[tokio::test]",
+      "    pub async fn fetches() {}",
+      "    #[rstest]",
+      "    fn cases() {}",
+      "    #[test_case(1, 2)]",
+      "    fn table(a: i32, b: i32) {}",
+      "    pub(crate) fn helper() {}",
+      "}",
+    ],
+    decls: ["function parse 1-3", "group tests 5-16", "test tests > adds 8-8", "test tests > fetches 10-10", "test tests > cases 12-12",
+      "test tests > table 14-14", "function helper 15-15"],
+    markers: ["skip/annotation 7 tests > adds"],
+  },
+  {
+    name: "ignore forms: reason, cfg_attr condition, cfg(any()) on a module",
+    path: "tests/a.rs",
+    lines: [
+      "#[test] #[ignore = \"slow\"]",
+      "fn a() {}",
+      "#[test]",
+      "#[cfg_attr(not(feature = \"slow\"), ignore)]",
+      "fn b() {}",
+      "#[cfg(any())]",
+      "mod off {",
+      "    #[test]",
+      "    fn c() {}",
+      "}",
+      "const NOTE: &'static str = \"don't\";",
+      "#[test]",
+      "#[ignore]",
+      "fn d() {}",
+    ],
+    markers: ["skip/annotation 1 a", "skip/annotation 4 b if not(feature=\"slow\")", "skip/annotation 6 off", "skip/annotation 13 d"],
+  },
+]);
+
+// ------------------------------------------------------------- JVM
+
+cases("jvm", [
+  {
+    name: "JUnit: annotations before or after @Test, on one line, over several lines",
+    path: "src/test/java/SwapTest.java",
+    lines: [
+      "public class SwapTest {",
+      "  @Test",
+      "  @Disabled(\"flaky\")",
+      "  void total() {",
+      "    assertEquals(1, total());",
+      "  }",
+      "  @Test @Disabled(\"x\") void inline() {}",
+      "  @DisabledIf(",
+      "    \"isCi\"",
+      "  )",
+      "  @Test",
+      "  public void wrapped() {}",
+      "  @DisabledOnOs(OS.WINDOWS) @Test void paths() {}",
+      "  @Test(enabled = false) public void testng() {}",
+      "  public void helper() {}",
+      "  void plain() {}",
+      "}",
+    ],
+    decls: ["group SwapTest 1-17", "test SwapTest > total 4-6", "test SwapTest > inline 7-7", "test SwapTest > wrapped 12-12",
+      "test SwapTest > paths 13-13", "test SwapTest > testng 14-14", "function helper 15-15", "function plain 16-16"],
+    markers: ["skip/annotation 3 SwapTest > total", "skip/annotation 7 SwapTest > inline", "skip/annotation 8 SwapTest > wrapped if DisabledIf(\"isCi\")",
+      "skip/annotation 13 SwapTest > paths if DisabledOnOs(OS.WINDOWS)", "skip/annotation 14 SwapTest > testng"],
+  },
+  {
+    name: "assumptions: statement and hook forms",
+    path: "src/test/java/DbTest.java",
+    lines: [
+      "class DbTest {",
+      "  @BeforeEach",
+      "  void setUp() {",
+      "    Assumptions.assumeTrue(isCi());",
+      "  }",
+      "  @Test",
+      "  void reads() {",
+      "    assumeTrue(false);",
+      "    assumeFalse(onWindows);",
+      "  }",
+      "}",
+    ],
+    markers: ["skip/statement 4 DbTest via hook if !(isCi())", "skip/statement 8 DbTest > reads", "skip/statement 9 DbTest > reads if onWindows"],
+  },
+  {
+    name: "Kotlin: backtick names, nested inner classes, suspend and override",
+    path: "src/test/kotlin/FooTest.kt",
+    lines: [
+      "class FooTest {",
+      "  @Test",
+      "  @Disabled(\"flaky\")",
+      "  fun `parses dates`() {",
+      "  }",
+      "  @Nested",
+      "  inner class Inner {",
+      "    @Test suspend fun works() {}",
+      "  }",
+      "  override fun toString() = \"x\"",
+      "}",
+    ],
+    decls: ["group FooTest 1-11", "test FooTest > parses dates 4-5", "group FooTest > Inner 7-9", "test FooTest > Inner > works 8-8", "function toString 10-10"],
+    markers: ["skip/annotation 3 FooTest > parses dates"],
+  },
+  {
+    name: "Kotest: calls, string specs, title prefixes, and config",
+    path: "src/test/kotlin/MathSpec.kt",
+    lines: [
+      "class MathSpec : FunSpec({",
+      "  test(\"adds\") { }",
+      "  xtest(\"subs\") { }",
+      "  test(\"muls\").config(enabled = false) { }",
+      "  context(\"ops\") {",
+      "    test(\"!divs\") { }",
+      "  }",
+      "})",
+      "class Strings : StringSpec({",
+      "  \"trims\" { }",
+      "  \"!pads\" { }",
+      "  \"f:joins\" { }",
+      "})",
+    ],
+    decls: ["group MathSpec 1-8", "test MathSpec > adds 2-2", "test MathSpec > subs 3-3", "test MathSpec > muls 4-4", "group MathSpec > ops 5-7",
+      "test MathSpec > ops > divs 6-6", "group Strings 9-13", "test Strings > trims 10-10", "test Strings > pads 11-11", "test Strings > joins 12-12"],
+    markers: ["skip/call 3 MathSpec > subs", "skip/call 4 MathSpec > muls", "skip/call 6 MathSpec > ops > divs", "skip/call 11 Strings > pads", "focus/call 12 Strings > joins"],
+  },
+  {
+    name: "Spock: string feature names and Ignore",
+    path: "src/test/groovy/FooSpec.groovy",
+    lines: [
+      "class FooSpec extends Specification {",
+      "  @Ignore",
+      "  def \"parses dates\"() {",
+      "    expect: true",
+      "  }",
+      "  def helper() {}",
+      "}",
+    ],
+    decls: ["group FooSpec 1-7", "test FooSpec > parses dates 3-5", "function helper 6-6"],
+    markers: ["skip/annotation 2 FooSpec > parses dates"],
+  },
+]);
+
+// ------------------------------------------------------------- .NET
+
+cases("dotnet", [
+  {
+    name: "attributes, Allman braces, and #if false",
+    path: "tests/MathTests.cs",
+    lines: [
+      "namespace App.Tests",
+      "{",
+      "    public sealed class MathTests",
+      "    {",
+      "        [Fact]",
+      "        public void Adds()",
+      "        {",
+      "            Assert.Equal(3, Add(1, 2));",
+      "        }",
+      "        [Fact(Skip = \"flaky\")]",
+      "        public async Task Subs() { }",
+      "        [Test, Ignore(\"x\")]",
+      "        public void Muls() { }",
+      "        [Test]",
+      "        [Explicit]",
+      "        public void Divs() { }",
+      "        [Theory]",
+      "        [InlineData(1, Skip = \"x\")]",
+      "        public void Rows(int a) { }",
+      "#if false",
+      "        [Fact]",
+      "        public void Off() { }",
+      "#endif",
+      "        [Fact]",
+      "        public void Runs() { Assert.Ignore(); }",
+      "        [Fact]",
+      "        public void When() { Assert.SkipWhen(onCi, \"x\"); }",
+      "    }",
+      "}",
+    ],
+    decls: ["group App.Tests 1-29", "group App.Tests > MathTests 3-28", "test App.Tests > MathTests > Adds 6-9", "test App.Tests > MathTests > Subs 11-11",
+      "test App.Tests > MathTests > Muls 13-13", "test App.Tests > MathTests > Divs 16-16", "test App.Tests > MathTests > Rows 19-19",
+      "test App.Tests > MathTests > Off 22-22", "test App.Tests > MathTests > Runs 25-25", "test App.Tests > MathTests > When 27-27"],
+    markers: ["skip/annotation 10 App.Tests > MathTests > Subs", "skip/annotation 12 App.Tests > MathTests > Muls", "skip/annotation 15 App.Tests > MathTests > Divs",
+      "skip/annotation 18 App.Tests > MathTests > Rows", "skip/annotation 20 App.Tests > MathTests > Off", "skip/statement 25 App.Tests > MathTests > Runs",
+      "skip/statement 27 App.Tests > MathTests > When if onCi"],
+  },
+]);
+
+// ------------------------------------------------------------- PHP
+
+cases("php", [
+  {
+    name: "PHPUnit: modifiers, attributes, doc @test, and a moved markTestSkipped",
+    path: "tests/MathTest.php",
+    lines: [
+      "<?php",
+      "class MathTest extends TestCase",
+      "{",
+      "    public function testLegacy(): void",
+      "    {",
+      "        $this->assertSame(1, legacy());",
+      "    }",
+      "    public function testAdds(): void",
+      "    {",
+      "        $this->markTestSkipped('old API');",
+      "    }",
+      "    #[Test]",
+      "    public function subs(): void {}",
+      "    /** @test */",
+      "    public function muls(): void { self::markTestIncomplete(); }",
+      "    private function helper(): int { return 1; }",
+      "}",
+    ],
+    decls: ["group MathTest 2-17", "test MathTest > testLegacy 4-7", "test MathTest > testAdds 8-11", "test MathTest > subs 13-13",
+      "test MathTest > muls 15-15", "function helper 16-16"],
+    markers: ["skip/statement 10 MathTest > testAdds", "skip/statement 15 MathTest > muls"],
+  },
+  {
+    name: "Pest: chained markers on one line or after the body, by argument shape",
+    path: "tests/Feature/MathTest.php",
+    lines: [
+      "<?php",
+      "it('adds', function () {",
+      "    expect(add(1, 2))->toBe(3);",
+      "})->skip();",
+      "test('subs', fn () => 1)->skip('flaky');",
+      "test('muls', fn () => 1)->skip(fn () => PHP_OS_FAMILY === 'Windows');",
+      "test('divs', fn () => 1)->skipOnWindows();",
+      "test('mods', fn () => 1)->only();",
+      "test('pows', fn () => 1)->todo();",
+      "test('rows', function () {",
+      "    $items = collect([1, 2])->skip(1);",
+      "    $only = $request->only('email');",
+      "});",
+    ],
+    markers: ["skip/call 4 adds", "skip/call 5 subs", "skip/call 6 muls if fn()=>PHP_OS_FAMILY===\"Windows\"", "skip/call 7 divs if skipOnWindows()",
+      "focus/call 8 mods", "todo/call 9 pows"],
+  },
+]);
+
+// ------------------------------------------------------------- Ruby
+
+cases("ruby", [
+  {
+    name: "RSpec groups, constants, prefixes, and metadata",
+    path: "spec/page_spec.rb",
+    lines: [
+      "RSpec.describe Page do",
+      "  context \"paging\" do",
+      "    it \"pages\" do",
+      "      expect(page(skip: 2)).to eq []",
+      "    end",
+      "    xit \"x1\" do end",
+      "    fit \"x2\" do end",
+      "    xspecify \"x3\" do end",
+      "    fexample \"x4\" do end",
+      "    it \"x5\", skip: \"flaky\" do end",
+      "    it \"x6\", :skip do end",
+      "    it \"x7\", :pending do end",
+      "    it(\"x8\", skip: true) { expect(2).to eq(2) }",
+      "    it \"x9\", skip: ENV[\"CI\"].nil? do end",
+      "    it \"x10\", focus: true do end",
+      "    it \"x11\", skip: false do end",
+      "  end",
+      "end",
+    ],
+    check(result) {
+      assert.deepEqual(result.decls.slice(0, 3).map(showDecl), ["group Page 1-18", "group Page > paging 2-17", "test Page > paging > pages 3-5"]);
+      assert.deepEqual(result.markers.map((m) => showMarker(result, m)), [
+        "skip/call 6 Page > paging > x1", "focus/call 7 Page > paging > x2", "skip/call 8 Page > paging > x3", "focus/call 9 Page > paging > x4",
+        "skip/call 10 Page > paging > x5", "skip/call 11 Page > paging > x6", "skip/call 12 Page > paging > x7", "skip/call 13 Page > paging > x8",
+        "skip/call 14 Page > paging > x9 if ENV[\"CI\"].nil?", "focus/call 15 Page > paging > x10",
+      ]);
+    },
+  },
+  {
+    name: "RSpec controls with skip in arguments are not markers (R4)",
+    path: "spec/page_spec.rb",
+    lines: [
+      "describe Page do",
+      "  it { expect(described_class.new(skip: 10)).to eq [] }",
+      "  it \"x\" do expect(f(skip: 1)) end",
+      "  it \"x\" do expect(f(skip: true)).to eq 1 end",
+      "  it { is_expected.to eq(paginate(per: 5, skip: 10)) }",
+      "  it(\"x\") { expect(f(skip: 1)).to eq [] }",
+      "  it \"pages\", :aggregate_failures do expect(page(skip: 2)).to eq [] end",
+      "  it \"pages with skip\", focus: false do expect(page(:skip)).to eq [] end",
+      "end",
+    ],
+    markers: [],
+  },
+  {
+    name: "Minitest statements, trailing guards, one-liners, and hooks",
+    path: "test/foo_test.rb",
+    lines: [
+      "class FooTest < Minitest::Test",
+      "  def test_a",
+      "    skip \"later\"",
+      "  end",
+      "  def test_b",
+      "    skip \"no db\" unless ENV[\"DB\"]",
+      "  end",
+      "  def test_c; skip; end",
+      "  def test_d; assert true; end",
+      "end",
+      "describe \"db\" do",
+      "  before do",
+      "    skip \"needs DB\" if ENV[\"CI\"]",
+      "  end",
+      "  it \"b\" do end",
+      "end",
+    ],
+    markers: ["skip/statement 3 FooTest > test_a", "skip/statement 6 FooTest > test_b if !(ENV[\"DB\"])", "skip/statement 8 FooTest > test_c",
+      "skip/statement 13 db via hook if ENV[\"CI\"]"],
+  },
+  {
+    name: "a heredoc apostrophe and a regex quote do not hide a later skip",
+    path: "spec/x_spec.rb",
+    lines: [
+      "describe \"x\" do",
+      "  let(:body) { <<~TXT }",
+      "    Don't panic",
+      "  TXT",
+      "  it \"parses quotes\" do",
+      "    expect(parse(\"x\")).to match(/'/)",
+      "    skip \"flaky\"",
+      "  end",
+      "end",
+    ],
+    markers: ["skip/statement 7 x > parses quotes"],
+  },
+]);
+
+// ------------------------------------------------------------- Swift
+
+cases("swift", [
+  {
+    name: "XCTest methods and skips",
+    path: "Tests/FooTests.swift",
+    lines: [
+      "final class FooTests: XCTestCase {",
+      "  func testAdds() throws {",
+      "    throw XCTSkip(\"later\")",
+      "  }",
+      "  func testSubs() throws {",
+      "    try XCTSkipIf(onCI, \"x\")",
+      "  }",
+      "  private func helper() {}",
+      "}",
+    ],
+    decls: ["group FooTests 1-9", "test FooTests > testAdds 2-4", "test FooTests > testSubs 5-7", "function helper 8-8"],
+    markers: ["skip/statement 3 FooTests > testAdds", "skip/statement 6 FooTests > testSubs if onCI"],
+  },
+]);
+
+// ------------------------------------------------------------- vocabulary
+
+// Every form of today's SKIP_PATTERNS, FOCUS_PATTERNS, and todo patterns, and
+// the spec's extensions, each inside a test where a test owns it: the marker
+// kinds the image must yield, in line order.
+const VOCABULARY = [
+  // JS-like, today's forms.
+  ["tests/a.test.js", ["it.skip('a', () => {});"], ["skip"]],
+  ["tests/a.test.js", ["test.skipIf(isWin)('a', () => {});"], ["skip"]],
+  ["tests/a.test.js", ["it.fails('a', () => {});", "it.failing('b', () => {});", "test.expectFailure('c', () => {});"], ["skip", "skip", "skip"]],
+  ["tests/a.test.js", ["xit('a', () => {});", "xtest('b', () => {});", "xdescribe('c', () => {});", "xcontext('d', () => {});", "xspecify('e', () => {});"],
+    ["skip", "skip", "skip", "skip", "skip"]],
+  ["tests/a.test.js", ["it('a', function () { this.skip(); });", "test('b', (t) => { t.skip('why'); });"], ["skip", "skip"]],
+  ["tests/a.test.js", ["test('a', { skip: true }, () => {});", "test('b', {", "  skip: 'reason',", "}, () => {});"], ["skip", "skip"]],
+  ["tests/a.test.js", ["it.only('a', () => {});", "fit('b', () => {});", "fdescribe('c', () => {});", "fcontext('d', () => {});", "test('e', { only: true }, () => {});"],
+    ["focus", "focus", "focus", "focus", "focus"]],
+  ["tests/a.test.js", ["it.todo('a');", "test('b', { todo: 'later' }, () => {});", "test('c', (t) => { t.todo(); });"], ["todo", "todo", "todo"]],
+  // Python.
+  ["tests/test_a.py", ["@pytest.mark.skip", "def test_a(): pass", "@pytest.mark.skipif(X, reason='r')", "def test_b(): pass",
+    "@pytest.mark.xfail", "def test_c(): pass"], ["skip", "skip", "skip"]],
+  ["tests/test_a.py", ["pytestmark = pytest.mark.skip", "def test_a():", "    pytest.skip('x')", "def test_b():", "    pytest.xfail('x')"], ["skip", "skip", "skip"]],
+  ["tests/test_a.py", ["class T(unittest.TestCase):", "    @unittest.skip('x')", "    def test_a(self): pass", "    @unittest.skipIf(X, 'x')",
+    "    def test_b(self): pass", "    @unittest.skipUnless(X, 'x')", "    def test_c(self): pass", "    @unittest.expectedFailure", "    def test_d(self): pass",
+    "    def test_e(self):", "        self.skipTest('x')"], ["skip", "skip", "skip", "skip", "skip"]],
+  // Go.
+  ["pkg/a_test.go", ["func TestA(t *testing.T) {", "\tt.Skip(\"x\")", "\tt.Skipf(\"%s\", x)", "\tt.SkipNow()", "}"], ["skip", "skip", "skip"]],
+  ["pkg/a_test.go", ["// +build ignore", "", "package a"], ["skip"]],
+  // Rust.
+  ["tests/a.rs", ["#[test]", "#[cfg(FALSE)]", "fn a() {}"], ["skip"]],
+  // JVM.
+  ["src/test/java/ATest.java", ["class ATest {", "  @Test @Ignore void a() {}", "  @EnabledIf(\"x\") @Test void b() {}",
+    "  @Test void c() { Assumptions.assumeFalse(onCi); }", "}"], ["skip", "skip", "skip"]],
+  ["src/test/kotlin/ASpec.kt", ["class ASpec : DescribeSpec({", "  xdescribe(\"a\") { }", "  describe(\"b\") {", "    xit(\"c\") { }", "  }", "})"], ["skip", "skip"]],
+  // .NET.
+  ["tests/ATests.cs", ["class ATests {", "  [Ignore]", "  [Test] public void A() {}", "  [Theory(Skip = \"x\")]", "  public void B() {}",
+    "  [Fact] public void C() { Assert.Inconclusive(); }", "  [Fact] public void D() { Assert.Skip(\"x\"); }", "  [Fact] public void E() { Assert.SkipUnless(ok, \"x\"); }",
+    "#if 0", "  [Fact] public void F() {}", "#endif", "}"], ["skip", "skip", "skip", "skip", "skip", "skip"]],
+  // PHP.
+  ["tests/ATest.php", ["<?php", "class ATest extends TestCase {", "  public function testA(): void { $this->markTestSkipped('x'); }",
+    "  public function testB(): void { static::markTestSkipped('x'); }", "}"], ["skip", "skip"]],
+  ["tests/Pest.php", ["<?php", "test('a', fn () => 1)->skip();", "test('b', fn () => 1)->only();", "test('c', fn () => 1)->todo();",
+    "test('d', fn () => 1)->onlyOnLinux();", "test('e', fn () => 1)->skip(true);"], ["skip", "focus", "todo", "skip", "skip"]],
+  // Ruby.
+  ["spec/a_spec.rb", ["describe \"g\" do", "  xit \"a\" do end", "  xdescribe \"b\" do end", "  xcontext \"c\" do end", "  xexample \"d\" do end",
+    "  xscenario \"e\" do end", "  it \"f\", :pending do end", "  it \"h\" do", "    pending", "  end", "  it \"i\" do", "    pending(\"x\")", "  end", "end"],
+    ["skip", "skip", "skip", "skip", "skip", "skip", "skip", "skip"]],
+  ["spec/a_spec.rb", ["describe \"g\" do", "  fit \"a\" do end", "  fdescribe \"b\" do end", "  fcontext \"c\" do end", "  fspecify \"d\" do end",
+    "  fscenario \"e\" do end", "  it \"f\", :focus do end", "  it \"h\", focus: true do end", "end"], ["focus", "focus", "focus", "focus", "focus", "focus", "focus"]],
+];
+
+test("vocabulary: today's forms and the spec's extensions yield their kinds", () => {
+  const problems = [];
+  for (const [path, lines, kinds] of VOCABULARY) {
+    const result = build(path, lines);
+    const got = result.markers.map((m) => m.kind);
+    if (JSON.stringify(got) !== JSON.stringify(kinds)) problems.push(path + " " + JSON.stringify(lines[0]) + ": " + JSON.stringify(got) + " != " + JSON.stringify(kinds));
+    const orphan = result.markers.filter((m) => m.owner === null && m.form !== "data");
+    if (orphan.length) problems.push(path + " " + JSON.stringify(lines[0]) + ": no owner for line " + orphan.map((m) => m.line).join(","));
+  }
+  assert.deepEqual(problems, []);
+});
+
+// ------------------------------------------------------------- bindings and keys
+
+test("bindings: module-level names get a digest that changes with their code", () => {
+  const pre = build("tests/test_db.py", ["HAS_DB = shutil.which(\"psql\") is not None", "def helper():", "    return 1", "def test_a(): pass"]);
+  const post = build("tests/test_db.py", ["HAS_DB = False", "def helper():", "    return 1", "def test_a(): pass"]);
+  assert.ok(pre.bindings.HAS_DB && post.bindings.HAS_DB);
+  assert.notEqual(pre.bindings.HAS_DB, post.bindings.HAS_DB);
+  assert.equal(pre.bindings.helper, post.bindings.helper);
+  const js = build("tests/a.test.js", ["const isCI = !!process.env.CI;", "test('x', () => {", "  const inner = 1;", "});"]);
+  assert.deepEqual(Object.keys(js.bindings), ["isCI"]);
+});
+
+test("keys: an annotation key holds its target line", () => {
+  const result = build("src/test/java/A.java", ["class A {", "  @Disabled", "  @Test void a() {}", "}"]);
+  assert.equal(result.markers[0].key, "@Disabled|class A{|@Test void a(){}");
+});
+
+test("marker text is the raw line", () => {
+  const result = build("tests/a.test.js", ["it.skip('a', () => {}); // why"]);
+  assert.equal(result.markers[0].text, "it.skip('a', () => {}); // why");
+});
+
+// ------------------------------------------------------------- robustness
+
+test("fuzz: no input throws, and every line number is in range", () => {
+  let seed = 4242;
+  const random = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const pieces = ["it(", "it.skip(", "describe(", "'x'", "\"y\"", "() => {", "}", "})", ")", "{", "\n", "  ", "def test_a():", "class A:", "@pytest.mark.skip",
+    "@Test", "#[test]", "#[ignore]", "[Fact]", "if (x) ", "else ", "this.skip();", "t.Skip()", "skip", " do", "end", "->skip()", "fn ", "func ", "#if false",
+    "pytestmark = [", "]", ",", "skip: true", "x ? ", " : ", "&&", "||", "`", "${", "/re/", "\\"];
+  const paths = ["a.test.js", "a_test.go", "a.rs", "ATest.java", "ATest.kt", "ASpec.groovy", "ATests.cs", "ATests.swift", "ATest.php", "test_a.py", "a_spec.rb", "a.test.dart"];
+  for (let k = 0; k < 500; k++) {
+    let text = "";
+    const length = 1 + Math.floor(random() * 50);
+    for (let j = 0; j < length; j++) text += pieces[Math.floor(random() * pieces.length)];
+    const path = paths[k % paths.length];
+    const image = scan(text, path);
+    const result = model(image, path);
+    for (const d of result.decls) assert.ok(d.line >= 1 && d.end >= d.line && d.end <= Math.max(1, image.raw.length), path + " " + JSON.stringify(text));
+    for (const m of result.markers) assert.ok(m.line >= 1 && m.line <= image.raw.length, path + " " + JSON.stringify(text));
+  }
+});
+
+test("speed: a large test file models in well under two seconds per family", () => {
+  for (const [path, unit] of [
+    ["tests/big.test.js", ["describe('g', () => {", "  it('t', () => {", "    if (x) { this.skip(); }", "    expect(a).toBe(1);", "  });", "});"]],
+    ["tests/test_big.py", ["class TestG:", "    @pytest.mark.skipif(X, reason=\"r\")", "    def test_t(self):", "        if x:", "            pytest.skip(\"y\")", "        assert a == 1"]],
+  ]) {
+    const lines = [];
+    while (lines.length < 120000) lines.push(...unit);
+    const image = scan(lines.join("\n"), path);
+    const started = Date.now();
+    const result = model(image, path);
+    const elapsed = Date.now() - started;
+    assert.ok(result.markers.length >= 20000, path);
+    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
+  }
+});
+
+// ------------------------------------------------------------- runner
+
+const selected = tests.filter((t) => t.name.includes(filter));
+const failures = [];
+for (const t of selected) {
+  try { t.fn(); } catch (error) { failures.push(t.name + "\n    " + String(error && error.stack || error).split("\n").slice(0, 12).join("\n    ")); }
+}
+for (const failure of failures) console.log("FAIL " + failure);
+console.log((selected.length - failures.length) + "/" + selected.length + " passed");
+process.exitCode = failures.length ? 1 : 0;
