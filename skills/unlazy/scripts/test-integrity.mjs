@@ -69,7 +69,10 @@ weakening, retries, mocking the subject under test, coverage and lint
 suppressions, CI workflow semantics, submodule contents, skip or only options
 that reach a test call indirectly (built by a function, spread, or merged),
 a skip key in a Python dict, a PHP array, a C# initializer, or a named
-argument (JS, Go, Ruby, and Rust literals are read), markers built at run time or reached through more than one helper level, a
+argument (JS, Go, Ruby, and Rust literals are read, as a test call's options
+or a row of a table the file iterates; a skip key in an expected value or an
+argument to the code under test is data), a JS or Ruby table iterated only
+through a helper or another file, markers built at run time or reached through more than one helper level, a
 helper in another file or called through an object other than self, this,
 cls, $this, or a Go test's receiver, or a fixture in an unchanged
 conftest.py, a test-call alias, mark alias, or test wrapper defined in
@@ -80,8 +83,9 @@ tag-based deselection (a test gaining a tag a harness setting already
 excludes), a skip carried between two tests retitled together (their bodies
 swapped) or onto a table row the same change edits, which tests a changed
 conftest.py fixture reaches, a gate (#[cfg], #if, a PHPUnit
-requirement) or an expected failure (#[should_panic], an expected
-exception) on a new test, Ginkgo specs or Kotest's other spec styles in a file
+requirement), an expected failure (#[should_panic], an expected
+exception), or a conditional skip or run gate (skipIf, runIf, pytest's
+skipif, a guarded t.Skip) on a new test, Ginkgo specs or Kotest's other spec styles in a file
 that does not import them, a dropped await, an assertion moved into a
 callback that never runs, failures swallowed by a helper or decorator rather
 than in the test's own body, rows of a table read from a name or of a
@@ -483,13 +487,16 @@ function loading(read) {
 }
 
 // The files whose images the rules read: both images of every test and Rust
-// file, and the post-image of a conftest.py and of a harness file whose keys
-// count only in one block (lib/harness.mjs).
+// file and of every conftest.py, wherever it lives (its fixtures' markers and
+// their condition inputs are compared like a test file's), and the post-image
+// of a harness file whose keys count only in one block (lib/harness.mjs).
+const isConftest = (path) => baseName(path) === "conftest.py";
 function imageFiles(entries) {
   const files = [];
   for (const entry of entries) {
-    const tested = isTest(entry.path) || isTest(entry.oldPath) || isRust(entry.path) || isRust(entry.oldPath);
-    if (tested || baseName(entry.path) === "conftest.py" || needsImage(entry.path)) files.push({ entry, pre: tested, post: true });
+    const tested = isTest(entry.path) || isTest(entry.oldPath) || isRust(entry.path) || isRust(entry.oldPath)
+      || isConftest(entry.path) || isConftest(entry.oldPath);
+    if (tested || needsImage(entry.path)) files.push({ entry, pre: tested, post: true });
   }
   return files;
 }
@@ -513,6 +520,11 @@ const TEST_BASENAME = [
 // classes such as src/RetrySpec.kt: the name counts only under a test directory.
 const SPEC_BASENAME = /Spec\.(?:kt|groovy|scala)$/;
 const SOURCE_FILE = new RegExp(String.raw`\.` + SOURCE_EXT + "$");
+// Support files a runner loads around the tests: conftest.py and setup files
+// (jest.setup.js, vitest.setup.ts, setupTests.ts, test-setup.js, setup.js),
+// RSpec's and Minitest's helpers, and ExUnit's test_helper.exs. Moved out of a
+// test directory they stay support files, not tests renamed out of the pattern.
+const SUPPORT_FILE = /^(?:conftest\.py|(?:[\w-]+[._-])?setup(?:[._-]?(?:tests?|env|after[._-]?env|files?))?\.[cm]?[jt]sx?|(?:spec|rails|test)_helper\.rb|test_helper\.exs)$/i;
 const SNAPSHOT_DIRS = new Set(["__snapshots__", "testdata"]);
 
 function splitPath(path) {
@@ -977,7 +989,7 @@ function blockFacts(scanned, result) {
 // file is modeled.
 
 const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, scope: null, models: null, facts: null, defs: null, blocks: null,
-  inline: null, hidden: [], refs: [] });
+  inline: null, hidden: [], refs: [], imports: [] });
 function summarize(entry, images, { committed, note }) {
   const summary = { ...EMPTY_SUMMARY, hidden: [] };
   const { pre, post } = images;
@@ -989,7 +1001,7 @@ function summarize(entry, images, { committed, note }) {
     const scans = {};
     let open = null;
     for (const [side, path, text, label] of sides) {
-      scans[side] = text !== null && (isTest(path) || isRust(path)) ? scan(text, path) : null;
+      scans[side] = text !== null && (isTest(path) || isRust(path) || isConftest(path)) ? scan(text, path) : null;
       if (!open && scans[side] && scans[side].open) {
         open = "its " + label + " ends inside a " + scans[side].open.construct + " opened on line " + scans[side].open.line;
       }
@@ -1009,7 +1021,10 @@ function summarize(entry, images, { committed, note }) {
       summary.blocks = { pre: scans.pre ? blockFacts(scans.pre, models.pre) : [], post: scans.post ? blockFacts(scans.post, models.post) : [] };
       summary.inline = { pre: scans.pre ? inlineSnapshots(scans.pre) : [], post: scans.post ? inlineSnapshots(scans.post) : [] };
       if (scans.post) summary.hidden = desyncFloor(scans.pre, scans.post, markerLine(entry.path));
-      if (entry.status === "D" && scans.pre) summary.refs = pathStrings(scans.pre);
+      if (entry.status === "D" && scans.pre) {
+        summary.refs = pathStrings(scans.pre);
+        if (isPython(entry.oldPath)) summary.imports = pythonImports(scans.pre);
+      }
     }
   }
   if (post !== null && baseName(entry.path) === "conftest.py") summary.conftestHook = conftestHook(post);
@@ -1051,6 +1066,72 @@ function referencedSource(testPath, refs, deletedSources) {
     if (found) return found;
   }
   return null;
+}
+
+// The modules a deleted Python test imports: { module, names }, module as
+// written (`app.legacy.csv_reader`, `.helpers`), names the ones a `from`
+// import takes, a parenthesized list over several lines included.
+function pythonImports(scanned) {
+  const out = [];
+  const rows = scanned.lines;
+  for (let k = 0; k < rows.length; k++) {
+    const code = rows[k].code || "";
+    const from = /^\s*from\s+(\.*[\w.]*)\s+import\s+(.*)$/.exec(code);
+    if (from) {
+      let names = from[2];
+      while (names.includes("(") && !names.includes(")") && k + 1 < rows.length) names += " " + (rows[++k].code || "");
+      const list = names.replace(/[()\\]/g, " ").split(",").map((part) => part.trim().split(/\s+as\s+/)[0].trim()).filter((name) => /^\w+$/.test(name));
+      out.push({ module: from[1], names: list });
+      continue;
+    }
+    const plain = /^\s*import\s+([\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*)\s*$/.exec(code);
+    if (plain) for (const part of plain[1].split(",")) out.push({ module: part.trim().split(/\s+/)[0], names: [] });
+  }
+  return out;
+}
+
+const dirOf = (path) => splitPath(path).dirs.join("/");
+
+// The deleted source a deleted Python test imports, or null: the module as a
+// file (`a/b/c.py`), as a package (`a/b/c/__init__.py`), a module a `from`
+// import takes by name, or a package directory deleted whole, matched at the
+// end of a deleted path so a `src/` layout counts. A relative import resolves
+// from the test's directory and must match whole. remaining(dir, recursive,
+// accept) tells whether a file is left in a directory on the head side.
+function pythonSource(testPath, imports, deletedSources, remaining) {
+  const sources = deletedSources.filter((path) => path.endsWith(".py"));
+  if (!sources.length) return null;
+  const stem = (path) => path.slice(0, -3);
+  for (const { module, names } of imports) {
+    const dots = /^\.*/.exec(module)[0].length;
+    const rest = module.slice(dots).replace(/\./g, "/");
+    let base = rest;
+    if (dots) {
+      const parts = splitPath(testPath).dirs.slice();
+      for (let d = 1; d < dots; d++) parts.pop();
+      base = [...parts, ...(rest ? [rest] : [])].join("/");
+    }
+    const matches = (path, cand) => (dots ? path === cand : path === cand || path.endsWith("/" + cand));
+    const candidates = [base, ...names.map((name) => (base ? base + "/" : "") + name)].filter(Boolean);
+    for (const cand of candidates) {
+      const found = sources.find((path) => matches(stem(path), cand) || matches(stem(path), cand + "/__init__"));
+      if (found) return found;
+    }
+    if (!base) continue;
+    const inPackage = sources.find((path) => matches(dirOf(path), base));
+    if (inPackage && !remaining(dirOf(inPackage), true)) return inPackage;
+  }
+  return null;
+}
+
+// The deleted source of a deleted Go test file whose package directory lost
+// every non-test .go file in the range, or null.
+function goPackageSource(testPath, deletedSources, remaining) {
+  if (!testPath.endsWith("_test.go")) return null;
+  const dir = dirOf(testPath);
+  const goSource = (path) => path.endsWith(".go") && !path.endsWith("_test.go");
+  const found = deletedSources.find((path) => dirOf(path) === dir && goSource(path));
+  return found && !remaining(dir, false, goSource) ? found : null;
 }
 
 // Rule 4: per assertion key, min(rise in comment occurrences, fall in live
@@ -1306,20 +1387,58 @@ function evaluate(range, entries, hunks, notes, summaries) {
     spend([["entry:" + home.path, () => factsOf(home).post.total]], needed);
     return true;
   };
+  // A file under a test directory that holds no test the model recognizes
+  // and no assertion (a helper, __init__.py, a mock, a setup file) hides
+  // nothing when it goes.
+  const holdsNothing = (entry) => {
+    const f = recordOf.get(entry);
+    const facts = factsOf(entry);
+    if (f === undefined || !facts || !facts.pre || !records[f].pre) return false;
+    return facts.pre.total === 0 && !records[f].pre.decls.some((decl) => decl.kind === "test");
+  };
+  // Whether a file is left on the head side in a directory (or under it):
+  // the head's tracked files (the private index in working-tree mode, which
+  // holds untracked files as intent-to-add) less the range's deletions and
+  // renames away. Listed once, only when a deletion asks.
+  let headFiles = null;
+  const gonePaths = new Set(entries.filter((e) => e.status === "D" || e.status === "R").map((e) => e.oldPath));
+  const remaining = (dir, recursive, accept = () => true) => {
+    if (headFiles === null) {
+      const args = range.committed ? ["ls-tree", "-r", "-z", "--name-only", range.headSha] : ["ls-files", "-z"];
+      // A listing that fails leaves every directory full: no excuse.
+      try { headFiles = git(range.top, args, { env: range.env }).split("\0").filter(Boolean); } catch (error) {
+        if (error instanceof Unknown && !(error instanceof TooLarge)) throw error;
+        headFiles = false;
+      }
+    }
+    if (headFiles === false) return true;
+    const prefix = dir ? dir + "/" : "";
+    return headFiles.some((path) => path.startsWith(prefix) && !gonePaths.has(path)
+      && (recursive || !path.slice(prefix.length).includes("/")) && accept(path));
+  };
   for (const entry of entries) {
-    const gone = entry.status === "D" && isTest(entry.oldPath);
-    const out = entry.status === "R" && isTest(entry.oldPath)
+    // Rule 1 reads source files: a README, a tsconfig, or a YAML resource
+    // under a test directory is never a test file here (Lucy's oracles are).
+    const testLike = isTest(entry.oldPath) && (SOURCE_FILE.test(baseName(entry.oldPath)) || isOracle(entry.oldPath));
+    const gone = entry.status === "D" && testLike;
+    // A conftest.py or a runner's setup file moved elsewhere is a support
+    // file, never a test renamed out of the pattern.
+    const out = entry.status === "R" && testLike && !SUPPORT_FILE.test(baseName(entry.oldPath))
       && ((!isTest(entry.path) && !keepsSpecForm(entry.oldPath, entry.path)) || leavesNameForm(entry.oldPath, entry.path));
     // Still a test by name, but moved where runners commonly do not look.
-    if (!out && entry.status === "R" && isTest(entry.oldPath) && inSkippedDir(entry.path) && !inSkippedDir(entry.oldPath)) {
+    if (!out && entry.status === "R" && testLike && inSkippedDir(entry.path) && !inSkippedDir(entry.oldPath)) {
       finding(warnings.deleted, entry.path, null, "test file moved into a directory test runners often skip, from " + entry.oldPath, "test-moved");
     }
     if (!gone && !out) continue;
+    if (holdsNothing(entry)) continue;
     if (gone && rehomed(entry)) continue;
     const message = gone ? "test file deleted" : "test file renamed out of the test pattern to " + entry.path;
     const stem = testStem(baseName(entry.oldPath));
+    const refs = summaries.get(entry) || EMPTY_SUMMARY;
     const source = deletedSources.find((path) => sourceStem(baseName(path)) === stem)
-      || (gone ? referencedSource(entry.oldPath, (summaries.get(entry) || EMPTY_SUMMARY).refs, deletedSources) : null);
+      || (gone ? referencedSource(entry.oldPath, refs.refs, deletedSources)
+        || pythonSource(entry.oldPath, refs.imports, deletedSources, remaining)
+        || goPackageSource(entry.oldPath, deletedSources, remaining) : null);
     if (source) finding(warnings.deleted, entry.oldPath, null, message + " with its source " + source, "test-deleted");
     else finding(errors, entry.oldPath, null, message, "test-deleted");
   }

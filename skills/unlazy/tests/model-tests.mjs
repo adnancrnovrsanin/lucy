@@ -300,7 +300,7 @@ cases("js", [
     markers: ["skip/data 2 adds", "skip/data 5 subs", "skip/data 6 muls if process.env.CI", "focus/data 7 divs", "todo/data 8 mods"],
   },
   {
-    name: "data keys: literal true is a no-owner marker, strings and counts are not markers",
+    name: "data keys: literal true is a no-owner marker only in an iterated table, strings and counts are not markers",
     path: "tests/wizard.test.js",
     lines: [
       "const labels = { next: \"Next\", skip: \"Skip\" };",
@@ -313,9 +313,13 @@ cases("js", [
       "expect(x).toEqual({ only: true });",
       "f(skip: true);",
       "f({ only: true });",
+      "const rows = [{ only: true }];",
+      "rows.forEach((r) => test(r.name, () => {}));",
     ],
-    // Line 8 is an expected value (fix round stage 2, FP5); line 10 passes options.
-    markers: ["skip/data 7 none", "focus/data 10 none"],
+    // Line 8 is an expected value (fix round stage 2, FP5); lines 7 and 10
+    // are data a test compares or passes to the code under test (final
+    // fixes, stage 1); line 11 is a row of a table the file iterates.
+    markers: ["focus/data 11 none"],
   },
   {
     name: "references: .skip and .only without a call, guarded by a ternary",
@@ -1132,7 +1136,9 @@ cases("swift", [
 
 cases("round2", [
   {
-    name: "FP5: an object passed to an assertion call holds no marker; one passed to other code does",
+    // Final fixes, stage 1: an object passed to other code (lines 4 and 5)
+    // is data too, since it gates no test.
+    name: "FP5: an object passed to an assertion call, or to other code, holds no marker",
     path: "tests/a.test.js",
     lines: [
       "expect(parseArgs([])).toEqual({ only: true, skip: true });",
@@ -1146,7 +1152,7 @@ cases("round2", [
       "  },",
       ");",
     ],
-    markers: ["skip/data 4 none", "skip/data 5 none"],
+    markers: [],
   },
   {
     name: "F16: a pytest condition given as a string is read as code",
@@ -1589,6 +1595,99 @@ cases("stage5", [
         "  it 'b' do", "    begin", "      expect(f).to eq(1)", "    rescue => e", "      nil", "    end", "  end", "end"]);
       assert.deepEqual(rb.blocks.map((b) => b.kind + " " + b.line + " " + b.from + "-" + b.to + " " + rb.decls[b.owner].name), ["swallow 5 3-4 a"]);
     },
+  },
+]);
+
+// ------------------------------------------------------------- final fixes, stage 1
+
+// FP5 residue, FE-4, F4, F2 (lead decision): a skip, only, or todo key in a
+// literal is a marker only where it can gate a test: a test or group call's
+// options or config, or a row of a table a test iterates (in Go and Rust,
+// any table row in a test file or test module).
+cases("final1 data keys", [
+  {
+    name: "JS: expected values, subject options, and an un-iterated array are data; iterated rows and test-call config are markers",
+    path: "tests/args.test.js",
+    lines: [
+      "const expected = { skip: true, only: false };",
+      "expect(parse(['--skip'])).toEqual(expected);",
+      "const result = migrate({ skip: true });",
+      "renderHook(() => useQuery(Q, { skip: true }));",
+      "const tasks = [{ name: 'a' }, { name: 'b', skip: true }];",
+      "expect(filter(tasks)).toHaveLength(1);",
+      "function opts() { return { only: true }; }",
+      "const cases = [{ name: 'x', skip: true }];",
+      "for (const c of cases) it(c.name, () => {});",
+      "const table = [{ todo: true }];",
+      "it.each(table)('t', () => {});",
+      "[{ skip: true }].forEach((c) => it('z', () => {}));",
+      "test.describe.configure({ only: true });",
+      "describe.each([{ opts: { skip: true } }])('g', () => {});",
+    ],
+    markers: ["skip/data 8 none", "todo/data 10 none", "skip/data 12 none", "focus/data 13 none", "skip/data 14 none"],
+  },
+  {
+    name: "Ruby: an expected hash is data, an iterated array of rows is a marker",
+    path: "spec/args_spec.rb",
+    lines: [
+      "describe Args do",
+      "  it 'parses' do",
+      "    expected = { skip: true }",
+      "    expect(Args.parse(['--skip'])).to eq(expected)",
+      "  end",
+      "  cases = [{ name: 'a', skip: true }]",
+      "  cases.each do |c|",
+      "    it(c[:name]) { expect(1).to eq(1) }",
+      "  end",
+      "end",
+    ],
+    markers: ["skip/data 6 none"],
+  },
+  {
+    name: "Go: a want value and a subject argument are data; slice and map rows are markers",
+    path: "pkg/opts_test.go",
+    lines: [
+      "func TestParse(t *testing.T) {",
+      "\twant := Opts{skip: true}",
+      "\tgot := Parse(Opts{only: true})",
+      "\tif got != want { t.Fatal(\"x\") }",
+      "\ttests := []struct{ name string; skip bool }{",
+      "\t\t{name: \"a\", skip: true},",
+      "\t}",
+      "\tm := map[string]Case{",
+      "\t\t\"b\": {only: true},",
+      "\t}",
+      "\tn := []*Case{&Case{todo: true}}",
+      "\t_, _, _ = tests, m, n",
+      "}",
+    ],
+    markers: ["skip/data 6 none", "focus/data 9 none", "todo/data 11 none"],
+  },
+  {
+    name: "Rust: production code with no test module holds no marker; in a test module a want value is data and a row is a marker",
+    path: "src/walk.rs",
+    lines: [
+      "pub fn hidden_options() -> WalkOptions { WalkOptions { skip: true, depth: 2 } }",
+      "pub const DEFAULTS: [Opt; 1] = [Opt { only: true }];",
+    ],
+    markers: [],
+  },
+  {
+    name: "Rust: in a test module a want value is data and a vec row is a marker",
+    path: "src/lib.rs",
+    lines: [
+      "#[cfg(test)]",
+      "mod tests {",
+      "    #[test]",
+      "    fn table() {",
+      "        let want = Opts { skip: true };",
+      "        let cases = vec![Case { a: 1, skip: true }];",
+      "        for c in cases { assert_eq!(c.a, 1); }",
+      "        assert_eq!(parse(), want);",
+      "    }",
+      "}",
+    ],
+    markers: ["skip/data 6 none"],
   },
 ]);
 

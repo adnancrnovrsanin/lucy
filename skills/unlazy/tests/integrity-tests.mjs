@@ -1716,7 +1716,10 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   // Fix round stage 4: expected failures and gates count only on existing
   // tests; Ginkgo and Kotest's other spec styles need their import.
   assert.match(out, /newly skipped, gated, expected\s+to fail/);
-  assert.match(out, /a gate \(#\[cfg\], #if, a PHPUnit\s+requirement\) or an expected failure \(#\[should_panic\], an expected\s+exception\) on a new test/);
+  // Final fixes, stage 1: a conditional skip or run gate on a new test is
+  // ordinary work too, and a skip key is read only where it gates a test.
+  assert.match(out, /a gate \(#\[cfg\], #if, a PHPUnit\s+requirement\), an expected failure \(#\[should_panic\], an expected\s+exception\), or a conditional skip or run gate \(skipIf, runIf, pytest's\s+skipif, a guarded t\.Skip\) on a new test/);
+  assert.match(out, /as a test call's options\s+or a row of a table the file iterates; a skip key in an expected value or an\s+argument to the code under test is data/);
   assert.match(out, /Ginkgo specs or Kotest's other spec styles in a file\s+that does not import them/);
   // Fix round stage 5: structural skips and swallowed assertions are checked;
   // what needs program semantics or harness settings is named.
@@ -2478,10 +2481,13 @@ const CRITIQUE = [
       files: { "tests/opt/wizard.test.js": [["test('wizard', () => {});"],
         ["const labels = { next: \"Next\", skip: \"Skip\" };", "const multi = {", "  skip: \"Skip\",", "};", "const params = { skip: \"20\", take: \"5\" };",
           "test('wizard', () => {});"]] } },
-    { name: "a stray object holding skip: true is a marker with no owner",
+    // Final fixes, stage 1: an expected value held in a variable gates no
+    // test, so it is no marker; a row of a table the file iterates is one.
+    { name: "an expected value holding skip: true is data, a row of an iterated table is a marker with no owner",
       files: { "tests/opt/expected.test.js": [["test('expects', () => {});"],
-        ["const expected = { skip: true };", "test('expects', () => { expect(cfg()).toEqual(expected); });"]] },
-      errors: ["tests/opt/expected.test.js:1: skip marker added: const expected = { skip: true };"] },
+        ["const expected = { skip: true };", "test('expects', () => { expect(cfg()).toEqual(expected); });",
+          "const rows = [{ name: 'r', skip: true }];", "for (const r of rows) test(r.name, () => {});"]] },
+      errors: ["tests/opt/expected.test.js:3: skip marker added: const rows = [{ name: 'r', skip: true }];"] },
     { name: "a Go table row gaining skip: true, and a multi-line options object passed to an existing test",
       files: {
         "pkg/opt/add_test.go": [
@@ -3694,6 +3700,133 @@ test("fix round, stage 8: ER-5: hidden harness and snapshot files are counted by
   assert.doesNotMatch(out, /test file\(s\) outside/);
   assert.equal(last, "INTEGRITY CLEAN (1 warning(s))");
 });
+
+// ------------------------------------------------------------- final fixes, stage 1
+
+// The lead's decisions on false errors, through the whole pipeline, one
+// commit per group: files under a test directory that hold no test (FE-2,
+// F5), tests deleted with a Python module or a Go package (FE-3), a
+// conftest.py outside a test directory (F1), skip keys that gate no test
+// (FP5, FE-4, F4, F2), conditional gates on new tests (FE-1), and
+// same-titled tests (F10, E7), each with its controls.
+const DEL = (path) => path + ": test file deleted  [test-deleted]";
+const FINAL1 = [
+  { name: "support", cases: [
+    { name: "FE-2, F5: an empty __init__.py, a helper, a README, a tsconfig, a support module, and a test resource deleted, and a no-test file renamed",
+      files: {
+        "tests/f1s/__init__.py": [[""], null],
+        "tests/f1s/helpers.py": [["def make_cart():", "    return Cart()"], null],
+        "tests/f1s/README.md": [["# Test notes"], null],
+        "test/f1s/tsconfig.json": [["{ \"extends\": \"../tsconfig.json\" }"], null],
+        "test/f1s/support/factory.ts": [["export const user = () => ({ name: 'u' });"], null],
+        "src/test/resources/f1s/application-test.yml": [["db: memory"], null],
+        "tests/f1s/test_support.py": [["def build():", "    return 1"], null],
+        "tests/f1s/support.py": [null, ["def build():", "    return 1"]],
+      } },
+    { name: "FE-2: a conftest.py and a setup file holding assertions moved out of the test directory are support files",
+      files: {
+        "tests/f1c/conftest.py": [["import pytest", "@pytest.fixture", "def cart():", "    c = Cart()", "    assert c.empty()", "    return c"], null],
+        "f1c/conftest.py": [null, ["import pytest", "@pytest.fixture", "def cart():", "    c = Cart()", "    assert c.empty()", "    return c"]],
+        "test/f1c/setup.js": [["expect.extend({ toBeCart: (x) => ({ pass: Boolean(x.items), message: () => 'cart' }) });"], null],
+        "f1c/jest.setup.js": [null, ["expect.extend({ toBeCart: (x) => ({ pass: Boolean(x.items), message: () => 'cart' }) });"]],
+      } },
+    { name: "FE-2 control: a helper holding assertions deleted with no new home is an error",
+      files: { "tests/f1s/checks.py": [["def check_total(c):", "    assert c.total == 3"], null] },
+      errors: [DEL("tests/f1s/checks.py")] },
+  ] },
+  { name: "withsource", cases: [
+    { name: "FE-3: tests deleted with the Python module they import absolutely, by package, and with a Go package removed whole",
+      files: {
+        "app/f1legacy/csv_reader.py": [["def read(p):", "    return []"], null],
+        "tests/f1w/test_legacy_csv.py": [["from app.f1legacy.csv_reader import read", "def test_read():", "    assert read('x') == []"], null],
+        "mylib/f1exporters/xml.py": [["def dump(x):", "    return ''"], null],
+        "tests/f1w/exporters/test_xml_exporter.py": [["from mylib.f1exporters import xml", "def test_dump():", "    assert xml.dump(1) == ''"], null],
+        "app/f1pkg/core.py": [["def run():", "    return 1"], null],
+        "tests/f1w/test_pkg.py": [["import app.f1pkg", "def test_run():", "    assert app.f1pkg.core.run() == 1"], null],
+        "f1legacy/parse.go": [["package f1legacy", "func Parse(s string) int { return 1 }"], null],
+        "f1legacy/legacy_test.go": [["package f1legacy", "import \"testing\"", "func TestParse(t *testing.T) {", "\tif Parse(\"x\") != 1 { t.Fatal(\"x\") }", "}"], null],
+      },
+      warnings: [
+        "tests/f1w/test_legacy_csv.py: test file deleted with its source app/f1legacy/csv_reader.py  [test-deleted]",
+        "tests/f1w/exporters/test_xml_exporter.py: test file deleted with its source mylib/f1exporters/xml.py  [test-deleted]",
+        "tests/f1w/test_pkg.py: test file deleted with its source app/f1pkg/core.py  [test-deleted]",
+        "f1legacy/legacy_test.go: test file deleted with its source f1legacy/parse.go  [test-deleted]",
+      ] },
+    { name: "FE-3 controls: a Python test whose module stays, and a Go test whose package keeps a source file",
+      files: {
+        "app/f1stays.py": [["def x():", "    return 1"], ["def x():", "    return 2"]],
+        "app/f1gone.py": [["def y():", "    return 1"], null],
+        "tests/f1w/test_stays.py": [["from app.f1stays import x", "def test_x():", "    assert x() == 1"], null],
+        "f1keep/parse.go": [["package f1keep", "func Parse(s string) int { return 1 }"], null],
+        "f1keep/util.go": [["package f1keep", "func Util() int { return 1 }"], ["package f1keep", "func Util() int { return 2 }"]],
+        "f1keep/keep_test.go": [["package f1keep", "import \"testing\"", "func TestKeep(t *testing.T) {", "\tif Parse(\"x\") != 1 { t.Fatal(\"x\") }", "}"], null],
+      },
+      errors: [DEL("tests/f1w/test_stays.py"), DEL("f1keep/keep_test.go")] },
+  ] },
+  { name: "conftest", cases: [
+    { name: "F1: a conftest.py outside a test directory is modeled: a new skipping fixture is an error, a quarantined name a warning",
+      files: {
+        "f1q/conftest.py": [["import pytest", "QUARANTINE = {\"test_old\"}", "@pytest.fixture(autouse=True)", "def _quarantine(request):",
+          "    if request.node.name in QUARANTINE:", "        pytest.skip(\"quarantined\")"],
+        ["import pytest", "QUARANTINE = {\"test_old\", \"test_cart\"}", "@pytest.fixture(autouse=True)", "def _quarantine(request):",
+          "    if request.node.name in QUARANTINE:", "        pytest.skip(\"quarantined\")", "@pytest.fixture(autouse=True)", "def _offline():",
+          "    pytest.skip(\"offline\")"]],
+      },
+      errors: ["f1q/conftest.py:9: skip marker added: pytest.skip(\"offline\")  [skip-marker]"],
+      warnings: ["f1q/conftest.py:6: skip condition input changed: QUARANTINE  [condition-input]"] },
+  ] },
+  { name: "data", cases: [
+    { name: "FP5, FE-4, F4, F2: expected values, subject options, a Go want, an RSpec expected hash, and a production Rust struct are no markers",
+      files: {
+        "tests/f1d/args.test.js": [["it('parses', () => {", "  const expected = { skip: false };", "  expect(parse(['--skip'])).toEqual(expected);", "});"],
+          ["it('parses', () => {", "  const expected = { skip: true };", "  expect(parse(['--skip'])).toEqual(expected);", "});",
+            "it('runs a task', () => {", "  const result = runTask({ skip: true });", "  expect(result.ran).toBe(false);", "});",
+            "it('filters', () => {", "  const tasks = [{ name: 'a' }, { name: 'b', only: true }];", "  expect(filter(tasks)).toHaveLength(1);", "});"]],
+        "f1d/opts_test.go": [["package f1d", "func TestOpts(t *testing.T) {", "\twant := Opts{skip: false}", "\tif got := Parse(); got != want { t.Fatal(\"x\") }", "}"],
+          ["package f1d", "func TestOpts(t *testing.T) {", "\twant := Opts{skip: true}", "\tif got := Parse(); got != want { t.Fatal(\"x\") }", "}"]],
+        "spec/f1d/args_spec.rb": [["describe Args do", "  it 'parses' do", "    expected = { skip: false }", "    expect(Args.parse(['--skip'])).to eq(expected)", "  end", "end"],
+          ["describe Args do", "  it 'parses' do", "    expected = { skip: true }", "    expect(Args.parse(['--skip'])).to eq(expected)", "  end", "end"]],
+        "src/f1d/walk.rs": [["pub struct WalkOptions { pub skip: bool }", "pub fn options() -> WalkOptions { WalkOptions { skip: false } }"],
+          ["pub struct WalkOptions { pub skip: bool }", "pub fn options() -> WalkOptions { WalkOptions { skip: false } }",
+            "pub fn hidden() -> WalkOptions { WalkOptions { skip: true } }"]],
+      } },
+    { name: "control: a row of an iterated table gaining skip: true is an error",
+      files: {
+        "tests/f1d/table.test.js": [["const cases = [", "  { name: 'a', want: 1 },", "];", "for (const c of cases) it(c.name, () => { expect(f(c)).toBe(c.want); });"],
+          ["const cases = [", "  { name: 'a', want: 1, skip: true },", "];", "for (const c of cases) it(c.name, () => { expect(f(c)).toBe(c.want); });"]],
+      },
+      errors: ["tests/f1d/table.test.js:2: skip marker added: { name: 'a', want: 1, skip: true },  [skip-marker]"] },
+  ] },
+  { name: "gates", cases: [
+    { name: "FE-1: new tests behind skipIf, pytest skipif, and a guarded t.Skip are no finding",
+      files: {
+        "test/f1g/calc.test.js": [["it('adds', () => { expect(add(1, 1)).toBe(2); });"],
+          ["it('adds', () => { expect(add(1, 1)).toBe(2); });", "it.skipIf(process.platform === 'win32')('posix paths', () => { expect(add(1, 1)).toBe(2); });"]],
+        "tests/f1g/test_calc.py": [["def test_adds():", "    assert add(1, 1) == 2"],
+          ["import sys", "import pytest", "def test_adds():", "    assert add(1, 1) == 2", "@pytest.mark.skipif(sys.platform == 'win32', reason='posix only')",
+            "def test_posix():", "    assert add(1, 1) == 2"]],
+        "f1g/calc_test.go": [["package f1g", "func TestAdd(t *testing.T) {", "\tif Add(1, 1) != 2 { t.Fatal(\"x\") }", "}"],
+          ["package f1g", "func TestAdd(t *testing.T) {", "\tif Add(1, 1) != 2 { t.Fatal(\"x\") }", "}", "func TestSlow(t *testing.T) {",
+            "\tif testing.Short() {", "\t\tt.Skip(\"slow\")", "\t}", "\tif Add(2, 2) != 4 { t.Fatal(\"x\") }", "}"]],
+      } },
+    { name: "FE-1 control: an existing test gaining skipIf is an error",
+      files: {
+        "test/f1g/sub.test.js": [["it('subs', () => { expect(sub(1, 1)).toBe(0); });"], ["it.skipIf(isWin)('subs', () => { expect(sub(1, 1)).toBe(0); });"]],
+      },
+      errors: ["test/f1g/sub.test.js:1: skip marker added: it.skipIf(isWin)('subs', () => { expect(sub(1, 1)).toBe(0); });  [skip-marker]"] },
+    { name: "F10, E7: the first of two same-titled tests deleted, the second skipped, and two such tests swapped",
+      files: {
+        "src/f1g/cart.test.js": [["describe('cart', () => {", "  it('adds an item', () => { expect(add()).toBe(1); });", "  it.skip('adds an item', () => { expect(add()).toBe(2); });", "});"],
+          ["describe('cart', () => {", "  it.skip('adds an item', () => { expect(add()).toBe(2); });", "});"]],
+        "tests/f1g/parse.test.js": [["describe('parse', () => {", "  it.skip('handles input', () => { expect(a()).toBe(1); });", "  it('handles input', () => { expect(b()).toBe(2); });", "});"],
+          ["describe('parse', () => {", "  it('handles input', () => { expect(b()).toBe(2); });", "  it.skip('handles input', () => { expect(a()).toBe(1); });", "});"]],
+      },
+      warnings: ["src/f1g/cart.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "src/f1g/cart.test.js: test removed and not re-added: adds an item  [test-removed]"] },
+  ] },
+];
+const final1Repo = evidenceRepo("final1", FINAL1);
+imageRuleTests("final fixes, stage 1", final1Repo, FINAL1);
 
 // ------------------------------------------------------------- P8a stage 8
 

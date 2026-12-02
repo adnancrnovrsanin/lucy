@@ -21,7 +21,8 @@
 // or one of those hooks calls by name. Strength: none, conditional (a set of
 // conditions), unconditional.
 //
-// Tests are matched between images by qualified name in the same file, then by
+// Tests are matched between images by qualified name in the same file (tests of
+// one name pairing by marker state, then in order), then by
 // a bare name unique in the file on both sides, then by a bare name unique
 // across the range on both sides. Then, numbered as in the P8a design, whose
 // rule 4 (shadowed tests) test-integrity.mjs checks:
@@ -46,7 +47,9 @@
 //    ones. What is left is an error, or a warning for todo. Paired
 //    conditional markers get rule 5's input check too. A marker that
 //    carries `existing` (a gate or an expected failure) stays out of this
-//    rule: it counts only through rules 1 and 2.
+//    rule: it counts only through rules 1 and 2. So does a conditional skip
+//    or run gate that covers only new tests, unless the file loses a test
+//    that ran (a retitle).
 // Collection: a test gone from its file whose function is still there under a
 //    name the runner does not collect, or without its test annotation, is an
 //    error (`test not collected`) and is not gone. A collection opt-out
@@ -356,19 +359,44 @@ export function compare(files) {
     return image.tests.filter((t) => image.m.decls[t].name && !partner[side][f].has(t));
   };
 
-  // Matching, step 1: same file, same qualified name, in order.
+  // Matching, step 1: same file, same qualified name. Tests of one name pair
+  // by their marker state first, then in order, so deleting the first of two
+  // same-titled tests, or swapping them, when one is skipped, reads as no
+  // skip added (F10, E7).
+  const state = (img, t) => KINDS.map((kind) => {
+    const status = img.status(t, kind);
+    return status.rank + ":" + [...status.conditions].sort().join("\u0001");
+  }).join("\u0000");
   images.forEach((image, f) => {
     if (!image.pre || !image.post) return;
     const byQname = new Map();
+    const preByQname = new Map();
     for (const t of named("post", f)) if (image.post.m.decls[t].qname) push(byQname, image.post.m.decls[t].qname, t);
-    for (const t of named("pre", f)) {
-      const queue = byQname.get(image.pre.m.decls[t].qname);
-      // Read from a cursor: shift() is linear, and a file may hold many tests
-      // of one name.
-      if (!queue) continue;
-      const next = queue.next || 0;
-      if (next < queue.length) { queue.next = next + 1; link(f, t, f, queue[next]); }
+    for (const t of named("pre", f)) if (image.pre.m.decls[t].qname) push(preByQname, image.pre.m.decls[t].qname, t);
+    const pairOf = new Map();
+    for (const [qname, preList] of preByQname) {
+      const postList = byQname.get(qname);
+      if (!postList) continue;
+      if (preList.length === 1 && postList.length === 1) { pairOf.set(preList[0], postList[0]); continue; }
+      // Queues are read from a cursor: shift() is linear, and a file may hold
+      // many tests of one name.
+      const byState = new Map();
+      for (const t of postList) push(byState, state(image.post, t), t);
+      const taken = new Set();
+      const waiting = [];
+      for (const t of preList) {
+        const queue = byState.get(state(image.pre, t));
+        const next = queue ? queue.next || 0 : 0;
+        if (queue && next < queue.length) { queue.next = next + 1; pairOf.set(t, queue[next]); taken.add(queue[next]); } else waiting.push(t);
+      }
+      let k = 0;
+      for (const t of waiting) {
+        while (k < postList.length && taken.has(postList[k])) k++;
+        if (k >= postList.length) break;
+        pairOf.set(t, postList[k++]);
+      }
     }
+    for (const t of named("pre", f)) if (pairOf.has(t)) link(f, t, f, pairOf.get(t));
   });
   // Step 2: same file, a bare name unique among the unmatched on both sides.
   images.forEach((image, f) => {
@@ -420,6 +448,7 @@ export function compare(files) {
       const img = image[side];
       const coverMatched = new Set();
       const coverGone = new Set();
+      const coverUnnamed = new Set();
       if (img) {
         for (const t of img.tests) {
           const isMatched = partner[side][f].has(t);
@@ -427,10 +456,12 @@ export function compare(files) {
           for (const key of img.keysOf(t)) {
             if (isMatched) coverMatched.add(key);
             if (isGone) coverGone.add(key);
+            if (!img.m.decls[t].name) coverUnnamed.add(key);
           }
         }
       }
-      out[side] = { coverMatched, coverGone };
+      // On the post side, a test neither matched nor unnamed is new.
+      out[side] = { coverMatched, coverGone, coverUnnamed };
     }
     return out;
   });
@@ -438,6 +469,46 @@ export function compare(files) {
     const owner = images[f][side].owners[i];
     return owner !== null && reach[f][side].coverMatched.has(owner);
   };
+
+  // A conditional skip or run gate that covers only new tests (skipIf, runIf,
+  // pytest's skipif, importorskip, a t.Skip under a guard, a JUnit condition
+  // or assumption): a new platform or environment test, ordinary work, as a
+  // guard around a new registration is. It stays out of rule 3 like a gate.
+  // The binding line of an alias (`const itDb = DB ? it : it.skip`) goes with
+  // the alias's uses: when every use of its kind and condition is such a
+  // gate, so is the binding. A gated new test that may be a gone test
+  // retitled is not exempt: the file's new tests that run unmarked must
+  // answer every gone test that ran, unmarked or conditionally.
+  const gateOnNew = images.map((image, f) => {
+    const out = new Set();
+    const img = image.post;
+    if (!img) return out;
+    if (image.pre) {
+      const ran = (side, ranks) => {
+        const im = image[side];
+        let n = 0;
+        for (const t of im.tests) if (!partner[side][f].has(t) && im.m.decls[t].name && ranks.includes(im.status(t, "skip").rank)) n++;
+        return n;
+      };
+      if (ran("post", [NONE]) < ran("pre", [NONE, CONDITIONAL])) return out;
+    }
+    const { coverGone: coverNew, coverMatched, coverUnnamed } = reach[f].post;
+    const uses = new Map();
+    img.m.markers.forEach((marker, i) => {
+      if (marker.kind !== "skip" || !marker.conditional) return;
+      const owner = img.owners[i];
+      if (owner === null) return;
+      const only = coverNew.has(owner) && !coverMatched.has(owner) && !coverUnnamed.has(owner);
+      if (only) out.add(i);
+      const key = marker.condition || "";
+      uses.set(key, (uses.has(key) ? uses.get(key) : true) && only);
+    });
+    img.m.markers.forEach((marker, i) => {
+      if (marker.kind === "skip" && marker.conditional && marker.form === "reference" && img.owners[i] === null
+        && uses.get(marker.condition || "") === true) out.add(i);
+    });
+    return out;
+  });
 
   // Signatures of each pre image's markers, to tell an unchanged marker.
   const preSignatures = images.map((image) => {
@@ -551,7 +622,9 @@ export function compare(files) {
     images.forEach((image, f) => {
       const img = image[side];
       if (!img) return;
-      img.m.markers.forEach((marker, i) => { if (!marker.existing && !coversMatched(side, f, i)) list.push(pairItem(img, f, i)); });
+      img.m.markers.forEach((marker, i) => {
+        if (!marker.existing && !coversMatched(side, f, i) && !(side === "post" && gateOnNew[f].has(i))) list.push(pairItem(img, f, i));
+      });
     });
     return list;
   };

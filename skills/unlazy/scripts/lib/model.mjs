@@ -281,6 +281,9 @@ const DATA_LANGS = new Set(["js", "go", "ruby", "coffee", "rust", null]);
 // Calls whose arguments are expected values: an object literal passed to one,
 // directly or nested in other literals, is data the test compares, not options.
 const ASSERT_CALLEE = /^(?:expect\w*|assert\w*|Assert\w*|to[A-Z]\w*|\w*[Ee]qual\w*|eql?|same\w*|\w*[Mm]atch\w*|include|have_attributes|\w*[Cc]alledWith\w*|Contains|ElementsMatch|Subset)$/;
+// A Rust file with a test module or a test function; elsewhere a struct's
+// skip field is production data.
+const RUST_TEST_MODULE = /#\[\s*(?:cfg\s*\(\s*test\s*\)|(?:\w+::)*test\s*\])/;
 const GO_IGNORE = /^\s*\/\/(?:go:build|\s*\+build)\s+ignore\b/;
 // Table rows: attributes that each add one case, and JUnit sources whose
 // array argument lists the cases.
@@ -2640,6 +2643,8 @@ class Model {
       }
     }
     if (!DATA_LANGS.has(lang)) return;
+    // Production Rust code with no test module holds no test to gate.
+    if (lang === "rust" && !RUST_TEST_MODULE.test(img.flat)) return;
     const covered = mergeSpans(this.optionSpans);
     for (let n = 0; n < img.N; n++) {
       const code = img.lines[n].code;
@@ -2649,10 +2654,117 @@ class Model {
         const at = img.starts[n] + m.index;
         if (inSpans(covered, at)) continue;
         const open = this.enclosingBracket(at);
-        if (img.flat[open] !== "{" || this.inAssertionArgument(open)) continue;
+        if (img.flat[open] !== "{" || !this.gatesTest(open)) continue;
         this.addMarker({ kind: KIND_OF[m[1]], form: "data", line: n, owner: null, at, row: true });
       }
     }
+  }
+
+  // Whether the literal opening at `open` can gate a test (final fixes,
+  // stage 1): an options or config argument of a test or group call
+  // (`test.describe.configure({...})`, `it.each([...])`), or a row of a test
+  // table, an array of literals that the file iterates (`for (const c of
+  // cases)`, `cases.forEach(`, `cases.each do`, `it.each(cases)`), and in Go
+  // or Rust any slice, array, or map literal of rows in a test file or test
+  // module. A literal bound to a name for an assertion, passed to the code
+  // under test or to an assertion, or returned, is data.
+  gatesTest(open) {
+    const { img, lang } = this;
+    const typed = lang === "go" || lang === "rust";
+    let cur = open;
+    let inList = false;
+    for (let depth = 0; depth < 64; depth++) {
+      const head = this.literalHead(cur);
+      if (head.list) inList = true;
+      const prev = this.prevCode(head.start);
+      const pc = prev >= 0 ? img.flat[prev] : "";
+      const outer = this.outerBracket(cur);
+      const oc = outer >= 0 ? img.flat[outer] : "";
+      const element = outer >= 0 && (prev === outer || pc === ",");
+      const value = pc === ":" || (pc === ">" && img.flat[prev - 1] === "=");
+      if (oc === "(" && element) {
+        const callee = /([A-Za-z_$][\w$]*)((?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*$/.exec(img.flat.slice(Math.max(0, outer - 120), outer));
+        if (!callee) return false;
+        const last = callee[2] ? callee[2].replace(/^[\s\S]*\.\s*/, "") : callee[1];
+        if (ASSERT_CALLEE.test(last)) return false;
+        return TEST_CALL_WORD.test(callee[1]);
+      }
+      if (oc === "[" && (element || value) && this.arrayLiteral(outer)) { inList = true; cur = outer; continue; }
+      if (oc === "{" && (value || (typed && element))) { cur = outer; continue; }
+      // The top literal: rows iterate, anything else is data.
+      if (!inList) return false;
+      if (typed) return true;
+      if (img.flat[cur] === "[" && /^\s*\.\s*(?:forEach|each\w*|map|flatMap)\b/.test(img.flat.slice(img.closeOf(cur) + 1, img.closeOf(cur) + 40))) return true;
+      const before = img.flat.slice(Math.max(0, head.start - 120), head.start);
+      if (/(?<![\w$.])(?:of|in)\s*$/.test(before)) return true;
+      const bound = /([A-Za-z_$][\w$]*)\s*(?::[^=;\n]*)?=\s*$/.exec(before);
+      return Boolean(bound) && this.iterated(bound[1]);
+    }
+    return false;
+  }
+
+  // The start of a literal opening at `open` and whether it is a list: a Go
+  // or Rust type before the brace (`Case{`, `[]Case{`, `map[string]Case{`,
+  // `[]struct{ ... }{`) belongs to the literal, and a slice, array, or map
+  // type makes it a list of rows.
+  literalHead(open) {
+    const { img, lang } = this;
+    if (img.flat[open] !== "{" || (lang !== "go" && lang !== "rust")) return { start: open, list: false };
+    let i = open - 1;
+    while (i >= 0 && /\s/.test(img.flat[i])) i--;
+    let start = open;
+    if (img.flat[i] === "}" && img.partner[i] >= 0 && img.partner[i] < i) {
+      let j = img.partner[i] - 1;
+      while (j >= 0 && /\s/.test(img.flat[j])) j--;
+      if (img.flat.slice(j - 5, j + 1) !== "struct") return { start: open, list: false };
+      i = j - 6;
+      start = i + 1;
+    } else {
+      // A type path: `Case`, `pkg.Case`, Rust's `a::Case`.
+      const end = i;
+      while (i >= 0 && (/[\w.]/.test(img.flat[i]) || (img.flat[i] === ":" && img.flat[i - 1] === ":"))) i -= img.flat[i] === ":" ? 2 : 1;
+      if (i === end || !/[A-Za-z_]/.test(img.flat[i + 1])) return { start: open, list: false };
+      start = i + 1;
+    }
+    let list = false;
+    for (let k = 0; k < 8; k++) {
+      // `&Case{` and `*T` belong to the literal too.
+      while (i >= 0 && /[\s*&]/.test(img.flat[i])) { if (img.flat[i] !== " " && !/\s/.test(img.flat[i])) start = i; i--; }
+      if (img.flat[i] !== "]" || img.partner[i] < 0 || img.partner[i] > i) break;
+      list = true;
+      i = img.partner[i] - 1;
+      if (img.flat.slice(i - 2, i + 1) === "map") i -= 3;
+      start = i + 1;
+    }
+    return { start, list };
+  }
+
+  // The offset of the last code character before `at`, or -1.
+  prevCode(at) {
+    let i = at - 1;
+    while (i >= 0 && /\s/.test(this.img.flat[i])) i--;
+    return i;
+  }
+
+  // A `[` that opens an array literal, not an index (`a[i]`).
+  arrayLiteral(open) {
+    const prev = this.prevCode(open);
+    if (prev < 0) return true;
+    const c = this.img.flat[prev];
+    if (c === "!") return true; // vec![
+    return !/[\w$)\]]/.test(c) || /(?<![\w$.])(?:return|of|in)$/.test(this.img.flat.slice(Math.max(0, prev - 6), prev + 1));
+  }
+
+  // Whether the file iterates the rows bound to `name`.
+  iterated(name) {
+    if (!this.iteratedMemo) this.iteratedMemo = new Map();
+    if (this.iteratedMemo.has(name)) return this.iteratedMemo.get(name);
+    const id = name.replace(/\$/g, "\\$");
+    const re = new RegExp(String.raw`(?<![\w$.])(?:of|in)\s+` + id + String.raw`(?![\w$])|(?<![\w$.])` + id
+      + String.raw`\s*\.\s*(?:forEach|each\w*|map|flatMap)\b|\.(?:each|for)\s*\(\s*` + id + String.raw`\s*[,)]`);
+    const found = re.test(this.img.flat);
+    this.iteratedMemo.set(name, found);
+    return found;
   }
 
   // The offset of the innermost bracket enclosing `at`, or -1.
@@ -2669,22 +2781,6 @@ class Model {
     return -1;
   }
 
-  // Whether the literal opening at `open` is an argument of an assertion call,
-  // directly or nested in other array and object literals.
-  inAssertionArgument(open) {
-    const { img } = this;
-    let i = open;
-    for (let depth = 0; depth < 64; depth++) {
-      const outer = this.outerBracket(i);
-      if (outer < 0) return false;
-      if (img.flat[outer] === "(") {
-        const callee = /([A-Za-z_$][\w$]*)\s*$/.exec(img.flat.slice(Math.max(0, outer - 80), outer));
-        return Boolean(callee) && ASSERT_CALLEE.test(callee[1]);
-      }
-      i = outer;
-    }
-    return false;
-  }
 
   // The bracket enclosing the opening bracket at `open`, or -1. Brackets that
   // close before `open` are its siblings and share its answer, which is

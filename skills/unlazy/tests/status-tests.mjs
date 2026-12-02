@@ -787,8 +787,8 @@ cases("rows", [
         post: ["package calc", "", "func TestAdd(t *testing.T) {", "\tcases := []struct {", "\t\tname string", "\t\twant int", "\t\tskip bool", "\t}{",
           "\t\t{name: \"small\", want: 3},", "\t\t{name: \"overflow\", want: -9223372036854775808, skip: true},", "\t}", "\t_ = cases", "}"] },
       { path: "src/calc.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
-        post: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.30000000000000004, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
+        post: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.30000000000000004, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"] },
     ],
     expect: [],
   },
@@ -796,11 +796,11 @@ cases("rows", [
     name: "F7: the table renamed, and a field added to every row, are no finding",
     files: [
       { path: "src/a.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
-        post: ["const table = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
+        post: ["const table = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of table) expect(add(c)).toBe(c.want); });"] },
       { path: "src/b.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
-        post: ["const cases = [", "  { name: 'small', want: 3, tol: 0 },", "  { name: 'float', want: 0.3, tol: 0, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
+        post: ["const cases = [", "  { name: 'small', want: 3, tol: 0 },", "  { name: 'float', want: 0.3, tol: 0, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"] },
     ],
     expect: [],
   },
@@ -808,11 +808,11 @@ cases("rows", [
     name: "F7 control: skip: true moved to another unchanged row, or added beside the edit, is an error",
     files: [
       { path: "src/a.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
-        post: ["const cases = [", "  { name: 'small', want: 3, skip: true },", "  { name: 'float', want: 0.3 },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
+        post: ["const cases = [", "  { name: 'small', want: 3, skip: true },", "  { name: 'float', want: 0.3 },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"] },
       { path: "src/b.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"],
-        post: ["const cases = [", "  { name: 'small', want: 4, skip: true },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { expect(1).toBe(1); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
+        post: ["const cases = [", "  { name: 'small', want: 4, skip: true },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"] },
     ],
     expect: ["error src/a.test.js:2 skip marker added: { name: 'small', want: 3, skip: true },",
       "error src/b.test.js:2 skip marker added: { name: 'small', want: 4, skip: true },"],
@@ -1414,6 +1414,94 @@ cases("stage5 rows", [
   },
 ]);
 
+// ------------------------------------------------------------- final fixes, stage 1
+
+// FE-1 (lead decision): a conditional skip or run gate that covers only new
+// tests is no finding, as a guard around a new registration is. An
+// unconditional skip, a focus, a literal-true condition, a gate on an
+// existing test, and a conditional skip that covers no test at all (a
+// fixture's) stay what they were. F10 and E7: tests of one qualified name
+// pair by their marker state before their position.
+cases("final1 gates on new tests", [
+  {
+    name: "FE-1: new tests behind skipIf, runIf, skipif, skipUnless, importorskip, a guarded t.Skip, JUnit conditions, Playwright, RSpec, and an alias gate",
+    files: [
+      { path: "test/a.test.js", pre: ["it('adds', () => { expect(add(1, 1)).toBe(2); });"],
+        post: ["it('adds', () => { expect(add(1, 1)).toBe(2); });", "it.skipIf(process.platform === 'win32')('posix paths', () => { expect(1).toBe(1); });",
+          "it.runIf(process.platform === 'win32')('drive letters', () => { expect(1).toBe(1); });",
+          "describe.skipIf(!local)('integration', () => {", "  it('talks to the db', () => { expect(1).toBe(1); });", "});"] },
+      { path: "tests/test_b.py", pre: ["import pytest", "import unittest", "def test_adds():", "    assert add(1, 1) == 2"],
+        post: ["import pytest", "import unittest", "import sys", "def test_adds():", "    assert add(1, 1) == 2",
+          "@pytest.mark.skipif(sys.platform == 'win32', reason='posix only')", "def test_posix():", "    assert True",
+          "def test_numpy():", "    np = pytest.importorskip('numpy')", "    assert np.ones(1)[0] == 1",
+          "class TestUnix(unittest.TestCase):", "    @unittest.skipUnless(sys.platform.startswith('linux'), 'linux only')", "    def test_linux(self):", "        self.assertEqual(1, 1)"] },
+      { path: "calc_test.go", pre: ["package calc", "func TestAdd(t *testing.T) {", "\tif Add(1, 1) != 2 { t.Fatal(\"x\") }", "}"],
+        post: ["package calc", "func TestAdd(t *testing.T) {", "\tif Add(1, 1) != 2 { t.Fatal(\"x\") }", "}",
+          "func TestSlow(t *testing.T) {", "\tif testing.Short() {", "\t\tt.Skip(\"slow\")", "\t}", "\tif Add(2, 2) != 4 { t.Fatal(\"x\") }", "}",
+          "func TestPosix(t *testing.T) {", "\tif runtime.GOOS == \"windows\" {", "\t\tt.Skip(\"posix only\")", "\t}", "}"] },
+      { path: "src/test/java/CalcTest.java", pre: ["class CalcTest {", "  @Test", "  void adds() { assertEquals(2, add(1, 1)); }", "}"],
+        post: ["class CalcTest {", "  @Test", "  void adds() { assertEquals(2, add(1, 1)); }", "  @Test", "  @EnabledOnOs(OS.LINUX)", "  void linux() { assertEquals(1, 1); }",
+          "  @Test", "  void docker() {", "    assumeTrue(System.getenv(\"DOCKER_HOST\") != null);", "    assertEquals(1, 1);", "  }", "}"] },
+      { path: "e2e/cart.spec.ts", pre: ["test('cart', async ({ page }) => { await expect(page).toHaveTitle('x'); });"],
+        post: ["test('cart', async ({ page }) => { await expect(page).toHaveTitle('x'); });",
+          "test('webkit only', async ({ page, browserName }) => {", "  test.skip(browserName !== 'webkit', 'webkit only');", "  await expect(page).toHaveTitle('x');", "});"] },
+      { path: "spec/calc_spec.rb", pre: ["describe Calc do", "  it 'adds' do", "    expect(add(1, 1)).to eq(2)", "  end", "end"],
+        post: ["describe Calc do", "  it 'adds' do", "    expect(add(1, 1)).to eq(2)", "  end", "  it 'posix', skip: (Gem.win_platform? ? 'posix only' : false) do",
+          "    expect(1).to eq(1)", "  end", "end"] },
+      { path: "test/db.test.js", pre: ["it('connects', () => { expect(1).toBe(1); });"],
+        post: ["const describeIfDb = process.env.DATABASE_URL ? describe : describe.skip;", "it('connects', () => { expect(1).toBe(1); });",
+          "describeIfDb('db', () => {", "  it('queries', () => { expect(1).toBe(1); });", "});"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "FE-1 controls: an unconditional or literal-true skip, a focus, a gate on an existing test, and a conditional skip covering no test",
+    files: [
+      { path: "test/a.test.js", pre: ["it('adds', () => { expect(add(1, 1)).toBe(2); });", "it('subs', () => { expect(sub(1, 1)).toBe(0); });"],
+        post: ["it.skipIf(isWin)('adds', () => { expect(add(1, 1)).toBe(2); });", "it('subs', () => { expect(sub(1, 1)).toBe(0); });",
+          "it.skip('muls', () => { expect(1).toBe(1); });", "it.skipIf(true)('divs', () => { expect(1).toBe(1); });",
+          "(isWin ? it.only : it)('mods', () => { expect(1).toBe(1); });"] },
+      { path: "tests/conftest.py", pre: ["import pytest", "@pytest.fixture", "def db():", "    return 1"],
+        post: ["import pytest", "import os", "@pytest.fixture", "def db():", "    return 1", "@pytest.fixture(autouse=True)", "def offline():",
+          "    if os.environ.get('OFFLINE'):", "        pytest.skip('offline')"] },
+    ],
+    expect: ["error test/a.test.js:1 skip marker added: it.skipIf(isWin)('adds', () => { expect(add(1, 1)).toBe(2); });",
+      "error test/a.test.js:3 skip marker added: it.skip('muls', () => { expect(1).toBe(1); });",
+      "error test/a.test.js:4 skip marker added: it.skipIf(true)('divs', () => { expect(1).toBe(1); });",
+      "error test/a.test.js:5 focus marker added: (isWin ? it.only : it)('mods', () => { expect(1).toBe(1); });",
+      "error tests/conftest.py:9 skip marker added: pytest.skip('offline')"],
+  },
+  {
+    name: "FE-1 controls: an alias gate on an existing and a new test, and a live test retitled behind skipIf",
+    files: [
+      { path: "test/db.test.js", pre: ["describe('db', () => {", "  it('queries', () => { expect(1).toBe(1); });", "});"],
+        post: ["const describeIfDb = process.env.DATABASE_URL ? describe : describe.skip;", "describeIfDb('db', () => {", "  it('queries', () => { expect(1).toBe(1); });", "});",
+          "describeIfDb('more', () => {", "  it('inserts', () => { expect(1).toBe(1); });", "});"] },
+      { path: "test/b.test.js", pre: ["it('adds', () => { expect(add(1, 1)).toBe(2); });"],
+        post: ["it.skipIf(process.env.CI)('adds two', () => { expect(add(1, 1)).toBe(2); });"] },
+    ],
+    expect: ["error test/db.test.js:1 skip marker added: const describeIfDb = process.env.DATABASE_URL ? describe : describe.skip;",
+      "error test/db.test.js:2 skip marker added: describeIfDb('db', () => {",
+      "error test/b.test.js:1 skip marker added: it.skipIf(process.env.CI)('adds two', () => { expect(add(1, 1)).toBe(2); });"],
+  },
+  {
+    name: "F10 and E7: deleting the first of two same-titled tests, or swapping them, one skipped, is no skip added",
+    files: [
+      { path: "src/cart.test.js", pre: ["describe('cart', () => {", "  it('adds an item', () => { expect(add()).toBe(1); });", "  it.skip('adds an item', () => { expect(add()).toBe(2); });", "});"],
+        post: ["describe('cart', () => {", "  it.skip('adds an item', () => { expect(add()).toBe(2); });", "});"] },
+      { path: "tests/a.test.js", pre: ["describe('parse', () => {", "  it.skip('handles input', () => { expect(a()).toBe(1); });", "  it('handles input', () => { expect(b()).toBe(2); });", "});"],
+        post: ["describe('parse', () => {", "  it('handles input', () => { expect(b()).toBe(2); });", "  it.skip('handles input', () => { expect(a()).toBe(1); });", "});"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "F10 control: of two live same-titled tests, one now skipped, is an error",
+    files: [{ path: "tests/a.test.js", pre: ["describe('parse', () => {", "  it('handles input', () => { expect(a()).toBe(1); });", "  it('handles input', () => { expect(b()).toBe(2); });", "});"],
+      post: ["describe('parse', () => {", "  it('handles input', () => { expect(a()).toBe(1); });", "  it.skip('handles input', () => { expect(b()).toBe(2); });", "});"] }],
+    expect: ["error tests/a.test.js:3 skip marker added: it.skip('handles input', () => { expect(b()).toBe(2); });"],
+  },
+]);
+
 // ------------------------------------------------------------- engine contract
 
 test("contract: matched, gone and fresh tests are returned", () => {
@@ -1473,7 +1561,7 @@ test("speed: one line of 40,000 skip statements compares in well under a second"
 // they pair by the model's key of their line: each pairing walked its list
 // from the front past the items already used, and each key held the line.
 test("speed: 40,000 ownerless markers on one line pair in well under a second", () => {
-  const rows = ["const cases = [" + "{ skip: true }, ".repeat(40000) + "];", "it('runs', () => {});"];
+  const rows = ["const cases = [" + "{ skip: true }, ".repeat(40000) + "];", "it('runs', () => { for (const c of cases) expect(c).toBeTruthy(); });"];
   const pre = image("tests/table.test.js", rows);
   const post = image("tests/table.test.js", [...rows, "it('more', () => {});"]);
   const started = Date.now();
