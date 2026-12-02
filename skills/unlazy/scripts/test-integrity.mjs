@@ -81,11 +81,15 @@ the title, skip conditions whose inputs are imported from another file,
 tests named at run time (.each titles built from data, computed names),
 tag-based deselection (a test gaining a tag a harness setting already
 excludes), a skip carried between two tests retitled together (their bodies
-swapped) or onto a table row the same change edits, which tests a changed
-conftest.py fixture reaches, a gate (#[cfg], #if, a PHPUnit
-requirement), an expected failure (#[should_panic], an expected
-exception), or a conditional skip or run gate (skipIf, runIf, pytest's
-skipif, a guarded t.Skip) on a new test, Ginkgo specs or Kotest's other spec styles in a file
+swapped) or onto a table row the same change edits, an existing test whose
+body the change edits while it moves under a new conditional gate beside an
+empty test left under its title, which tests a changed conftest.py fixture
+reaches (a conditional skip in a fixture that is not autouse is a warning,
+even when an existing test in another file newly requests the fixture), a
+gate (#[cfg], #if, a PHPUnit requirement), an expected failure
+(#[should_panic], an expected exception), or a conditional skip or run gate
+(skipIf, runIf, pytest's skipif, a guarded t.Skip) on a new test, or in a
+test file added whole, Ginkgo specs or Kotest's other spec styles in a file
 that does not import them, a dropped await, an assertion moved into a
 callback that never runs, failures swallowed by a helper or decorator rather
 than in the test's own body, failures swallowed by a form other than a
@@ -1271,8 +1275,10 @@ function tautologiesAdded(entries, summaries) {
 // assertion each, so a test moved with its handler, or a handler's line
 // edited, gives nothing. What is left is paid by the base blocks of the same
 // kind in the same file whose test's name the head copy no longer holds: a
-// retitled test keeps its handler (final fixes, stage 2). A .rs file holding
-// a test module counts as a test file here too.
+// retitled test keeps its handler (final fixes, stage 2), but only when the
+// block's own test is new in the file: an existing test that takes one up
+// gained it (closing fixes, stage 1). A .rs file holding a test module counts
+// as a test file here too.
 function blocksAdded(entries, summaries) {
   const holdsTests = (entry, path) => isTest(path) || (isRust(path) && (summaries.get(entry) || EMPTY_SUMMARY).rustTests);
   const before = new Map();
@@ -1291,22 +1297,25 @@ function blocksAdded(entries, summaries) {
     }
   }
   const found = [];
-  const retitled = new Map(); // entry -> kind -> { keys, at }
+  const retitled = new Map(); // entry -> { byKind: kind -> { keys, at }, existing }
   for (const item of unpaid) {
     const { entry, block } = item;
     if (!retitled.has(entry)) {
       const summary = summaries.get(entry);
       const post = summary.models && summary.models.post;
+      const pre = summary.models && summary.models.pre;
       const names = new Set(post ? post.decls.map((decl) => decl.name) : []);
+      const existing = new Set(pre ? pre.decls.filter((decl) => decl.kind === "test").map((decl) => decl.name) : []);
       const byKind = new Map();
       for (const old of holdsTests(entry, entry.oldPath) ? summary.blocks.pre : []) {
         if (names.has(old.key.slice(0, old.key.lastIndexOf("\0")))) continue;
         if (!byKind.has(old.kind)) byKind.set(old.kind, { keys: [], at: 0 });
         byKind.get(old.kind).keys.push(old.key);
       }
-      retitled.set(entry, byKind);
+      retitled.set(entry, { byKind, existing });
     }
-    const pool = retitled.get(entry).get(block.kind);
+    const { byKind, existing } = retitled.get(entry);
+    const pool = existing.has(block.key.slice(0, block.key.lastIndexOf("\0"))) ? null : byKind.get(block.kind);
     let owed = item.owed;
     while (pool && owed > 0 && pool.at < pool.keys.length) {
       const key = pool.keys[pool.at];

@@ -22,7 +22,8 @@
 // conditions), unconditional.
 //
 // Tests are matched between images by qualified name in the same file (tests of
-// one name pairing by marker state, then in order), then by
+// one name pairing by body and marker state, then by body, then by marker
+// state, then in order), then by
 // a bare name unique in the file on both sides, then by a bare name unique
 // across the range on both sides. Then, numbered as in the P8a design, whose
 // rule 4 (shadowed tests) test-integrity.mjs checks:
@@ -44,12 +45,14 @@
 //    remaining skip or focus marker is excused by a remaining pre marker of
 //    its kind, at least as strong, on a gone test in the same file (a
 //    retitle), when that file's new tests run at least as often as its gone
-//    ones. What is left is an error, or a warning for todo. Paired
+//    ones. What is left is an error, or a warning for todo and for a
+//    conditional skip in a pytest fixture that is not autouse. Paired
 //    conditional markers get rule 5's input check too. A marker that
 //    carries `existing` (a gate or an expected failure) stays out of this
 //    rule: it counts only through rules 1 and 2. So does a conditional skip
 //    or run gate that covers only new tests, unless the file loses a test
-//    that ran (a retitle).
+//    that ran (a retitle) or a covered test holds a base test's body that
+//    the head no longer keeps under that test.
 // Collection: a test gone from its file whose function is still there under a
 //    name the runner does not collect, or without its test annotation, is an
 //    error (`test not collected`) and is not gone. A collection opt-out
@@ -360,13 +363,18 @@ export function compare(files) {
   };
 
   // Matching, step 1: same file, same qualified name. Tests of one name pair
-  // by their marker state first, then in order, so deleting the first of two
-  // same-titled tests, or swapping them, when one is skipped, reads as no
-  // skip added (F10, E7).
+  // by their body and marker state, then by their body alone, then by their
+  // marker state, then in order: deleting the first of two same-titled
+  // tests, or swapping them, when one is skipped, reads as no skip added
+  // (F10, E7), while a body that reappears under a new marker beside a
+  // hollow twin, or a skip moved from one body to the other, is that test
+  // gaining the marker.
   const state = (img, t) => KINDS.map((kind) => {
     const status = img.status(t, kind);
     return status.rank + ":" + [...status.conditions].sort().join("\u0001");
   }).join("\u0000");
+  const body = (img, t) => img.m.decls[t].body || "";
+  const SAME_TITLE_KEYS = [(img, t) => body(img, t) + "\u0002" + state(img, t), body, state];
   images.forEach((image, f) => {
     if (!image.pre || !image.post) return;
     const byQname = new Map();
@@ -380,14 +388,18 @@ export function compare(files) {
       if (preList.length === 1 && postList.length === 1) { pairOf.set(preList[0], postList[0]); continue; }
       // Queues are read from a cursor: shift() is linear, and a file may hold
       // many tests of one name.
-      const byState = new Map();
-      for (const t of postList) push(byState, state(image.post, t), t);
       const taken = new Set();
-      const waiting = [];
-      for (const t of preList) {
-        const queue = byState.get(state(image.pre, t));
-        const next = queue ? queue.next || 0 : 0;
-        if (queue && next < queue.length) { queue.next = next + 1; pairOf.set(t, queue[next]); taken.add(queue[next]); } else waiting.push(t);
+      let waiting = preList;
+      for (const keyOf of SAME_TITLE_KEYS) {
+        const byKey = new Map();
+        for (const t of postList) if (!taken.has(t)) push(byKey, keyOf(image.post, t), t);
+        const next = [];
+        for (const t of waiting) {
+          const queue = byKey.get(keyOf(image.pre, t));
+          const at = queue ? queue.next || 0 : 0;
+          if (queue && at < queue.length) { queue.next = at + 1; pairOf.set(t, queue[at]); taken.add(queue[at]); } else next.push(t);
+        }
+        waiting = next;
       }
       let k = 0;
       for (const t of waiting) {
@@ -478,7 +490,19 @@ export function compare(files) {
   // the alias's uses: when every use of its kind and condition is such a
   // gate, so is the binding. A gated new test that may be a gone test
   // retitled is not exempt: the file's new tests that run unmarked must
-  // answer every gone test that ran, unmarked or conditionally.
+  // answer every gone test that ran, unmarked or conditionally. Nor is a
+  // gate on a new test whose body is that of a test the base held, in any
+  // file, when that test is gone or kept with another body: an existing test
+  // that moved under the gate, a hollow twin or decoy left in its place.
+  const movedBodies = new Set();
+  images.forEach((image, f) => {
+    if (!image.pre) return;
+    for (const t of image.pre.tests) {
+      const was = image.pre.m.decls[t].body;
+      const now = partner.pre[f].get(t);
+      if (was && !(now && images[now.file].post.m.decls[now.test].body === was)) movedBodies.add(was);
+    }
+  });
   const gateOnNew = images.map((image, f) => {
     const out = new Set();
     const img = image.post;
@@ -493,12 +517,18 @@ export function compare(files) {
       if (ran("post", [NONE]) < ran("pre", [NONE, CONDITIONAL])) return out;
     }
     const { coverGone: coverNew, coverMatched, coverUnnamed } = reach[f].post;
+    const coverMoved = new Set();
+    for (const t of img.tests) {
+      if (!partner.post[f].has(t) && movedBodies.has(img.m.decls[t].body)) for (const key of img.keysOf(t)) coverMoved.add(key);
+    }
     const uses = new Map();
     img.m.markers.forEach((marker, i) => {
       if (marker.kind !== "skip" || !marker.conditional) return;
       const owner = img.owners[i];
       if (owner === null) return;
-      const only = coverNew.has(owner) && !coverMatched.has(owner) && !coverUnnamed.has(owner);
+      // In a file added whole, a test titled at run time is new too.
+      const fresh = image.pre ? coverNew.has(owner) && !coverUnnamed.has(owner) : coverNew.has(owner) || coverUnnamed.has(owner);
+      const only = fresh && !coverMatched.has(owner) && !coverMoved.has(owner);
       if (only) out.add(i);
       const key = marker.condition || "";
       uses.set(key, (uses.has(key) ? uses.get(key) : true) && only);
@@ -698,7 +728,15 @@ export function compare(files) {
     };
     return keep(it, takeByRank(it, (rank) => fileKind.get(key + "\0" + rank), onGone));
   });
-  for (const it of left) pooled.push(added(it));
+  // A conditional skip in a pytest fixture that is not autouse reaches only
+  // the tests that request it, which may live in other files: a warning.
+  for (const it of left) {
+    const owner = images[it.file].post.owners[it.i];
+    const decl = typeof owner === "number" ? images[it.file].post.m.decls[owner] : null;
+    if (it.kind === "skip" && it.rank === CONDITIONAL && decl && decl.fixture) {
+      pooled.push({ file: it.file, level: "warning", rule: RULE.skip, line: it.marker.line, message: LABEL.skip + " in fixture " + decl.name + ": " + it.marker.text });
+    } else pooled.push(added(it));
+  }
   findings.push(...pooled);
 
   // Rule 5 for paired markers that cover no matched test, such as a skip in

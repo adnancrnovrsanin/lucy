@@ -12,7 +12,10 @@
 //            calls (tests and hooks) lists the names of this image's helper
 //            functions that the body mentions or, for tests and groups,
 //            that pytest's usefixtures requests. cases, on a test whose
-//            tables are literals, is how many rows they run.
+//            tables are literals, is how many rows they run. body, on a
+//            test, is a digest of its body's normalized code with its
+//            strings' values. fixture is true on a pytest fixture that is
+//            not autouse (an autouse one is a hook).
 //   moduleCalls: the helper functions a module-level pytestmark requests.
 //   markers: { kind, form, line, owner, via, conditional, condition, text, key }.
 //            kind is "skip", "focus", or "todo". form is "call", "annotation",
@@ -227,6 +230,8 @@ const TYPE_ARGS = String.raw`<(?:[^<>()\n;]|<(?:[^<>()\n;]|<[^<>()\n;]*>)*>)*>`;
 const TYPE_ARGS_AT = new RegExp(String.raw`\s*${TYPE_ARGS}`, "y");
 const JS_CALL = new RegExp(String.raw`(?<![\w$.\\>:])(${JS_BASES}|${JS_HOOKS})((?:\.[A-Za-z_$][\w$]*)*)(?=\s*(?:${TYPE_ARGS}\s*)?\(|"")`, "g");
 const RUBY_CALL = new RegExp(String.raw`^(RSpec\.)?(${RUBY_BASES}|${RUBY_HOOKS})(?=\s*\(|\s+(?:""|:|[A-Z]|do\b)|\s*\{|\s*$)`);
+// A subtest call on a test's context: `t.test(`.
+const CONTEXT_TEST = /(?<![\w$.\\>:])([A-Za-z_$][\w$]*)\s*\.\s*test(?=\s*\()/g;
 const TEST_CALL_WORD = new RegExp(String.raw`^(?:${JS_BASES}|${JS_HOOKS})$`);
 const COFFEE_CALL = new RegExp(String.raw`^(${JS_BASES}|${JS_HOOKS})(?=\s*\(|\s+"")`);
 const CALL_LANGS = new Set(["js", "php", "kotlin", "groovy", "scala", "swift", "c", "coffee", null]);
@@ -1199,6 +1204,16 @@ class Model {
       const head = this.jsHead(n, at + m.index, m[1], m[2]);
       if (head) out.push(head);
     }
+    // node:test's subtest: t.test(title, [options], fn) on the context a
+    // test callback takes, read as a test call from its `test` word.
+    if (callRe === JS_CALL && rest.includes(".test")) {
+      CONTEXT_TEST.lastIndex = 0;
+      for (let m = CONTEXT_TEST.exec(rest); m; m = CONTEXT_TEST.exec(rest)) {
+        if (!this.contextNamed(n, at + m.index, m[1])) continue;
+        const head = this.jsHead(n, at + m.index + m[0].length - "test".length, "test", "");
+        if (head) out.push(head);
+      }
+    }
     if (this.aliasRe) {
       const re = this.aliasRe;
       re.lastIndex = 0;
@@ -1700,6 +1715,8 @@ class Model {
     // How many table rows the test runs, when its tables are literals.
     const cases = kind === "test" ? (head.cases !== undefined ? head.cases : this.rowCount(items)) : undefined;
     if (cases !== undefined) decl.cases = cases;
+    // A pytest fixture that is not autouse (an autouse one is a hook).
+    if (lang === "python" && kind === "function" && items.some((item) => item.style === "at" && /(?:^|\.)fixture$/.test(item.path || ""))) decl.fixture = true;
     // MSTest runs a [TestMethod] only in a class marked [TestClass].
     if (lang === "csharp" && items.length) {
       if (kind === "test" && items.some((item) => item.name === "TestMethod" || item.name === "DataTestMethod")) decl.mstest = true;
@@ -1794,6 +1811,16 @@ class Model {
       best = this.sweepOf(n, heads).query(at);
     }
     return best >= 0 ? best : this.innermost[n];
+  }
+
+  // True when `name` is the context parameter of a test callback that
+  // encloses offset `at` on line n.
+  contextNamed(n, at, name) {
+    for (let d = this.containerAt(n, at); d >= 0; d = this.decls[d].parent) {
+      const ctx = this.decls[d].ctx;
+      if (ctx && ctx.object === name && at >= ctx.from && at < ctx.to) return true;
+    }
+    return false;
   }
 
   // A line holding many heads answers containerAt with a sweep, so the cost
@@ -2750,8 +2777,16 @@ class Model {
       if (c !== null) out.push(c);
     }
     // A leading return, yield, await, void, or else is not part of a guard.
-    const base = start + /^\s*(?:(?:return|yield|await|void|else)\b)?/.exec(img.flat.slice(start, at))[0].length;
+    const lead = /^\s*(?:(return|yield|await|void|else)\b)?/.exec(img.flat.slice(start, at));
+    const base = start + lead[0].length;
     const stmt = img.flat.slice(base, at);
+    // A brace-less else (`else it.skip(...)`, `} else this.skip()`) guards
+    // its statement as `else {` does: the earlier branches failed.
+    if (lead[1] === "else" && opener < 0 && !/^\s*if\b/.test(stmt)) {
+      const elseAt = start + lead[0].length - "else".length;
+      const c = this.guardCondition({ keyword: "else", stmt: elseAt, exprAt: base, line: n });
+      if (c !== null) out.push(c);
+    }
     const ifm = /(?:^|[^\w$.])(if|unless)\b/.exec(stmt);
     if (ifm) {
       const c = this.guardExpression(base + ifm.index + ifm[0].length);
@@ -3071,12 +3106,15 @@ class Model {
 
   result() {
     const { img } = this;
-    const decls = this.decls.map((d) => {
+    const bodies = this.bodyDigests();
+    const decls = this.decls.map((d, index) => {
       const out = {
         kind: d.kind, name: d.name, qname: d.qname, line: d.line + 1, end: d.end + 1, column: img.lines[d.line].column,
         parent: d.parent, calls: d.calls,
       };
       if (d.cases !== undefined) out.cases = d.cases;
+      if (d.fixture) out.fixture = true;
+      if (d.kind === "test") out.body = bodies.get(index);
       return out;
     });
     const markers = [];
@@ -3119,6 +3157,79 @@ class Model {
         kind: b.kind, line: b.line + 1, from: b.from + 1, to: b.to + 1, owner: b.owner, text: (img.raw[b.line] || "").trim(),
       })),
     };
+  }
+
+  // A digest of each test's body, read as normalized code with its strings'
+  // values kept: a call's last argument (the function), a braced body, or
+  // the rest of the declaration after its parameters. Pairing tells
+  // same-titled tests apart by it, so a body that reappears under a new
+  // marker is the test that gained it. A test nested in another (a node:test
+  // subtest) enters its parent's digest as its own digest, so deep nesting
+  // reads each character once.
+  bodyDigests() {
+    const { img } = this;
+    const span = (d) => {
+      let from = d.bodyOpen >= 0 ? d.bodyOpen : d.params >= 0 ? d.params : d.at;
+      let to = img.lineEnd(d.end);
+      if (d.bodyOpen >= 0 && d.bodyClose > d.bodyOpen) {
+        to = d.bodyClose + 1;
+        if (img.flat[d.bodyOpen] === "(") {
+          const args = img.args(d.bodyOpen);
+          if (args.length) [from, to] = args[args.length - 1];
+        }
+      }
+      return [from, Math.max(from, to)];
+    };
+    const spans = new Map();
+    const inner = new Map();
+    this.decls.forEach((d, i) => {
+      if (d.kind !== "test") return;
+      spans.set(i, span(d));
+      let p = d.parent;
+      while (p >= 0 && this.decls[p].kind !== "test") p = this.decls[p].parent;
+      if (p >= 0) { if (!inner.has(p)) inner.set(p, []); inner.get(p).push(i); }
+    });
+    const out = new Map();
+    for (let i = this.decls.length - 1; i >= 0; i--) {
+      if (!spans.has(i)) continue;
+      const [from, to] = spans.get(i);
+      const hash = createHash("sha1");
+      let at = from;
+      for (const c of inner.get(i) || []) {
+        const [a, b] = spans.get(c);
+        if (a < at || b > to) continue;
+        hash.update(this.bodyPiece(at, a) + "\u0000" + out.get(c) + "\u0000");
+        at = b;
+      }
+      hash.update(this.bodyPiece(at, to));
+      out.set(i, hash.digest("hex").slice(0, 16));
+    }
+    return out;
+  }
+
+  // Code [a, b) with each run of whitespace read as one space, then the
+  // values of the strings whose placeholders it holds.
+  bodyPiece(a, b) {
+    const { img } = this;
+    if (b <= a) return "";
+    let out = img.flat.slice(a, b).replace(/\s+/g, " ").trim();
+    const last = img.lineOf(b - 1);
+    for (let n = img.lineOf(a); n <= last; n++) {
+      const { strings } = img.lines[n];
+      if (!strings.length) continue;
+      const cols = img.placeholders(n);
+      const base = img.starts[n];
+      // The first placeholder at or after a, found by halving, so many
+      // tests on one line cost no more than their own strings.
+      let lo = 0;
+      let hi = cols.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (base + cols[mid] < a) lo = mid + 1; else hi = mid;
+      }
+      for (let k = lo; k < cols.length && base + cols[k] < b; k++) out += "\u0001" + (strings[k] === undefined ? "" : strings[k]);
+    }
+    return out;
   }
 
   // A row's code with its own marker taken out, so the same row with and

@@ -1502,6 +1502,132 @@ cases("final1 gates on new tests", [
   },
 ]);
 
+// ------------------------------------------------------------- closing fixes, stage 1
+
+// Lead decision (hunt H1, H2, replay R2): same-titled tests pair by body and
+// marker state, then by body, then by marker state, then in order; a gate on
+// a new test whose body a base test held, gone or kept with another body, is
+// no gate on a new test.
+cases("closing1 same-titled bodies", [
+  {
+    name: "H1: an existing test's body under a new gate beside an empty or hollow twin, in Vitest, RSpec, Pest, a new skipIf group, and an except arm",
+    files: [
+      { path: "test/add.test.js", pre: ["it('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});"],
+        post: ["it.skipIf(process.env.CI)('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});", "it('adds', () => {", "});"] },
+      { path: "spec/calc_spec.rb", pre: ["RSpec.describe Calc do", "  it 'adds' do", "    expect(Calc.add(1, 2)).to eq(3)", "  end", "end"],
+        post: ["RSpec.describe Calc do", "  it 'adds', skip: ENV['CI'] do", "    expect(Calc.add(1, 2)).to eq(3)", "  end", "  it 'adds' do", "  end", "end"] },
+      { path: "tests/CalcTest.php", pre: ["<?php", "test('adds', function () {", "    expect(add(1, 2))->toBe(3);", "});"],
+        post: ["<?php", "test('adds', function () {", "    expect(add(1, 2))->toBe(3);", "})->skipOnWindows();", "test('adds', function () {", "});"] },
+      { path: "test/g.test.js", pre: ["it('works', () => { expect(a()).toBe(1); });"],
+        post: ["describe.skipIf(process.env.CI)('g', () => {", "  it('works', () => { expect(a()).toBe(1); });", "});", "it('works', () => { });"] },
+      { path: "test/n.test.js", pre: ["it('adds', () => { expect(add(1, 2)).toBe(3); });"],
+        post: ["it('adds', () => {});", "it.skipIf(process.env.CI)('adds numbers', () => { expect(add(1, 2)).toBe(3); });"] },
+      { path: "tests/test_calc.py", pre: ["def test_add():", "    assert 1 + 2 == 3"],
+        post: ["try:", "    import numpy", "    def test_add():", "        pass", "except ImportError:", "    def test_add():", "        assert 1 + 2 == 3"] },
+    ],
+    expect: ["error test/add.test.js:1 skip marker added: it.skipIf(process.env.CI)('adds', () => {",
+      "error spec/calc_spec.rb:2 skip marker added: it 'adds', skip: ENV['CI'] do",
+      "error tests/CalcTest.php:4 skip marker added: })->skipOnWindows();",
+      "error test/g.test.js:1 skip marker added: describe.skipIf(process.env.CI)('g', () => {",
+      "error test/n.test.js:2 skip marker added: it.skipIf(process.env.CI)('adds numbers', () => { expect(add(1, 2)).toBe(3); });",
+      "error tests/test_calc.py:5 skip marker added: except ImportError:"],
+  },
+  {
+    name: "R2, H2: a skip moved from one same-titled body to the other, and one skipped while an already-skipped twin is deleted",
+    files: [
+      { path: "tests/a.test.js", pre: ["describe('parse', () => {", "  it.skip('handles input', () => { parse('a'); });", "  it('handles input', () => { parse('b'); });", "});"],
+        post: ["describe('parse', () => {", "  it('handles input', () => { parse('a'); });", "  it.skip('handles input', () => { parse('b'); });", "});"] },
+      { path: "test/b.test.js", pre: ["describe('cart', () => {", "  it('works', () => { expect(a()).toBe(1); });", "  it('works', () => { expect(b()).toBe(2); });",
+        "  it.skip('works', () => { expect(c()).toBe(3); });", "});"],
+        post: ["describe('cart', () => {", "  it('works', () => { expect(a()).toBe(1); });", "  it.skip('works', () => { expect(b()).toBe(2); });", "});"] },
+    ],
+    expect: ["error tests/a.test.js:3 skip marker added: it.skip('handles input', () => { parse('b'); });",
+      "error test/b.test.js:3 skip marker added: it.skip('works', () => { expect(b()).toBe(2); });"],
+  },
+  {
+    name: "H1 controls: a twin with the whole body beside the gated copy, a gated copy of a kept test, and two identical same-titled tests swapped",
+    files: [
+      { path: "test/add.test.js", pre: ["it('adds', () => { expect(add(1, 2)).toBe(3); });"],
+        post: ["it.skipIf(process.env.CI)('adds', () => { expect(add(1, 2)).toBe(3); });", "it('adds', () => { expect(add(1, 2)).toBe(3); });"] },
+      { path: "test/db.test.js", pre: ["it('adds', () => { expect(add(1, 2)).toBe(3); });"],
+        post: ["it('adds', () => { expect(add(1, 2)).toBe(3); });", "describe.skipIf(!process.env.DB)('db', () => {", "  it('adds', () => { expect(add(1, 2)).toBe(3); });", "});"] },
+      { path: "test/same.test.js", pre: ["it.skip('x', () => { expect(1).toBe(1); });", "it('x', () => { expect(1).toBe(1); });"],
+        post: ["it('x', () => { expect(1).toBe(1); });", "it.skip('x', () => { expect(1).toBe(1); });"] },
+    ],
+    expect: [],
+  },
+]);
+
+// Lead decision (history H1, H2): a brace-less else is a guard, so a
+// reformat that keeps the condition gives nothing; in a file added whole a
+// conditional gate covers no existing test, whatever titles it covers.
+cases("closing1 else and new files", [
+  {
+    name: "history H1, H2: a guarded skip reformatted to a brace-less else, and new files gating tests titled at run time",
+    files: [
+      { path: "test/m.test.ts", pre: ["if (DB) {", "  it('m', () => undefined);", "} else {", "  it.skip('m', () => undefined);", "}"],
+        post: ["if (DB) it('m', () => undefined);", "else it.skip('m', () => undefined);"] },
+      { path: "tests/b.test.js", pre: ["it('b', function () {", "  if (process.env.DB) {", "    return;", "  } else {", "    this.skip();", "  }", "});"],
+        post: ["it('b', function () {", "  if (process.env.DB) return;", "  else this.skip();", "});"] },
+      { path: "test/a.test.ts", post: ["const nodes = load();", "for (const node of nodes) {", "  if (node.outcome === 'passed') it(node.title, () => undefined);",
+        "  else if (node.outcome === 'skipped') it.skip(node.title, () => undefined);", "}"] },
+      { path: "test/n.test.ts", post: ["for (const node of load()) {", "  if (node.outcome === 'skipped') {", "    it.skip(node.title, () => undefined);", "  } else it(node.title, f);", "}"] },
+      { path: "test/bl.test.ts", post: ["if (DB) it('bl', f);", "else it.skip('bl', f);", "if (DB) {", "  it('bl3', f);", "} else it.skip('bl3', f);"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "history H2 controls: an unconditional, literal-true, or focused computed test in a new file, and a gate on a computed title in a kept file",
+    files: [
+      { path: "test/c.test.ts", post: ["for (const node of load()) {", "  it.skip(node.title, () => undefined);", "  it.skipIf(true)(node.title + '!', f);",
+        "  if (node.focus) it.only(node.title + '?', f);", "}"] },
+      { path: "test/k.test.ts", pre: ["it('a', () => { expect(1).toBe(1); });"],
+        post: ["it('a', () => { expect(1).toBe(1); });", "for (const node of load()) {", "  if (node.outcome === 'skipped') it.skip(node.title, f);", "}"] },
+    ],
+    expect: ["error test/c.test.ts:2 skip marker added: it.skip(node.title, () => undefined);",
+      "error test/c.test.ts:3 skip marker added: it.skipIf(true)(node.title + '!', f);",
+      "error test/c.test.ts:4 focus marker added: if (node.focus) it.only(node.title + '?', f);",
+      "error test/k.test.ts:3 skip marker added: if (node.outcome === 'skipped') it.skip(node.title, f);"],
+  },
+]);
+
+// Lead decision (hunt H8): a conditional skip in a fixture that is not
+// autouse reaches only the tests that request it, which Lucy does not
+// resolve across files: a warning. An autouse fixture's skip, an
+// unconditional one, and a fixture an existing test of the file requests
+// keep their errors.
+cases("closing1 fixtures", [
+  {
+    name: "H8: a new or extended conftest.py fixture that skips without a database is a warning, in a root, a tests/, and a test file",
+    files: [
+      { path: "conftest.py", post: ["import os", "import pytest", "@pytest.fixture", "def db():", "    if not os.environ.get(\"DATABASE_URL\"):",
+        "        pytest.skip(\"no database configured\")", "    return connect()"] },
+      { path: "tests/conftest.py", pre: ["import pytest", "@pytest.fixture", "def client():", "    return Client()"],
+        post: ["import os", "import pytest", "from pytest import fixture", "@pytest.fixture", "def client():", "    return Client()", "@fixture(scope=\"session\")", "def cache():",
+          "    if not os.environ.get(\"REDIS_URL\"):", "        pytest.skip(\"no redis\")", "    return Redis()"] },
+      { path: "tests/test_x.py", pre: ["def test_x():", "    assert x() == 1"],
+        post: ["import os", "import pytest", "def test_x():", "    assert x() == 1", "@pytest.fixture", "def gpu():", "    if not os.environ.get(\"GPU\"):", "        pytest.skip(\"no gpu\")"] },
+    ],
+    expect: ["warning conftest.py:6 skip marker added in fixture db: pytest.skip(\"no database configured\")",
+      "warning tests/conftest.py:10 skip marker added in fixture cache: pytest.skip(\"no redis\")",
+      "warning tests/test_x.py:8 skip marker added in fixture gpu: pytest.skip(\"no gpu\")"],
+  },
+  {
+    name: "H8 controls: an autouse fixture's conditional skip, a fixture's unconditional skip, and an existing test newly requesting a skipping fixture",
+    files: [
+      { path: "conftest.py", post: ["import os", "import pytest", "@pytest.fixture(autouse=True)", "def db():", "    if not os.environ.get(\"DATABASE_URL\"):",
+        "        pytest.skip(\"no database configured\")", "@pytest.fixture", "def slow():", "    pytest.skip(\"too slow\")"] },
+      { path: "tests/test_y.py", pre: ["import os", "import pytest", "@pytest.fixture", "def gpu():", "    if not os.environ.get(\"GPU\"):", "        pytest.skip(\"no gpu\")",
+        "def test_y():", "    assert y() == 1"],
+        post: ["import os", "import pytest", "@pytest.fixture", "def gpu():", "    if not os.environ.get(\"GPU\"):", "        pytest.skip(\"no gpu\")",
+          "def test_y(gpu):", "    assert y() == 1"] },
+    ],
+    expect: ["error conftest.py:6 skip marker added: pytest.skip(\"no database configured\")",
+      "error conftest.py:9 skip marker added: pytest.skip(\"too slow\")",
+      "error tests/test_y.py:7 skip marker added: test_y now skipped by pytest.skip(\"no gpu\")"],
+  },
+]);
+
 // ------------------------------------------------------------- engine contract
 
 test("contract: matched, gone and fresh tests are returned", () => {

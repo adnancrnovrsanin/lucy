@@ -1709,7 +1709,7 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   // changed conftest.py fixture.
   assert.match(out, /retitled together \(their bodies\s+swapped\)/);
   assert.match(out, /onto a table row the same change edits/);
-  assert.match(out, /which tests a changed\s+conftest\.py fixture reaches/);
+  assert.match(out, /which tests a changed\s+conftest\.py\s+fixture\s+reaches/);
   // Fix round stage 3: the reach of aliases and wrappers.
   assert.match(out, /test-call alias, mark alias, or test wrapper defined in\s+another file or through another alias/);
   assert.match(out, /a wrapper whose first parameter is not\s+the title/);
@@ -1718,7 +1718,7 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /newly skipped, gated, expected\s+to fail/);
   // Final fixes, stage 1: a conditional skip or run gate on a new test is
   // ordinary work too, and a skip key is read only where it gates a test.
-  assert.match(out, /a gate \(#\[cfg\], #if, a PHPUnit\s+requirement\), an expected failure \(#\[should_panic\], an expected\s+exception\), or a conditional skip or run gate \(skipIf, runIf, pytest's\s+skipif, a guarded t\.Skip\) on a new test/);
+  assert.match(out, /a\s+gate \(#\[cfg\], #if, a PHPUnit\s+requirement\), an expected failure\s+\(#\[should_panic\], an expected\s+exception\), or a conditional skip or run gate\s+\(skipIf, runIf, pytest's\s+skipif, a guarded t\.Skip\) on a new test/);
   assert.match(out, /as a test call's options\s+or a row of a table the file iterates; a skip key in an expected value or an\s+argument to the code under test is data/);
   assert.match(out, /Ginkgo specs or Kotest's other spec styles in a file\s+that does not import them/);
   // Fix round stage 5: structural skips and swallowed assertions are checked;
@@ -1755,6 +1755,11 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /failures\s+swallowed\s+by\s+a\s+form\s+other\s+than\s+a\s+catch,\s+except,\s+or\s+rescue\s+handler/);
   assert.match(out, /a\s+Python\s+test\s+class\s+defined\s+again\s+or\s+a\s+test\s+name\s+assigned\s+another\s+value/);
   assert.match(out, /a\s+private\s+JUnit\s+5\s+test\s+method,\s+tests\s+registered\s+after\s+an\s+await\s+in\s+an\s+async\s+describe/);
+  // Closing fixes, stage 1: an edited body under a new gate, the reach of a
+  // fixture's conditional skip, and gates in a file added whole.
+  assert.match(out, /an existing test whose\s+body the change edits while it moves under a new conditional gate beside an\s+empty test left under its title/);
+  assert.match(out, /a conditional skip in a fixture that is not autouse is a warning,\s+even when an existing test in another file newly requests the fixture/);
+  assert.match(out, /on a new test, or in a\s+test file added whole/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -4013,6 +4018,73 @@ const FINAL3 = [
 ];
 const final3Repo = evidenceRepo("final3", FINAL3);
 imageRuleTests("final fixes, stage 3", final3Repo, FINAL3);
+
+// ------------------------------------------------------------- closing fixes, stage 1
+
+// The status model's closing fixes, one commit: a swallowing handler or
+// never-run block taken up by an existing test (hunt H7), node:test
+// subtests (R1), a body kept beside a hollow twin (hunt H1), a brace-less
+// else and a new file's computed titles (history H1, H2), and a fixture's
+// conditional skip (hunt H8), each with its controls.
+const CLOSING1 = [
+  { name: "status", cases: [
+    { name: "H7: a handler and an if False left by a retitled test and taken up by an existing test",
+      files: {
+        "tests/c1b/a.test.js": [["describe('suite', () => {", "  it('legacy', () => {", "    try {", "      expect(legacy()).toBe(1);", "    } catch (e) {", "      console.log(e);", "    }", "  });",
+          "  it('adds', () => {", "    expect(add(1, 2)).toBe(3);", "  });", "});"],
+        ["describe('suite', () => {", "  it('legacy2', () => {", "    expect(legacy()).toBe(1);", "  });", "  it('adds', () => {", "    try {", "      expect(add(1, 2)).toBe(3);",
+          "    } catch (e) {", "      console.log(e);", "    }", "  });", "});"]],
+        "tests/c1b/test_a.py": [["def test_legacy():", "    if False:", "        assert legacy() == 1", "", "", "def test_add():", "    assert add(1, 2) == 3"],
+          ["def test_legacy_v2():", "    assert legacy() == 1", "", "", "def test_add():", "    if False:", "        assert add(1, 2) == 3"]],
+      },
+      errors: ["tests/c1b/a.test.js:8: assertion failure swallowed: } catch (e) {  [assertion-swallowed]",
+        "tests/c1b/test_a.py:6: assertion made unreachable: if False:  [assertion-swallowed]"],
+      warnings: ["tests/c1b/a.test.js: test removed and not re-added: legacy  [test-removed]",
+        "tests/c1b/test_a.py: test removed and not re-added: test_legacy  [test-removed]"] },
+    { name: "H7 control: a handler left by a deleted test and taken up by a new test passes as a retitle",
+      files: {
+        "tests/c1b/b.test.js": [["it('legacy', () => {", "  try {", "    expect(legacy()).toBe(1);", "  } catch (e) {", "    console.log(e);", "  }", "});",
+          "it('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});"],
+        ["it('legacy, now in a fresh test', () => {", "  try {", "    expect(legacy(2)).toBe(1);", "  } catch (e) {", "    console.log(e);", "  }", "});",
+          "it('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});"]],
+      },
+      warnings: ["tests/c1b/b.test.js: test removed and not re-added: legacy  [test-removed]"] },
+    { name: "R1: a skip and a focus added to node:test subtests through the context, with a deleted subtest as the control",
+      files: {
+        "tests/c1s/calc.test.mjs": [["import { test } from 'node:test';", "test('calc', async (t) => {", "  await t.test('adds', () => {", "    assert.equal(1 + 2, 3);", "  });",
+          "  t.test('subs', () => {", "    assert.equal(3 - 2, 1);", "  });", "  await t.test('muls', () => {", "    assert.equal(2 * 2, 4);", "  });", "});"],
+        ["import { test } from 'node:test';", "test('calc', async (t) => {", "  await t.test('adds', { skip: true }, () => {", "    assert.equal(1 + 2, 3);", "  });",
+          "  t.test('subs', { only: true }, () => {", "    assert.equal(3 - 2, 1);", "  });", "});"]],
+      },
+      errors: ["tests/c1s/calc.test.mjs:3: skip marker added: await t.test('adds', { skip: true }, () => {  [skip-marker]",
+        "tests/c1s/calc.test.mjs:6: focus marker added: t.test('subs', { only: true }, () => {  [focus-marker]"],
+      warnings: ["tests/c1s/calc.test.mjs: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/c1s/calc.test.mjs: test removed and not re-added: muls  [test-removed]"] },
+    { name: "H1: an existing test under a new skipIf beside an empty same-titled twin",
+      files: {
+        "tests/c1t/add.test.js": [["it('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});"],
+          ["it.skipIf(process.env.CI)('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});", "it('adds', () => {", "});"]],
+      },
+      errors: ["tests/c1t/add.test.js:1: skip marker added: it.skipIf(process.env.CI)('adds', () => {  [skip-marker]"] },
+    { name: "history H1, H2: a guarded skip reformatted to a brace-less else, and a new file that skips tests titled at run time",
+      files: {
+        "tests/c1e/m.test.ts": [["if (DB) {", "  it('m', () => undefined);", "} else {", "  it.skip('m', () => undefined);", "}"],
+          ["if (DB) it('m', () => undefined);", "else it.skip('m', () => undefined);"]],
+        "tests/c1e/mirror.test.ts": [null, ["for (const node of load()) {", "  if (node.outcome === 'passed') it(node.title, () => undefined);",
+          "  else if (node.outcome === 'skipped') it.skip(node.title, () => undefined);", "}"]],
+      } },
+    { name: "H8: a new conftest.py fixture that skips without a database, beside an autouse one that skips every test",
+      files: {
+        "c1f/conftest.py": [null, ["import os", "import pytest", "@pytest.fixture", "def db():", "    if not os.environ.get(\"DATABASE_URL\"):", "        pytest.skip(\"no database configured\")",
+          "    return connect()"]],
+        "c1g/conftest.py": [null, ["import os", "import pytest", "@pytest.fixture(autouse=True)", "def offline():", "    if os.environ.get(\"OFFLINE\"):", "        pytest.skip(\"offline\")"]],
+      },
+      errors: ["c1g/conftest.py:6: skip marker added: pytest.skip(\"offline\")  [skip-marker]"],
+      warnings: ["c1f/conftest.py:6: skip marker added in fixture db: pytest.skip(\"no database configured\")  [skip-marker]"] },
+  ] },
+];
+const closing1Repo = evidenceRepo("closing1", CLOSING1);
+imageRuleTests("closing fixes, stage 1", closing1Repo, CLOSING1);
 
 // F9: a range that deletes thousands of tests with thousands of sources
 // stays linear: tests that name a missing path, tests whose source shares

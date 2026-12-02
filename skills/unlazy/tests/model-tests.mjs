@@ -1882,6 +1882,55 @@ cases("final2 hooks", [
   },
 ]);
 
+// ------------------------------------------------------------- closing fixes, stage 1
+
+cases("closing1", [
+  {
+    // R1: t.test(title, [options], fn) on a node:test callback's context is
+    // a subtest; its options' skip, only, and todo keys are its markers.
+    name: "R1: node:test subtests through the context, with and without await, and their options",
+    path: "tests/calc.test.mjs",
+    lines: ["test('calc', async (t) => {", "  await t.test('adds', { skip: true }, () => {", "    assert.equal(1 + 2, 3);", "  });",
+      "  t.test('subs', { only: true }, (t2) => {", "    t2.test('deep', { todo: 'later' }, () => {});", "  });", "  await t.test('muls', () => {});", "});"],
+    decls: ["test calc 1-9", "test calc > adds 2-4", "test calc > subs 5-7", "test calc > subs > deep 6-6", "test calc > muls 8-8"],
+    markers: ["skip/data 2 calc > adds", "focus/data 5 calc > subs", "todo/data 6 calc > subs > deep"],
+  },
+  {
+    name: "R1 controls: .test() on anything but the context is no test",
+    path: "tests/calc.test.mjs",
+    lines: ["test('calc', (t) => {", "  const ok = pattern.test('a', { skip: true });", "  other.test('b', { skip: true }, () => {});", "});",
+      "it('plain', () => {", "  t.test('c', () => {});", "});"],
+    decls: ["test calc 1-4", "test plain 5-7"],
+    markers: [],
+  },
+  {
+    // history H1: a brace-less else on the guarded statement's line is a
+    // guard, as `else {` is, for a test head and for a skip statement.
+    name: "history H1: a brace-less else before a test call or a skip statement carries the earlier branches' negated conditions",
+    path: "test/e.test.ts",
+    lines: ["if (DB) it('m', () => undefined);", "else it.skip('m', () => undefined);", "if (DB) {", "  it('n', f);", "} else it.skip('n', f);",
+      "it('b', function () {", "  if (process.env.DB) return;", "  else this.skip();", "});", "if (DB) {", "  it('o', f);", "} else {", "  it.skip('o', f);", "}"],
+    markers: ["skip/guard 1 m if !(DB)", "skip/call 2 m if !(DB)", "skip/guard 2 m if !(!(DB))", "skip/guard 3 n if !(DB)", "skip/call 5 n if !(DB)",
+      "skip/guard 5 n if !(!(DB))", "skip/statement 8 b if !(process.env.DB)", "skip/guard 10 o if !(DB)", "skip/guard 12 o if !(!(DB))", "skip/call 13 o if !(DB)"],
+  },
+  {
+    name: "H1, R2: a test's body digest ignores its markers and title line and keeps its strings",
+    path: "tests/a.test.js",
+    lines: ["it('a', () => {", "  expect(parse('a')).toBe(1);", "});", "it.skipIf(process.env.CI)('b', () => {", "  expect(parse('a')).toBe(1);", "});",
+      "it('c', () => {", "  expect(parse('b')).toBe(1);", "});", "it.skip('d', () => {", "  expect(parse('a')).toBe(1);", "});"],
+    check(result) {
+      const bodies = result.decls.map((d) => d.body);
+      assert.equal(bodies[0], bodies[1]);
+      assert.equal(bodies[0], bodies[3]);
+      assert.notEqual(bodies[0], bodies[2]);
+      const rb = build("spec/a_spec.rb", ["describe 'g' do", "  it 'a', skip: ENV['CI'] do", "    expect(1).to eq(1)", "  end", "  it 'a' do", "    expect(1).to eq(1)", "  end", "end"]);
+      assert.equal(rb.decls[1].body, rb.decls[2].body);
+      const php = build("tests/ATest.php", ["<?php", "test('a', function () {", "    expect(1)->toBe(1);", "})->skipOnWindows();", "test('a', function () {", "    expect(1)->toBe(1);", "});"]);
+      assert.equal(php.decls[0].body, php.decls[1].body);
+    },
+  },
+]);
+
 // ------------------------------------------------------------- vocabulary
 
 // Every form of today's SKIP_PATTERNS, FOCUS_PATTERNS, and todo patterns, and
