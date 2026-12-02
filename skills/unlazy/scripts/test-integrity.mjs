@@ -87,9 +87,10 @@ a skip key in a Python dict, a PHP array, a C# initializer, or a named
 argument (JS, Go, Ruby, and Rust literals are read, as a test call's options
 or a top-level key of a row of a table the file iterates, when the file reads
 that key: r.skip, c['skip'], c[:skip], a destructured skip, renamed or not
-(skip: skipped), or the row passed as a test's options; a key nested in a
-row's field, a row key no code reads, a skip key in an expected value, and an
-argument to the code under test are data; a key read anywhere in the file
+(skip: skipped) where a pattern stands, or the row passed as a test's
+options; a key nested in a row's field, a row key no code reads, a skip key
+in an expected value, an object in a ternary branch or a default value, and
+an argument to the code under test are data; a key read anywhere in the file
 counts for every row, so a new unrelated read such as opts.skip makes an
 unchanged row's unread skip key a marker), a row key read only in another
 file or through a computed index (c[key]), a JS or Ruby table iterated only
@@ -555,13 +556,16 @@ function imageFiles(entries) {
 const TEST_DIRS = new Set(["test", "tests", "__tests__", "spec"]);
 const isTestDir = (dir) => TEST_DIRS.has(dir.toLowerCase()) || /\.(?:unit|integration|functional|acceptance)?tests?$/i.test(dir);
 // A test basename ends in a source extension, so foo.test.js.disabled and
-// foo_test.go.bak no longer count as tests by name. .cy. is Cypress.
-const SOURCE_EXT = String.raw`(?:[cm]?[jt]sx?|py|go|rb|rs|java|kt|kts|groovy|scala|cs|fs|vb|php|swift|dart|exs?|c|cc|cpp|h|hpp|lua|coffee|vue|svelte|sh|bash|ps1)`;
+// foo_test.go.bak no longer count as tests by name. .cy. is Cypress. The
+// extensions include the other source extensions of covered languages: C++'s
+// .cxx, .hh, and .hxx, CUDA's .cu and .cuh, Cython's .pyx, and zsh
+// (formatter fixes, stage 3). Pester names its files *.Tests.ps1.
+const SOURCE_EXT = String.raw`(?:[cm]?[jt]sx?|py|pyx|go|rb|rs|java|kt|kts|groovy|scala|cs|fs|vb|php|swift|dart|exs?|c|cc|cpp|cxx|cuh?|h|hh|hpp|hxx|lua|coffee|vue|svelte|sh|bash|zsh|ps1)`;
 const TEST_BASENAME = [
   new RegExp(String.raw`\.(?:test|spec|cy)\.` + SOURCE_EXT + "$"),
   new RegExp(String.raw`[-_]test\.` + SOURCE_EXT + "$"),
   new RegExp(String.raw`-tests\.` + SOURCE_EXT + "$"),
-  /^test_[^/]*\.py$/, /_test\.go$/, /(?:Tests?|IT)\.(?:java|kt)$/, /Tests?\.(?:cs|swift)$/, /Test\.php$/, /_spec\.rb$/,
+  /^test_[^/]*\.py$/, /_test\.go$/, /(?:Tests?|IT)\.(?:java|kt)$/, /Tests?\.(?:cs|swift)$/, /Test\.php$/, /_spec\.rb$/, /\.Tests\.ps1$/,
 ];
 // Kotest, Spock, and ScalaTest name their files *Spec, and so do production
 // classes such as src/RetrySpec.kt: the name counts only under a test directory.
@@ -578,7 +582,8 @@ const SUPPORT_FILE = /^(?:conftest\.py|(?:[\w-]+[._-])?[Ss]etup(?:Tests?|[-_]tes
 // A basename that follows a test-file naming convention of any language,
 // whatever its extension (closing fixes, stage 2): *.test.*, *.spec.*,
 // *.cy.*, *_test.*, *-test.*, *_spec.*, *-spec.*, test_*, test-*, test.*,
-// *Test.*, *Tests.*, *Spec.*, *IT.*, *.bats, and Julia's runtests.jl. Rule 1's
+// *Test.*, *Tests.*, *Spec.*, *IT.*, *.bats, Julia's runtests.jl, and
+// Pester's *.Tests.ps1. Rule 1's
 // excuses for files that hold nothing it reads never apply to one. A runner's
 // support file (above) is not test-named. Nor is a file in any format but
 // source (SOURCE_EXT) or a test language outside it (TEST_FORMAT: bats, R,
@@ -586,7 +591,7 @@ const SUPPORT_FILE = /^(?:conftest\.py|(?:[\w-]+[._-])?[Ss]etup(?:Tests?|[-_]tes
 // Objective-C): a test-named image, document, page, schema, or data file
 // under a test directory is a resource (Spring's application-test.yml is a
 // profile, test-image.png a picture; layout fixes, stage 1).
-const TEST_NAMED = /[._-](?:tests?|specs?)\.|^(?:tests?|specs?)[._-]|\.cy\.|(?:^|[a-z0-9_])(?:Tests?|Specs?)\.|[a-z0-9]IT\.|\.bats$|^runtests\./;
+const TEST_NAMED = /[._-](?:tests?|specs?)\.|^(?:tests?|specs?)[._-]|\.cy\.|(?:^|[a-z0-9_])(?:Tests?|Specs?)\.|[a-z0-9]IT\.|\.bats$|^runtests\.|\.Tests\.ps1$/;
 const TEST_FORMAT = /\.(?:bats|[Rr]|jl|mli?|pl|pm|t|hs|clj[cs]?|erl|zig|nim|cr|m|mm)$/;
 const testNamed = (path) => {
   const base = splitPath(path).base;
@@ -655,7 +660,7 @@ const isDotnet = (path) => /^(?:cs|fs|vb)$/.test(extension(path));
 // test_foo.py, foo_test.go, FooTest.java, and foo-tests.mjs all give "foo".
 function testStem(base) {
   const forms = [
-    /^(.+)\.(?:test|spec|cy)\.[^.]+$/, /^(.+)[-_]tests?\.[^.]+$/, /^test_(.+)\.py$/,
+    /^(.+)\.(?:test|spec|cy)\.[^.]+$/, /^(.+)\.Tests\.ps1$/, /^(.+)[-_]tests?\.[^.]+$/, /^test_(.+)\.pyx?$/,
     /^(.+?)(?:Tests?|IT)\.(?:java|kt|cs|php|swift)$/, /^(.+?)Spec\.(?:kt|groovy|scala)$/, /^(.+)_spec\.rb$/,
   ];
   for (const form of forms) {

@@ -102,8 +102,10 @@ export function normalizeCondition(text) {
   return out;
 }
 
-// Split text at top level (outside brackets and strings) by a separator regex.
-function splitTop(text, separator) {
+// Split text at top level (outside brackets and strings) by a sticky
+// separator regex, tried only at a character in `starts`, which holds every
+// character a separator can begin with.
+function splitTop(text, separator, starts) {
   const parts = [];
   let depth = 0;
   let quote = false;
@@ -114,7 +116,7 @@ function splitTop(text, separator) {
     if (c === "\"") { quote = true; continue; }
     if (c === "(" || c === "[" || c === "{") depth++;
     else if (c === ")" || c === "]" || c === "}") depth--;
-    else if (depth === 0) {
+    else if (depth === 0 && starts.includes(c)) {
       separator.lastIndex = i;
       const m = separator.exec(text);
       if (m && m.index === i && (i === 0 || !/[\w$]/.test(text[i - 1]) || !/^\w/.test(m[0]))) {
@@ -176,12 +178,12 @@ const literalOnly = (term) => !(term.match(/[A-Za-z_$][\w$]*/g) || []).some((w) 
 function fold(text, depth = 0) {
   const code = stripParens(text);
   if (depth > 40) return null;
-  const any = splitTop(code, /\|\||or(?![\w$])/y);
+  const any = splitTop(code, /\|\||or(?![\w$])/y, "|o");
   if (any.length > 1) {
     const values = any.map((part) => fold(part, depth + 1));
     return values.includes(true) ? true : values.every((v) => v === false) ? false : null;
   }
-  const all = splitTop(code, /&&|and(?![\w$])/y);
+  const all = splitTop(code, /&&|and(?![\w$])/y, "&a");
   if (all.length > 1) {
     const values = all.map((part) => fold(part, depth + 1));
     return values.includes(false) ? false : values.every((v) => v === true) ? true : null;
@@ -199,11 +201,19 @@ function fold(text, depth = 0) {
   }
   return null;
 }
+// Each distinct condition is classified once (formatter fixes, stage 3): the
+// early returns before many tests give each of them the same joined guard.
+const CLASSIFIED = new Map();
 export function classifyCondition(condition) {
-  const code = String(condition).replace(JSON_STRING, "\"\"");
-  if (literalOnly(code)) return evaluate(code) === false ? "never" : "always";
-  const v = fold(code);
-  return v === true ? "always" : v === false ? "never" : "conditional";
+  const text = String(condition);
+  const known = CLASSIFIED.get(text);
+  if (known !== undefined) return known;
+  const code = text.replace(JSON_STRING, "\"\"");
+  const v = literalOnly(code) ? (evaluate(code) === false ? false : true) : fold(code);
+  const out = v === true ? "always" : v === false ? "never" : "conditional";
+  if (CLASSIFIED.size >= 4096) CLASSIFIED.clear();
+  CLASSIFIED.set(text, out);
+  return out;
 }
 
 const negate = (c) => "!(" + c + ")";
@@ -3287,15 +3297,14 @@ class Model {
     }
     if (!found) found = new RegExp(String.raw`[{,]\s*` + key + String.raw`\s*(?=[,}]|=(?![=>]))`).test(f);
     // A renamed binding (`{ skip: skipped }`, Rust's `skip: ref ignored`)
-    // is a destructuring only where a pattern stands: before `of`, `in`, `=`,
-    // a parameter list's `) =>` or `) {`, a type annotation's `:`, or a
-    // closure's `|`. An object literal passed to a call is not one.
+    // is a destructuring only where a pattern stands (patternAt). An object
+    // literal passed to a call, in a ternary branch, as a default value, or
+    // as an inline type is not one.
     if (!found) {
       const renamed = new RegExp(String.raw`[{,]\s*` + key + String.raw`\s*:\s*(?:(?:ref|mut)\s+)*[A-Za-z_$][\w$]*\s*(?=[,}=])`, "g");
       for (let m = renamed.exec(f); m && !found; m = renamed.exec(f)) {
         const open = this.enclosingBracket(m.index + 1);
-        const close = open >= 0 && f[open] === "{" ? img.partner[open] : -1;
-        if (close > open) found = /^\s*(?:(?:of|in)(?![\w$])|=(?![=>])|\)\s*(?:=>|\{|:)|:|\|(?!\|))/.test(f.slice(close + 1, close + 40));
+        if (open >= 0 && f[open] === "{") found = this.patternAt(open);
       }
     }
     if (!found) {
@@ -3304,6 +3313,52 @@ class Model {
     }
     this.readsMemo.set(key, found);
     return found;
+  }
+
+  // Whether the `{` or `[` at `open` opens a destructuring pattern, told from
+  // a literal by what stands before it (formatter fixes, stage 3): a
+  // declaration's const, let, or var; Rust's let, for, or closure `|` before
+  // a struct pattern's type; the `[` or `,` of an array pattern, or the `:` of
+  // an object pattern, around it; the `(` or `,` of a parameter list, whose
+  // `)` is followed by `=>`, `{`, or a return type's `:`, or of a for head or
+  // Rust's let; or a statement's start or a `(` when an assignment's `=`
+  // follows it, or (after a `(`) a type annotation's `:`, `of`, or `in`. An
+  // object in a ternary branch, after a default value's `=`, as an inline type
+  // after a `:`, or among a call's arguments is a literal.
+  patternAt(open, depth = 0) {
+    const { img } = this;
+    const f = img.flat;
+    const close = img.partner[open];
+    if (depth > 32 || !(close > open)) return false;
+    const follows = (at, re) => re.test(f.slice(at + 1, at + 40));
+    let start = open;
+    let p = this.prevCode(open);
+    if (p >= 0 && /[\w$]/.test(f[p])) {
+      let s = p;
+      while (s > 0 && /[\w$:]/.test(f[s - 1])) s--;
+      const word = f.slice(s, p + 1);
+      if (/^(?:const|let|var)$/.test(word)) return true;
+      // Rust's struct pattern: `Case { .. }`, `&mod::Case { .. }`.
+      if (f[open] !== "{" || !/^(?:[A-Za-z_]\w*::)*[A-Z]\w*$/.test(word)) return false;
+      start = s;
+      p = this.prevCode(s);
+      if (p >= 0 && f[p] === "&") p = this.prevCode(p);
+      if (p >= 0 && /[\w$]/.test(f[p])) return /(?<![\w$])(?:let|for)$/.test(f.slice(Math.max(0, p - 3), p + 1));
+      // A closure's parameter stands before its `|` or type; after the
+      // closing `|` the struct is the closure's value.
+      if (p >= 0 && f[p] === "|" && f[p - 1] !== "|") return follows(close, /^\s*(?:\||:(?!:))/);
+    }
+    if (p < 0 || f[p] === ";" || f[p] === "{" || f[p] === "}") return follows(close, /^\s*=(?![=>])/);
+    const c = f[p];
+    const outer = c === "(" || c === "[" ? p : c === "," || c === ":" ? this.enclosingBracket(start) : -1;
+    if (outer < 0) return false;
+    if (f[outer] === "[") return c !== ":" && this.patternAt(outer, depth + 1);
+    if (f[outer] === "{") return c === ":" && this.patternAt(outer, depth + 1);
+    if (f[outer] !== "(" || c === ":") return false;
+    if (follows(close, /^\s*(?:=(?![=>])|:(?!:)|(?:of|in)(?![\w$]))/)) return true;
+    if (/(?<![\w$])(?:for(?:\s+await)?|let)\s*$/.test(f.slice(Math.max(0, outer - 12), outer))) return true;
+    const end = img.partner[outer];
+    return end > outer && follows(end, /^\s*(?:=>|\{|:(?!:))/);
   }
 
   // Each name a `const`, `let`, or `var` binds to an object literal, with the
@@ -3853,8 +3908,10 @@ function pythonImports(img) {
   const pytestNames = new Set(["pytest"]);
   const unittestNames = new Set(["unittest"]);
   const lines = img.lines;
-  for (let k = 0; k < lines.length; k++) {
-    const code = lines[k].code || "";
+  // Each simple statement of a line counts: an import after a `;`
+  // (`import os; from pytest import skip`) binds like one at the line start
+  // (formatter fixes, stage 3). Strings are blanked, so a `;` is code.
+  for (let k = 0; k < lines.length; k++) for (const code of (lines[k].code || "").split(";")) {
     const from = /^\s*from\s+(pytest|unittest|_pytest\.outcomes)\s+import\s+(.+)$/.exec(code);
     if (from) {
       const parts = [from[2]];

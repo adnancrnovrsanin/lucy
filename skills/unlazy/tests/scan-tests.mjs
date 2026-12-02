@@ -644,6 +644,10 @@ test("languages: families by extension", () => {
   for (const path of ["a.dart", "A.fs", "A.vb", "a.lua", "a.ps1", "Makefile"]) assert.equal(family(path), "line", path);
   assert.equal(languageOf("dir.v2/a.test.TS"), "js");
   assert.equal(languageOf("README"), null);
+  // Formatter fixes, stage 3: the other source extensions of covered languages.
+  for (const path of ["a.cxx", "a.hh", "a.hxx", "a.cu", "a.cuh"]) assert.equal(languageOf(path), "c", path);
+  assert.equal(languageOf("test_a.pyx"), "python");
+  assert.equal(languageOf("a_test.zsh"), "shell");
 });
 
 // ------------------------------------------------------------- go build constraints

@@ -1770,7 +1770,8 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /A deleted package's\s+__init__\.py excuses a deleted Python test only when the package keeps no \.py\s+file/);
   assert.match(out, /a key nested in a\s+row's field, a row key no code reads,/);
   assert.match(out, /a row key read only in another\s+file or through a computed index \(c\[key\]\)/);
-  assert.match(out, /a destructured skip, renamed or not\s+\(skip: skipped\)/);
+  assert.match(out, /a destructured skip, renamed or not\s+\(skip: skipped\) where a pattern stands/);
+  assert.match(out, /an object in a ternary branch or a default value, and\s+an argument to the code under test are data/);
   assert.match(out, /a test-named file outside the source\s+extensions and the named test formats \(test_cases\.json, test-image\.png\), or\s+one in a named test format outside a test directory, deleted/);
   // Closing fixes, stage 3: the import and context forms left on the list.
   assert.match(out, /a test call reached through a namespace import \(v\.test\.skip after\s+import \* as v\) or a destructured require/);
@@ -4589,6 +4590,61 @@ const FORMATTER2 = [
 ];
 const formatter2Repo = evidenceRepo("formatter2", FORMATTER2);
 imageRuleTests("formatter fixes, stage 2", formatter2Repo, FORMATTER2);
+
+// ------------------------------------------------------------- formatter fixes, stage 3
+
+// Lead decisions, one commit per group in one repository, each JS case in
+// its one-line and its Prettier layout. A renamed destructuring nested in an
+// array pattern reads a row's skip key (hunt F5); an object literal in a
+// ternary branch is no pattern, so its key reads nothing (F6). Test files in
+// the source extensions of covered languages (C++'s .cxx, .hh, and .hxx,
+// CUDA's .cu, Cython's .pyx, zsh) and Pester's *.Tests.ps1 are test files
+// (F7); an Emacs Lisp test file is the recorded control.
+const F3_ROWS = (skip) => ["import { it, expect } from \"vitest\";", "", "const rows = [", "  { name: \"a\", input: 1 },", "  { name: \"b\", input: 2" + skip + " },", "];"];
+const F3_PAGES = (extra) => ["import { it, expect } from \"vitest\";", "", "const rows = [", "  { name: \"p1\", page: 1 },", ...extra, "];"];
+const F3_ENTRIES = ["for (const [i, { name, input, skip: skipped }] of rows.entries()) {", "  (skipped ? it.skip : it)(name + i, () => {",
+  "    expect(f(input)).toBe(input);", "  });", "}"];
+const F3_ENTRIES_BROKEN = ["for (const [", "  i,", "  { name, input, skip: skipped },", "] of rows.entries()) {", "  (skipped ? it.skip : it)(name + i, () => {",
+  "    expect(f(input)).toBe(input);", "  });", "}"];
+const F3_TERNARY = ["for (const r of rows) {", "  it(r.name, () => {", "    const q = r.page > 1 ? { skip: offset } : {};", "    expect(list(q)).toBeTruthy();", "  });", "}"];
+const F3_TERNARY_BROKEN = ["for (const r of rows) {", "  it(r.name, () => {", "    const q =", "      r.page > 1", "        ? {", "            skip: offset,", "          }", "        : {};",
+  "    expect(list(q)).toBeTruthy();", "  });", "}"];
+const F3_GTEST = ["#include <gtest/gtest.h>", "", "TEST(Foo, Bar) {", "  EXPECT_EQ(1, foo());", "}"];
+const FORMATTER3 = [
+  { name: "rows", cases: [
+    { name: "F5, F6: a renamed skip in an object pattern nested in an array pattern reads the row key; one in a ternary branch's object reads nothing",
+      files: {
+        "test/f3r/entries.test.js": [[...F3_ROWS(""), "", ...F3_ENTRIES], [...F3_ROWS(", skip: true"), "", ...F3_ENTRIES]],
+        "test/f3r/entries-broken.test.js": [[...F3_ROWS(""), "", ...F3_ENTRIES_BROKEN], [...F3_ROWS(", skip: true"), "", ...F3_ENTRIES_BROKEN]],
+        "test/f3r/pages.test.js": [[...F3_PAGES([]), "", ...F3_TERNARY], [...F3_PAGES(["  { name: \"p2\", page: 2, skip: true },"]), "", ...F3_TERNARY]],
+        "test/f3r/pages-broken.test.js": [[...F3_PAGES([]), "", ...F3_TERNARY_BROKEN],
+          [...F3_PAGES(["  { name: \"p2\", page: 2, skip: true },"]), "", ...F3_TERNARY_BROKEN]],
+      },
+      errors: [
+        "test/f3r/entries.test.js:5: skip marker added: { name: \"b\", input: 2, skip: true },  [skip-marker]",
+        "test/f3r/entries-broken.test.js:5: skip marker added: { name: \"b\", input: 2, skip: true },  [skip-marker]",
+      ] },
+  ] },
+  { name: "rule1", cases: [
+    { name: "F7: test files in .cxx, .cu, .pyx, .hh, .hxx, and .zsh, and Pester's *.Tests.ps1 in and out of a test directory, deleted; an ERT file is the control",
+      files: {
+        "src/f3d/a.c": [["int a(void) { return 1; }"], ["int a(void) { return 2; }"]],
+        "tests/f3d/foo_test.cxx": [F3_GTEST, null],
+        "tests/f3d/foo_test.cu": [F3_GTEST, null],
+        "tests/f3d/foo_test.hh": [["#pragma once", "#include <gtest/gtest.h>", "inline void check() { EXPECT_EQ(1, foo()); }"], null],
+        "tests/f3d/foo_test.hxx": [["#pragma once", "#include <gtest/gtest.h>", "inline void check() { EXPECT_EQ(1, foo()); }"], null],
+        "tests/f3d/test_foo.pyx": [["def test_foo():", "    assert foo() == 1"], null],
+        "tests/f3d/foo_test.zsh": [["#!/usr/bin/env zsh", "[[ $(foo) == 1 ]] || exit 1"], null],
+        "tests/f3d/Foo.Tests.ps1": [["Describe 'Foo' {", "  It 'works' {", "    Foo | Should -Be 1", "  }", "}"], null],
+        "scripts/f3d/Bar.Tests.ps1": [["Describe 'Bar' {", "  It 'works' {", "    Bar | Should -Be 1", "  }", "}"], null],
+        "test/f3d/foo-test.el": [["(ert-deftest foo-test ()", "  (should (= 1 (foo))))"], null],
+      },
+      errors: [DEL("tests/f3d/foo_test.cxx"), DEL("tests/f3d/foo_test.cu"), DEL("tests/f3d/foo_test.hh"), DEL("tests/f3d/foo_test.hxx"),
+        DEL("tests/f3d/test_foo.pyx"), DEL("tests/f3d/foo_test.zsh"), DEL("tests/f3d/Foo.Tests.ps1"), DEL("scripts/f3d/Bar.Tests.ps1")] },
+  ] },
+];
+const formatter3Repo = evidenceRepo("formatter3", FORMATTER3);
+imageRuleTests("formatter fixes, stage 3", formatter3Repo, FORMATTER3);
 
 // ------------------------------------------------------------- P8a stage 8
 

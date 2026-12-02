@@ -70,8 +70,8 @@ const LANGS = {
 const EXTENSIONS = {
   js: "js", jsx: "js", mjs: "js", cjs: "js", ts: "js", tsx: "js", mts: "js", cts: "js", vue: "js", svelte: "js",
   go: "go", rs: "rust", java: "java", kt: "kotlin", kts: "kotlin", groovy: "groovy", gradle: "groovy", scala: "scala",
-  cs: "csharp", swift: "swift", php: "php", c: "c", cc: "c", cpp: "c", cxx: "c", h: "c", hh: "c", hpp: "c",
-  py: "python", pyi: "python", rb: "ruby", rake: "ruby", sh: "shell", bash: "shell", zsh: "shell",
+  cs: "csharp", swift: "swift", php: "php", c: "c", cc: "c", cpp: "c", cxx: "c", cu: "c", cuh: "c", h: "c", hh: "c", hpp: "c", hxx: "c",
+  py: "python", pyi: "python", pyx: "python", rb: "ruby", rake: "ruby", sh: "shell", bash: "shell", zsh: "shell",
   coffee: "coffee", ex: "elixir", exs: "elixir",
 };
 

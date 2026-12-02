@@ -2148,32 +2148,27 @@ test("speed: one line of 20,000 nested C# classes, and of 20,000 Ginkgo specs, m
 
 // Fix round stage 5: handlers and never-run blocks are read per line, each
 // from the block structure found once, so nesting them deeply, or one line of
-// many, costs linear time; so do many early returns before many tests.
-test("speed: deeply nested handlers and never-run blocks, and many early returns, model in well under two seconds", () => {
+// many, costs linear time; so do many early returns before many tests. Each
+// input must model within two seconds or, on a busy machine, within twenty
+// times its run on a tenth of the input (formatter fixes, stage 3).
+test("speed: deeply nested handlers and never-run blocks, and many early returns, model in linear time", () => {
   const nested = (open, close, depth) => open.repeat(depth) + close.repeat(depth);
   const pyNest = (depth, head, tail) => {
     const out = ["def test_a():"];
     for (let k = 0; k < depth; k++) out.push(" ".repeat(4 + k) + head, " ".repeat(5 + k) + "assert f() == 1", " ".repeat(4 + k) + tail);
     return out.join("\n") + "\n";
   };
-  for (const [path, text, check] of [
+  for (const [path, make, check, size, small] of [
     // Nested in handler bodies, only the innermost handler swallows.
-    ["tests/a.test.js", "it('a', () => { " + nested("try { expect(f()).toBe(1); } catch (e) { ", "} ", 20000) + "});\n", (r) => r.blocks.length === 1],
-    ["tests/a2.test.js", "it('a2', () => { " + nested("try { expect(f()).toBe(1); ", "} catch (e) {} ", 20000) + "});\n", (r) => r.blocks.length === 20000],
-    ["tests/b.test.js", "it('b', () => {\n" + nested("if (false) {\n", "}\n", 20000) + "});\n", (r) => r.blocks.length === 20000],
-    ["tests/c.test.js", "it('c', () => { " + "try { expect(f()).toBe(1); } catch (e) {} ".repeat(40000) + "});\n", (r) => r.blocks.length === 40000],
-    ["tests/test_d.py", pyNest(3000, "if False:", "pass"), (r) => r.blocks.length === 3000],
-    ["tests/test_e.py", pyNest(3000, "try:", "except AssertionError: pass"), (r) => r.blocks.length === 3000],
-    ["tests/f.test.js", "describe('f', () => {\n" + "  if (x) return;\n".repeat(20000) + "  it('t', () => {});\n".repeat(20000) + "});\n",
-      (r) => r.markers.length === 20000],
-  ]) {
-    const image = scan(text, path);
-    const started = Date.now();
-    const result = model(image, path);
-    const elapsed = Date.now() - started;
-    assert.ok(check(result), path + ": " + result.blocks.length + " blocks, " + result.markers.length + " markers");
-    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
-  }
+    ["tests/a.test.js", (n) => "it('a', () => { " + nested("try { expect(f()).toBe(1); } catch (e) { ", "} ", n) + "});\n", (r) => r.blocks.length === 1, 20000],
+    ["tests/a2.test.js", (n) => "it('a2', () => { " + nested("try { expect(f()).toBe(1); ", "} catch (e) {} ", n) + "});\n", (r, n) => r.blocks.length === n, 20000],
+    ["tests/b.test.js", (n) => "it('b', () => {\n" + nested("if (false) {\n", "}\n", n) + "});\n", (r, n) => r.blocks.length === n, 20000],
+    ["tests/c.test.js", (n) => "it('c', () => { " + "try { expect(f()).toBe(1); } catch (e) {} ".repeat(n) + "});\n", (r, n) => r.blocks.length === n, 40000],
+    ["tests/test_d.py", (n) => pyNest(n, "if False:", "pass"), (r, n) => r.blocks.length === n, 3000, 949],
+    ["tests/test_e.py", (n) => pyNest(n, "try:", "except AssertionError: pass"), (r, n) => r.blocks.length === n, 3000, 949],
+    ["tests/f.test.js", (n) => "describe('f', () => {\n" + "  if (x) return;\n".repeat(n) + "  it('t', () => {});\n".repeat(n) + "});\n",
+      (r, n) => r.markers.length === n, 20000],
+  ]) linearTime(path, modelTime(path, make, check), size, small);
 });
 
 // A test calls a helper by its bare name, or as a method through self, this,
@@ -2709,6 +2704,132 @@ test("speed: one line of 40,000 ifs after statements models in well under two se
     assert.equal(result.blocks.length, count, path);
     assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
   }
+});
+
+// ------------------------------------------------------------- formatter fixes, stage 3
+
+// Hunt F5 and F6 (lead decision): a renamed destructuring reads a row key
+// where a pattern stands, told from a literal by what stands before its `{`:
+// a declaration, an element of an array pattern, a property of an object
+// pattern, a parameter list, or a for head or assignment target. An object
+// in a ternary branch, a default value, or an inline type is a literal.
+const dataMarkers = (result) => result.markers.filter((m) => m.form === "data").map((m) => showMarker(result, m));
+test("formatter3 F5: a renamed destructuring nested in an array pattern reads the row key, in one-line and Prettier layouts", () => {
+  const rows = ["const rows = [{ name: 'a', input: 1 }, { name: 'b', input: 2, skip: true }];"];
+  const body = ["  (skipped ? it.skip : it)(name + i, () => { expect(f(input)).toBe(input); });", "}"];
+  for (const head of [
+    ["for (const [i, { name, input, skip: skipped }] of rows.entries()) {"],
+    ["for (const [", "  i,", "  { name, input, skip: skipped },", "] of rows.entries()) {"],
+    ["for (const [i, { name, input, skip: skipped = false }] of rows.entries()) {"],
+    ["for (const [i, { row: { name, input, skip: skipped } }] of rows.map((row, k) => [k, { row }])) {"],
+    ["for ([i, { name, input, skip: skipped }] of rows.entries()) {"],
+  ]) assert.deepEqual(dataMarkers(build("test/a.test.js", [...rows, ...head, ...body])), ["skip/data 1 none"], head.join(" "));
+  for (const lines of [
+    [...rows, "rows.map((r, k) => [k, r]).forEach(([i, { name, input, skip: skipped }]) => {", ...body.slice(0, 1), "});"],
+    [...rows, "rows.map((r, k) => [k, r]).forEach(", "  ([", "    i,", "    { name, input, skip: skipped },", "  ]) => {", ...body.slice(0, 1), "  },", ");"],
+    [...rows, "for (const pair of rows.entries()) {", "  const [i, { name, input, skip: skipped }] = pair;", ...body],
+    [...rows, "let i, name, input, skipped;", "for (const pair of rows.entries()) {", "  [i, { name, input, skip: skipped }] = pair;", ...body],
+  ]) assert.deepEqual(dataMarkers(build("test/b.test.js", lines)), ["skip/data 1 none"], lines.join(" "));
+  // Rust: a struct pattern in a tuple pattern of a for head.
+  const rs = build("tests/rows.rs", ["#[test]", "fn doubles() {", "    let cases = vec![Case { a: 1, skip: false }, Case { a: 2, skip: true }];",
+    "    for (i, Case { a, skip: ignored }) in cases.into_iter().enumerate() {", "        if ignored { continue; }", "        assert_eq!(double(a), a * 2 + i * 0);", "    }", "}"]);
+  assert.deepEqual(rs.markers.map((m) => showMarker(rs, m)), ["skip/data 3 none"]);
+});
+
+test("formatter3 F6: an object literal in a ternary branch, a default value, or an inline type is no destructuring, in one-line and Prettier layouts", () => {
+  const rows = ["const rows = [{ name: 'p1', page: 1 }, { name: 'p2', page: 2, skip: true }];"];
+  for (const lines of [
+    ["for (const r of rows) it(r.name, () => { const q = r.page > 1 ? { skip: offset } : {}; expect(list(q)).toBeTruthy(); });"],
+    ["for (const r of rows) {", "  it(r.name, () => {", "    const q =", "      r.page > 1", "        ? {", "            skip: offset,", "          }", "        : {};",
+      "    expect(list(q)).toBeTruthy();", "  });", "}"],
+    ["const pick = (r) => (r.page > 1 ? { skip: offset } : { limit: size });", "for (const r of rows) it(r.name, () => { expect(list(pick(r))).toBeTruthy(); });"],
+    ["function list(opts = { skip: none }) { return opts; }", "for (const r of rows) it(r.name, () => { expect(list()).toBeTruthy(); });"],
+    ["function list(", "  opts = {", "    skip: none,", "  },", ") {", "  return opts;", "}", "for (const r of rows) it(r.name, () => { expect(list()).toBeTruthy(); });"],
+    ["const list = (o: { skip: boolean }) => o;", "for (const r of rows) it(r.name, () => { expect(list(r)).toBeTruthy(); });"],
+    ["const list = (", "  o: {", "    skip: boolean;", "  },", ") => o;", "for (const r of rows) it(r.name, () => { expect(list(r)).toBeTruthy(); });"],
+    ["for (const r of rows) it(r.name, () => { expect([{ skip: offset }]).toBeTruthy(); });"],
+    ["for (const r of rows) it(r.name, () => { const o = { a: { skip: offset } }; expect(o).toBeTruthy(); });"],
+    ["for (const r of rows) it(r.name, () => { if (typeof { skip: offset } === 'object') { expect(r).toBeTruthy(); } });"],
+    ["for (const r of rows) it(r.name, () => {", "  [{ skip: offset }].forEach((o) => expect(list(o)).toBeTruthy());", "});"],
+  ]) assert.deepEqual(dataMarkers(build("test/c.test.ts", [...rows, ...lines])), [], lines.join(" "));
+  // A pattern stays one: a parameter with a type annotation, a default, or a
+  // return type, a destructuring assignment, and a Rust closure's parameter.
+  for (const lines of [
+    ["rows.forEach(({ name, page, skip: s }: Row) => { (s ? it.skip : it)(name, () => { expect(page).toBe(1); }); });"],
+    ["function run({ name, page, skip: s } = {}) { (s ? it.skip : it)(name, () => { expect(page).toBe(1); }); }", "rows.forEach(run);"],
+    ["rows.forEach(({ name, page, skip: s }): void => { (s ? it.skip : it)(name, () => { expect(page).toBe(1); }); });"],
+    ["let s;", "for (const r of rows) { ({ skip: s } = r); (s ? it.skip : it)(r.name, () => { expect(r.page).toBe(1); }); }"],
+  ]) assert.deepEqual(dataMarkers(build("test/d.test.ts", [...rows, ...lines])), ["skip/data 1 none"], lines.join(" "));
+  const rs = build("tests/rows.rs", ["#[test]", "fn doubles() {", "    let cases = vec![Case { a: 1, skip: false }, Case { a: 2, skip: true }];",
+    "    cases.iter().for_each(|&Case { a, skip: ignored }| {", "        if !ignored { assert_eq!(double(a), a * 2); }", "    });", "}"]);
+  assert.deepEqual(rs.markers.map((m) => showMarker(rs, m)), ["skip/data 3 none"]);
+  const lit = build("tests/rows.rs", ["#[test]", "fn doubles() {", "    let cases = vec![Case { a: 1, skip: false }, Case { a: 2, skip: true }];",
+    "    for c in cases { let o = Opts { skip: flag }; run(o); assert_eq!(double(c.a), c.a * 2); }",
+    "    let made: Vec<Case> = [true].iter().map(|&flag| Case { a: 1, skip: flag }).collect();", "    assert_eq!(made.len(), 1);", "}",
+    "fn make(flag: bool) -> Case {", "    return Case { a: 1, skip: flag };", "}"]);
+  assert.deepEqual(lit.markers.map((m) => showMarker(lit, m)), []);
+});
+
+// Hunt F8: a from-import after a semicolon binds pytest's skip in binding
+// order like one at the line start; so does an `import pytest as pt` there.
+cases("formatter3", [
+  {
+    name: "F8: a from-import after a semicolon rebinds pytest's skip after a def of the name",
+    path: "tests/test_a.py",
+    lines: ["from pytest import skip", "def skip(m): pass", "import os; from pytest import skip", "", "def test_a():", "    skip(\"x\")", "    assert f() == 1"],
+    markers: ["skip/statement 6 test_a"],
+  },
+  {
+    name: "F8: an aliased import of pytest after a semicolon names its skip and its marks",
+    path: "tests/test_b.py",
+    lines: ["import os; import pytest as pt", "", "@pt.mark.skip(reason=\"x\")", "def test_a():", "    assert f() == 1", "", "def test_b():", "    pt.skip(\"y\")"],
+    markers: ["skip/annotation 3 test_a", "skip/statement 8 test_b"],
+  },
+  {
+    name: "F8 control: a semicolon inside a string or a later statement binds nothing",
+    path: "tests/test_c.py",
+    lines: ["from pytest import skip", "def skip(m): pass", "x = \"; from pytest import skip\"", "", "def test_a():", "    skip(\"x\")", "    assert f() == 1"],
+    markers: [],
+  },
+]);
+
+// Replay V9-1: the model's speed cases scale their budget with a calibration
+// run on a tenth of the input, so load on the machine slows both alike, and a
+// quadratic path, a hundred times slower on the full input, still fails once
+// it takes more than about 56 percent of the full time. The
+// calibration runs before the full input and, when the full input is over its
+// budget, again after it, and the slower of the two counts. A linear model
+// takes about ten times as long on the full input, under any load. `small`
+// is the size that makes a tenth of the input (Python's nested blocks grow
+// their indentation, so a tenth of the text is depth / sqrt(10)).
+const SPEED_BUDGET_MS = 2000;
+const SPEED_RATIO = 20;
+function linearTime(label, measure, size, small = Math.round(size / 10)) {
+  let calibration = measure(small);
+  const elapsed = measure(size);
+  if (elapsed >= SPEED_BUDGET_MS) calibration = Math.max(calibration, measure(small));
+  const ratio = elapsed / Math.max(calibration, 1);
+  assert.ok(elapsed < SPEED_BUDGET_MS || ratio < SPEED_RATIO, label + " took " + elapsed + " ms, budget " + SPEED_BUDGET_MS + " ms, and " +
+    ratio.toFixed(1) + " times the calibration run's " + calibration + " ms on a tenth of the input, budget " + SPEED_RATIO + " times");
+}
+// The model's time on an input made at size n, after its check holds.
+const modelTime = (path, make, check) => (n) => {
+  const image = scan(make(n), path);
+  const started = Date.now();
+  const result = model(image, path);
+  const elapsed = Date.now() - started;
+  assert.ok(check(result, n), path + " at " + n + ": " + result.blocks.length + " blocks, " + result.markers.length + " markers");
+  return elapsed;
+};
+
+test("formatter3 V9-1: the speed budget passes a linear time under load and fails a quadratic one", () => {
+  const times = (full, tenth) => (n) => (n === 20000 ? full : tenth);
+  linearTime("idle", times(1200, 1000), 20000);
+  linearTime("busy, linear", times(2600, 240), 20000);
+  linearTime("busy burst during the full run", (() => { let k = 0; return (n) => (n === 20000 ? 2600 : [40, 240][k++]); })(), 20000);
+  assert.throws(() => linearTime("quadratic", times(2600, 40), 20000), /quadratic took 2600 ms, budget 2000 ms, and 65.0 times the calibration run's 40 ms/);
+  // Three fifths of the full time quadratic: 1,560 ms there, 15.6 on a tenth.
+  assert.throws(() => linearTime("three fifths quadratic", times(2600, 120), 20000), /21.7 times/);
 });
 
 // ------------------------------------------------------------- runner
