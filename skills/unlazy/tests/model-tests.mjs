@@ -2549,6 +2549,97 @@ test("layout2 H8-11: 20,000 options objects beside an iterated row model in well
   assert.ok(Date.now() - started < 2000, "took " + (Date.now() - started) + " ms");
 });
 
+// ------------------------------------------------------------- formatter fixes, stage 1
+
+// Hunt F1, F2, F3, layout LAY-9 (lead decisions): a test's body digest is
+// read from its callback argument, the argument that is a function
+// expression, never from a trailing timeout, options, or retry argument, and
+// only its parameter list and body count, so an arrow and a function with
+// the same block body are the same body. A call with no function argument
+// has a digest of its own.
+test("formatter1 F1-F3, LAY-9: a body digest is read from the callback, not a trailing timeout or options argument, and ignores the callback's head", () => {
+  const result = build("test/a.test.ts", [
+    "test('a', async () => { expect(await load(1)).toBeTruthy(); }, TIMEOUT);",
+    "test('b', async () => { expect(await save(2)).toBeTruthy(); }, TIMEOUT);",
+    "test('c', async () => { expect(await load(1)).toBeTruthy(); });",
+    "test('d', async () => { expect(await load(1)).toBeTruthy(); }, { retry: 2 });",
+    "test('e', { retry: 2 }, async () => { expect(await load(1)).toBeTruthy(); });",
+    "test('f', async function () { expect(await load(1)).toBeTruthy(); }, 10000);",
+    "test('g', function () { expect(await load(1)).toBeTruthy(); });",
+    "test(", "  'h',", "  async () => {", "    expect(await load(1)).toBeTruthy();", "  },", "  TIMEOUT,", ");",
+    "test('i', loadsUser, TIMEOUT);",
+    "test('j', saves, TIMEOUT);",
+    "test('k', (done) => { expect(await load(1)).toBeTruthy(); });",
+    "test('l', done => { expect(await load(1)).toBeTruthy(); });",
+    "test('m', function (done) { expect(await load(1)).toBeTruthy(); }, 5000);",
+    "test('n', (): void => { expect(await load(1)).toBeTruthy(); });",
+    "test('o', loadsUser);",
+  ]);
+  const body = Object.fromEntries(result.decls.map((d) => [d.name, d.body]));
+  assert.equal(result.decls.length, 15);
+  assert.notEqual(body.a, body.b);
+  for (const name of ["c", "d", "e", "f", "g", "h", "n"]) assert.equal(body[name], body.a, name);
+  assert.notEqual(body.i, body.j);
+  assert.notEqual(body.i, body.a);
+  assert.notEqual(body.o, body.i);
+  assert.equal(body.l, body.k);
+  assert.equal(body.m, body.k);
+  assert.notEqual(body.k, body.a);
+});
+
+test("formatter1 F1-F3: a Go spec's func literal and a Pest closure are callbacks; a Ginkgo entry with no function has a digest of its own", () => {
+  const go = build("calc_test.go", ["package calc", "", "import (", "\t. \"github.com/onsi/ginkgo/v2\"", ")", "",
+    "var _ = Describe(\"calc\", func() {", "\tIt(\"adds\", func() { Expect(Add(1, 2)).To(Equal(3)) }, NodeTimeout(5))", "\tIt(\"subs\", func() { Expect(Sub(2, 1)).To(Equal(1)) }, NodeTimeout(5))",
+    "\tIt(\"adds again\", func() { Expect(Add(1, 2)).To(Equal(3)) })", "})"]);
+  const g = go.decls.filter((d) => d.kind === "test").map((d) => d.body);
+  assert.equal(g.length, 3);
+  assert.notEqual(g[0], g[1]);
+  assert.equal(g[2], g[0]);
+  const php = build("tests/CalcTest.php", ["<?php", "it('adds', function () { expect(add(1, 2))->toBe(3); });", "it('adds too', fn () => expect(add(1, 2))->toBe(3));",
+    "it('adds three', function () { expect(add(1, 2))->toBe(3); });", "it('adds four', static function () use ($a) { expect(add(1, 2))->toBe(3); });"]);
+  const p = php.decls.filter((d) => d.kind === "test").map((d) => d.body);
+  assert.equal(p.length, 4);
+  assert.equal(p[2], p[0]);
+  assert.equal(p[3], p[0]);
+  assert.notEqual(p[1], p[0]);
+});
+
+cases("formatter1", [
+  {
+    // Hunt F4 (lead decision): a brace-less else binds to the nearest
+    // unmatched if, read back by bracket depth, and the brace-less ifs
+    // around that if guard it too.
+    name: "F4: an else binds to the innermost if before it, under the brace-less ifs around that if",
+    path: "test/e.test.js",
+    lines: ["it('a', function () {", "  if (true) if (process.env.DB) connect(); else this.skip();", "});",
+      "it('b', function () {", "  if (1 < 2) if (process.env.DB) connect(); else this.skip();", "});",
+      "it('c', function () {", "  if (false) { x(); } else if (process.env.DB) y(); else this.skip();", "});",
+      "it('d', function () {", "  if (A) if (B) { x(); } else { this.skip(); }", "});",
+      "it('e', function () {", "  if (true) if (process.env.DB) connect();", "  else this.skip();", "});",
+      "it('f', function () {", "  if (false) if (process.env.DB) connect(); else this.skip();", "});"],
+    markers: ["skip/statement 2 a if (true)&&(!(process.env.DB))", "skip/statement 5 b if (1<2)&&(!(process.env.DB))",
+      "skip/statement 8 c if (!(false))&&(!(process.env.DB))", "skip/statement 11 d if (A)&&(!(B))",
+      "skip/statement 15 e if (true)&&(!(process.env.DB))"],
+  },
+  {
+    // Layout LAY-6 (lead decision): a def in a class body never shadows
+    // pytest's skip, whatever the signature layout; a Black-wrapped
+    // signature's closing line belongs to the def, so the body is the def's.
+    name: "LAY-6: a class-body def shadows nothing beside a Black-wrapped test signature",
+    path: "tests/test_s.py",
+    lines: ["from pytest import skip", "", "", "class TestA:", "    def skip(", "        self,", "    ):", "        pass", "",
+      "    def test_a(", "        self,", "    ):", "        skip(\"later\")", "        assert f() == 1", "",
+      "    def test_b(self):", "        skip(\"now\")"],
+    markers: ["skip/statement 13 TestA > test_a", "skip/statement 17 TestA > test_b"],
+  },
+  {
+    name: "LAY-6: a module-level def after a test with a Black-wrapped signature shadows the call in it",
+    path: "tests/test_t.py",
+    lines: ["from pytest import skip", "", "", "def test_a(", "    fixture,", "):", "    skip(\"later\")", "", "", "def skip(reason):", "    print(reason)"],
+    markers: [],
+  },
+]);
+
 // ------------------------------------------------------------- runner
 
 const selected = tests.filter((t) => t.name.includes(filter));

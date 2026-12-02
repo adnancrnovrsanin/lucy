@@ -1684,6 +1684,83 @@ layoutCases("layout1", [
   },
 ]);
 
+// ------------------------------------------------------------- formatter fixes, stage 1
+
+// Lead decisions: a body digest is read from the test's callback, never from
+// a trailing timeout, options, or retry argument, and an arrow and a function
+// with the same block body are the same body (hunt F1, F2, F3, layout LAY-9);
+// a brace-less else binds to the nearest unmatched if (hunt F4). Each case
+// also runs in Prettier's broken-call layout.
+layoutCases("formatter1", [
+  {
+    name: "F1: a test retitled with a shared timeout argument beside a new gated test in another file, and in its own file",
+    files: [
+      { path: "test/user.test.js", pre: ["const TIMEOUT = 30000;", "test('loads user', async () => { expect(await load(1)).toBeTruthy(); }, TIMEOUT);"],
+        post: ["const TIMEOUT = 30000;", "test('loads the user', async () => { expect(await load(1)).toBeTruthy(); }, TIMEOUT);"] },
+      { path: "test/db.test.js", post: ["const TIMEOUT = 30000;", "const itDb = process.env.DB ? test : test.skip;",
+        "itDb('writes a row', async () => { expect(await save(2)).toBeTruthy(); }, TIMEOUT);"] },
+      { path: "test/a.test.js", pre: ["it('reads user', async () => { expect(await read(1)).toBeTruthy(); }, 10000);"],
+        post: ["it('reads the user', async () => { expect(await read(1)).toBeTruthy(); }, 10000);",
+          "it.skipIf(!process.env.DB)('writes user', async () => { expect(await write(2)).toBeTruthy(); }, 10000);"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "F2, LAY-9: a skip moved between same-titled tests ending in a timeout or options argument, and a body moved under a gate with its callback rewritten",
+    files: [
+      { path: "test/t.test.js", pre: ["it('t', async () => { expect(f(1)).toBe(1); }, 10000);", "it.skip('t', async () => { expect(f(2)).toBe(2); }, 10000);"],
+        post: ["it.skip('t', async () => { expect(f(1)).toBe(1); }, 10000);", "it('t', async () => { expect(f(2)).toBe(2); }, 10000);"] },
+      { path: "test/o.test.js", pre: ["it('o', async () => { expect(f(1)).toBe(1); }, { retry: 2 });", "it.skip('o', async () => { expect(f(2)).toBe(2); }, { retry: 2 });"],
+        post: ["it.skip('o', async () => { expect(f(1)).toBe(1); }, { retry: 2 });", "it('o', async () => { expect(f(2)).toBe(2); }, { retry: 2 });"] },
+      { path: "test/w.test.js", pre: ["it('w', function () {", "  expect(parse('a')).toEqual({ a: 1 });", "});"],
+        post: ["it('w', () => {});", "describe.skipIf(!process.env.SLOW)('slow', () => {", "  it('w', () => {", "    expect(parse('a')).toEqual({ a: 1 });", "  });", "});"] },
+    ],
+    expect: ["error test/t.test.js:1 skip marker added: it.skip('t', async () => { expect(f(1)).toBe(1); }, 10000);",
+      "error test/o.test.js:1 skip marker added: it.skip('o', async () => { expect(f(1)).toBe(1); }, { retry: 2 });",
+      "error test/w.test.js:2 skip marker added: describe.skipIf(!process.env.SLOW)('slow', () => {"],
+  },
+  {
+    name: "F4: a dangling else under a literal true if skips an existing test when its own if fails",
+    files: [
+      { path: "test/e.test.js", pre: ["describe('db', function () {", "  it('reads', function () {", "    assert.equal(read(), 1);", "  });", "});"],
+        post: ["describe('db', function () {", "  it('reads', function () {", "    if (true) if (process.env.DB) connect(); else this.skip();", "    assert.equal(read(), 1);", "  });", "});"] },
+    ],
+    expect: ["error test/e.test.js:3 skip marker added: if (true) if (process.env.DB) connect(); else this.skip();"],
+  },
+]);
+
+// Layout LAY-6 (lead decision): a def in a class body never shadows pytest's
+// skip, whatever the signature layout. Each case runs with one-line
+// signatures and with Black's wrapped signature (`def f(`, `self,`, `):`),
+// and must give the same verdict.
+const blackCases = (list) => {
+  const wrap = (rows) => rows && rows.flatMap((row) => {
+    const m = /^(\s*)def (\w+)\((.+)\):$/.exec(row);
+    return m ? [m[1] + "def " + m[2] + "(", ...m[3].split(", ").map((p) => m[1] + "    " + p + ","), m[1] + "):"] : [row];
+  });
+  cases("formatter1", list);
+  for (const c of list) {
+    test("formatter1: " + c.name + " (Black layout)", () => {
+      const files = c.files.map((f) => ({ ...f, pre: wrap(f.pre), post: wrap(f.post) }));
+      assert.notDeepEqual(files, c.files, "the layout changes a file");
+      assert.deepEqual(run(files).map(verdictOf).sort(), c.expect.map(verdictOf).sort());
+    });
+  }
+};
+blackCases([
+  {
+    name: "LAY-6: a skip call added to an existing test beside a new class-body def named skip, and a module-level def after the test",
+    files: [
+      { path: "tests/test_s.py", pre: ["from pytest import skip", "", "", "class TestA:", "    def test_a(self):", "        assert f() == 1"],
+        post: ["from pytest import skip", "", "", "class TestA:", "    def skip(self):", "        pass", "", "    def test_a(self):", "        skip(\"later\")",
+          "        assert f() == 1"] },
+      { path: "tests/test_t.py", pre: ["from pytest import skip", "", "", "def test_b(fixture):", "    assert g(fixture) == 1"],
+        post: ["from pytest import skip", "", "", "def test_b(fixture):", "    skip(\"later\")", "    assert g(fixture) == 1", "", "", "def skip(reason):", "    print(reason)"] },
+    ],
+    expect: ["error tests/test_s.py:9 skip marker added: skip(\"later\")"],
+  },
+]);
+
 // ------------------------------------------------------------- engine contract
 
 test("contract: matched, gone and fresh tests are returned", () => {

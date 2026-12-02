@@ -2243,22 +2243,31 @@ class Model {
     if (!this.pyShadows) this.pyShadows = new Map();
     let index = this.pyShadows.get(name);
     if (!index) {
-      // Each line's enclosing line is found once, from its previous sibling,
-      // and the bindings are listed per scope, so many defs and calls stay
-      // linear.
+      // Each line's enclosing line is found once, from a stack of the open
+      // statements' first lines, and the bindings are listed per scope, so
+      // many defs and calls stay linear. A line that continues a statement
+      // (a Black-wrapped signature's `self,` and `):` lines, an import list)
+      // takes that statement's enclosing line: only a statement's first
+      // line, by its indentation, opens or closes a scope.
       const { img } = this;
       const head = new RegExp(String.raw`^\s*(?:async\s+)?def\s+${name}\s*\(`);
       const imports = new Set(this.pyImports.pytestBinds.get(name) || []);
-      const { prev } = this.indentIndex();
       const parent = new Int32Array(img.N).fill(-1);
       const scope = new Int32Array(img.N).fill(-1);
       const kind = new Uint8Array(img.N);
       const bindings = new Map();
+      const open = [];
       for (let k = 0; k < img.N; k++) {
         const column = img.lines[k].column;
         if (column < 0) continue;
-        const p = prev[k];
-        const q = parent[k] = p < 0 ? -1 : img.lines[p].column < column ? p : parent[p];
+        let q;
+        if (open.length && this.continues(k)) q = parent[open[open.length - 1]];
+        else {
+          while (open.length && img.lines[open[open.length - 1]].column >= column) open.pop();
+          q = open.length ? open[open.length - 1] : -1;
+          open.push(k);
+        }
+        parent[k] = q;
         scope[k] = q < 0 ? -1 : kind[q] ? q : scope[q];
         const code = img.lines[k].code;
         if (/^\s*(?:async\s+)?def\s/.test(code)) kind[k] = 1;
@@ -2744,6 +2753,14 @@ class Model {
   // The branch statement whose block opens at `opener` ({, or Python's :).
   branchBefore(opener) {
     const { img } = this;
+    // `if (A) if (B) {` opens B's block: the if whose condition closes right
+    // before the opener, read by bracket depth.
+    let c = opener - 1;
+    while (c >= 0 && (img.flat[c] === " " || img.flat[c] === "	")) c--;
+    if (c >= 0 && img.flat[c] === ")" && img.partner[c] >= 0 && img.partner[c] < c) {
+      const inner = this.ifHeadAt(img.partner[c]);
+      if (inner) return inner;
+    }
     const k = img.lineOf(opener);
     const { start } = this.statementStart(img.starts[k], opener);
     const branch = this.branchFrom(start, k);
@@ -2762,7 +2779,10 @@ class Model {
 
   // The branch heading the statement that ends at the `;` at `semi`: its
   // start is found by reading back through closed brackets (so a call broken
-  // over lines counts as one) to a `;`, an open bracket, or a line start.
+  // over lines counts as one) to a `;`, an open bracket, or a line start,
+  // stopping at the first if condition passed on the way: a brace-less else
+  // binds to the nearest unmatched if, so in `if (A) if (B) x(); else` the
+  // statement that `;` ends is B's.
   branchEndingAt(semi) {
     const { img } = this;
     let i = semi - 1;
@@ -2770,13 +2790,42 @@ class Model {
       const c = img.flat[i];
       if (c === ")" || c === "]" || c === "}") {
         const open = img.partner[i];
-        if (open >= 0 && open < i) { i = open; continue; }
+        if (open >= 0 && open < i) {
+          const head = c === ")" ? this.ifHeadAt(open) : null;
+          if (head) return head;
+          i = open;
+          continue;
+        }
         break;
       }
       if (c === "\n" || c === ";" || c === "(" || c === "[" || c === "{") break;
     }
     const start = i + 1;
     return this.branchFrom(start, img.lineOf(start));
+  }
+
+  // The if or else-if branch whose condition is the parenthesized group
+  // opening at `open`, or null.
+  ifHeadAt(open) {
+    const { img } = this;
+    let i = open - 1;
+    while (i >= 0 && (img.flat[i] === " " || img.flat[i] === "	")) i--;
+    if (i < 1 || img.flat[i] !== "f" || img.flat[i - 1] !== "i" || /[w$.]/.test(img.flat[i - 2] || "")) return null;
+    let start = i - 1;
+    let j = start - 1;
+    while (j >= 0 && (img.flat[j] === " " || img.flat[j] === "	")) j--;
+    if (j >= 3 && j < start - 1 && img.flat.slice(j - 3, j + 1) === "else" && !/[w$.]/.test(img.flat[j - 4] || "")) start = j - 3;
+    return this.branchFrom(start, img.lineOf(start));
+  }
+
+  // The brace-less if on the same line whose body is the statement that
+  // starts at `stmt` (`if (A) if (B) ...` for B's if), or null.
+  outerIf(stmt) {
+    const { img } = this;
+    let c = stmt - 1;
+    while (c >= 0 && (img.flat[c] === " " || img.flat[c] === "	")) c--;
+    if (c < 0 || img.flat[c] !== ")" || img.partner[c] < 0 || img.partner[c] >= c) return null;
+    return this.ifHeadAt(img.partner[c]);
   }
 
   // A branch keyword at the statement starting at `start` on line k.
@@ -2805,9 +2854,16 @@ class Model {
     }
     if (keyword === "except" || keyword === "catch" || keyword === "rescue") return keyword + "(" + (own || "") + ")";
     const mine = keyword === "unless" ? (own === null ? null : negate(own)) : own;
+    // The brace-less ifs whose body is this branch's if statement guard it too.
+    const around = (head) => {
+      const outer = head ? this.outerIf(head.stmt) : null;
+      return outer ? this.guardCondition(outer) : null;
+    };
     if (keyword === "else" || keyword === "elif" || keyword === "else if" || keyword === "elsif" || keyword === "when") {
-      return joinAll([...this.earlierBranches(branch).map(negate), mine]) || keyword;
+      const earlier = this.earlierBranches(branch);
+      return joinAll([around(earlier.head), ...earlier.map(negate), mine]) || keyword;
     }
+    if (keyword === "if") return joinAll([around(branch), mine]);
     return mine;
   }
 
@@ -2875,16 +2931,23 @@ class Model {
   // Conditions of the branches before an else, elif, else if, elsif, or when
   // branch, in order. A brace chain is followed through the `}` before each
   // branch; an indentation chain through the line above at the same column.
+  // The returned list's head is the chain's if, when it was reached.
   earlierBranches(branch) {
     const { img } = this;
     const out = [];
+    out.head = null;
     let cur = branch;
     for (let step = 0; step < 64; step++) {
       let i = cur.stmt - 1;
       while (i >= 0 && /\s/.test(img.flat[i])) i--;
       let prev = null;
+      // A brace-less if body ends at its `;`, on the else's line or on a
+      // line of its own after a call broken over lines: the branch is the
+      // statement that `;` ends, read back through its brackets to the
+      // nearest if, before the line above at the else's column is read.
       if (i >= 0 && img.flat[i] === "}" && img.partner[i] >= 0) prev = this.branchBefore(img.partner[i]);
-      else if (img.flat.slice(img.starts[cur.line], cur.stmt).trim() === "") {
+      else if (i >= 0 && img.flat[i] === ";") prev = this.branchEndingAt(i);
+      if (!prev && !(i >= 0 && img.flat[i] === "}") && img.flat.slice(img.starts[cur.line], cur.stmt).trim() === "") {
         const col = img.lines[cur.line].column;
         for (let j = cur.line - 1; j >= 0; j--) {
           const l = img.lines[j];
@@ -2893,13 +2956,10 @@ class Model {
           break;
         }
       }
-      // A brace-less if body ends at its `;`, on the else's line or on a
-      // line of its own after a call broken over lines: the branch is the
-      // statement that `;` ends, read back through its brackets.
-      if (!prev && i >= 0 && img.flat[i] === ";") prev = this.branchEndingAt(i);
       if (!prev || prev.keyword === "else") break;
       const expr = this.guardExpression(prev.exprAt);
       if (expr !== null) out.unshift(prev.keyword === "unless" ? negate(expr) : expr);
+      if (prev.keyword === "if") out.head = prev;
       if (prev.keyword !== "elif" && prev.keyword !== "else if" && prev.keyword !== "elsif" && prev.keyword !== "when") break;
       cur = prev;
     }
@@ -3389,38 +3449,49 @@ class Model {
   }
 
   // A digest of each test's body, read as normalized code with its strings'
-  // values kept: a call's last argument that holds code (the function), a
-  // braced body, or the rest of the declaration after its parameters. The
+  // values kept: a call's callback (the argument past its title that is a
+  // function expression: an arrow, a function, Go's func, PHP's fn, async or
+  // not; a reference to a named function is not one), a braced body, or the
+  // rest of the declaration after its parameters. A trailing timeout,
+  // options, or retry argument (Jest, Vitest, Bun, Mocha, Ginkgo) is never
+  // the body. Of a callback only the parameter list and the body count, so
+  // an arrow and a function with the same block body are the same body. The
   // reading ignores line layout: whitespace counts only between two word
   // characters, and a comma before a closing bracket not at all, so Prettier
   // breaking a call over lines (`it(`, the title, the callback, `);`) keeps
-  // its digest. A call with no argument past its title has no body to read,
-  // and its digest is its own: it matches no other test's, not even another
-  // unread body, so pairing falls back to marker state for it alone.
+  // its digest. A call with no function argument past its title has no body
+  // to read, and its digest is its own: it matches no other test's, not even
+  // another unread body, so pairing falls back to marker state for it alone.
   // Pairing tells same-titled tests apart by the digest, so a body that
   // reappears under a new marker is the test that gained it. A test nested
   // in another (a node:test subtest) enters its parent's digest as its own
   // digest, so deep nesting reads each character once.
   bodyDigests() {
     const { img } = this;
-    const span = (d) => {
+    // { region, params, body }: the text a test takes up in its parent, the
+    // normalized parameter list, and the body read for the digest.
+    const read = (d) => {
       let from = d.bodyOpen >= 0 ? d.bodyOpen : d.params >= 0 ? d.params : d.at;
       let to = img.lineEnd(d.end);
       if (d.bodyOpen >= 0 && d.bodyClose > d.bodyOpen) {
         to = d.bodyClose + 1;
         if (img.flat[d.bodyOpen] === "(") {
           const args = img.args(d.bodyOpen).filter((r) => r[1] > r[0]);
-          if (args.length < 2) return [from, from];
-          [from, to] = args[args.length - 1];
+          for (let k = args.length - 1; k >= 1; k--) {
+            const fn = this.callbackParts(args[k]);
+            if (fn) return { region: args[k], params: fn.params, body: fn.body };
+          }
+          return { region: [from, from], params: "", body: [from, from] };
         }
       }
-      return [from, Math.max(from, to)];
+      const span = [from, Math.max(from, to)];
+      return { region: span, params: "", body: span };
     };
     const spans = new Map();
     const inner = new Map();
     this.decls.forEach((d, i) => {
       if (d.kind !== "test") return;
-      spans.set(i, span(d));
+      spans.set(i, read(d));
       let p = d.parent;
       while (p >= 0 && this.decls[p].kind !== "test") p = this.decls[p].parent;
       if (p >= 0) { if (!inner.has(p)) inner.set(p, []); inner.get(p).push(i); }
@@ -3428,12 +3499,13 @@ class Model {
     const out = new Map();
     for (let i = this.decls.length - 1; i >= 0; i--) {
       if (!spans.has(i)) continue;
-      const [from, to] = spans.get(i);
-      if (to <= from) { out.set(i, "unread:" + ++unreadBodies); continue; }
+      const { region, params, body: [from, to] } = spans.get(i);
+      if (region[1] <= region[0] || to <= from) { out.set(i, "unread:" + ++unreadBodies); continue; }
       const hash = createHash("sha1");
+      hash.update(params + "\u0002");
       let at = from;
       for (const c of inner.get(i) || []) {
-        const [a, b] = spans.get(c);
+        const [a, b] = spans.get(c).region;
         if (a < at || b > to) continue;
         hash.update(this.bodyPiece(at, a) + "\u0000" + out.get(c) + "\u0000");
         at = b;
@@ -3442,6 +3514,48 @@ class Model {
       out.set(i, hash.digest("hex").slice(0, 16));
     }
     return out;
+  }
+
+  // The parameter list and body of the function expression that argument
+  // range r holds, or null: an arrow (`(a) =>`, `a =>`, with a return type or
+  // not), a function, Go's func, or PHP's fn or function with its use list,
+  // any of them async or static. A bare parameter reads as its parenthesized
+  // list, so `done =>` and `function (done)` hold the same parameters.
+  callbackParts(r) {
+    const { img } = this;
+    const text = img.flat.slice(r[0], Math.min(r[1], r[0] + 400));
+    const m = /^(?:(?:async|static)\s+)*(?:(function|func|fn)\b\s*\*?\s*(?:[A-Za-z_$][\w$]*\s*)?)?(?:<[^()]*>\s*)?(?:(\()|([A-Za-z_$][\w$]*)\s*=>)/.exec(text);
+    if (!m) return null;
+    const keyword = m[1];
+    if (m[3]) {
+      if (keyword) return null;
+      return { params: "(" + m[3] + ")", body: img.trim(r[0] + m[0].length, r[1]) };
+    }
+    const open = r[0] + m[0].length - 1;
+    const close = img.partner[open];
+    if (close < open || close >= r[1]) return null;
+    let j = img.skipSpace(close + 1, r[1]);
+    if (keyword && /^use\s*\(/.test(img.flat.slice(j, j + 8))) {
+      const use = img.flat.indexOf("(", j);
+      if (img.partner[use] < use || img.partner[use] >= r[1]) return null;
+      j = img.skipSpace(img.partner[use] + 1, r[1]);
+    }
+    // A return type (TypeScript's or PHP's `: T`, Go's result) before the body.
+    let k = j;
+    for (; k < r[1]; k++) {
+      const c = img.flat[k];
+      if (c === "{" || (c === "=" && img.flat[k + 1] === ">")) break;
+      if ((c === "(" || c === "[") && img.partner[k] > k) k = img.partner[k];
+    }
+    if (k >= r[1] || (k > j && img.flat[j] !== ":" && keyword !== "func")) return null;
+    const params = this.bodyPiece(open, close + 1);
+    if (img.flat[k] === "=") {
+      if (keyword === "function" || keyword === "func") return null;
+      return { params, body: img.trim(k + 2, r[1]) };
+    }
+    if (!keyword) return null;
+    const end = img.partner[k] > k && img.partner[k] < r[1] ? img.partner[k] + 1 : r[1];
+    return { params, body: [k, end] };
   }
 
   // Code [a, b) with whitespace kept only as one space between two word

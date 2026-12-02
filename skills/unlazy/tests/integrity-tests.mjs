@@ -4405,6 +4405,50 @@ for (const group of PRETTIER_GROUPS) {
   }
 }
 
+// ------------------------------------------------------------- formatter fixes, stage 1
+
+// Lead decisions, one commit per group in one repository: a body digest is
+// read from the test's callback, not a trailing timeout or options argument
+// (hunt F1, F2), and an arrow and a function with the same block body are
+// the same body (layout LAY-9); a brace-less else binds to the nearest
+// unmatched if (hunt F4); a class-body def never shadows pytest's skip
+// beside a Black-wrapped signature (layout LAY-6).
+const FORMATTER1 = [
+  { name: "bodies", cases: [
+    { name: "F1: a test retitled with a shared TIMEOUT argument beside a new environment-gated test in a new file",
+      files: {
+        "test/f1b/user.test.js": [["const TIMEOUT = 30000;", "test('loads user', async () => {", "  expect(await load(1)).toBeTruthy();", "}, TIMEOUT);"],
+          ["const TIMEOUT = 30000;", "test('loads the user', async () => {", "  expect(await load(1)).toBeTruthy();", "}, TIMEOUT);"]],
+        "test/f1b/db.test.js": [null, ["const TIMEOUT = 30000;", "const itDb = process.env.DB ? test : test.skip;", "itDb('writes a row', async () => {",
+          "  expect(await save(2)).toBeTruthy();", "}, TIMEOUT);"]],
+      },
+      warnings: ["test/f1b/user.test.js: test removed and not re-added: loads user  [test-removed]"] },
+    { name: "F2, LAY-9: a skip moved between same-titled tests with a timeout, and a body moved under a skipIf group with its callback made an arrow",
+      files: {
+        "test/f1b/swap.test.js": [["it('t', async () => {", "  expect(f(1)).toBe(1);", "}, 10000);", "it.skip('t', async () => {", "  expect(f(2)).toBe(2);", "}, 10000);"],
+          ["it.skip('t', async () => {", "  expect(f(1)).toBe(1);", "}, 10000);", "it('t', async () => {", "  expect(f(2)).toBe(2);", "}, 10000);"]],
+        "test/f1b/twin.test.js": [["it('w', function () {", "  expect(parse('a')).toEqual({ a: 1 });", "});"],
+          ["it('w', () => {});", "describe.skipIf(!process.env.SLOW)('slow', () => {", "  it('w', () => {", "    expect(parse('a')).toEqual({ a: 1 });", "  });", "});"]],
+      },
+      errors: ["test/f1b/swap.test.js:1: skip marker added: t now skipped by it.skip('t', async () => {  [skip-marker]",
+        "test/f1b/twin.test.js:2: skip marker added: describe.skipIf(!process.env.SLOW)('slow', () => {  [skip-marker]"] },
+  ] },
+  { name: "guards", cases: [
+    { name: "F4, LAY-6: a dangling else under a literal true if, and a skip call beside a class-body def named skip under a Black-wrapped signature",
+      files: {
+        "test/f1g/else.test.js": [["describe('db', function () {", "  it('reads', function () {", "    assert.equal(read(), 1);", "  });", "});"],
+          ["describe('db', function () {", "  it('reads', function () {", "    if (true) if (process.env.DB) connect(); else this.skip();", "    assert.equal(read(), 1);", "  });", "});"]],
+        "tests/f1g/test_shadow.py": [["from pytest import skip", "", "", "class TestA:", "    def test_a(", "        self,", "    ):", "        assert f() == 1"],
+          ["from pytest import skip", "", "", "class TestA:", "    def skip(self):", "        pass", "", "    def test_a(", "        self,", "    ):", "        skip(\"later\")",
+            "        assert f() == 1"]],
+      },
+      errors: ["test/f1g/else.test.js:3: skip marker added: if (true) if (process.env.DB) connect(); else this.skip();  [skip-marker]",
+        "tests/f1g/test_shadow.py:11: skip marker added: skip(\"later\")  [skip-marker]"] },
+  ] },
+];
+const formatter1Repo = evidenceRepo("formatter1", FORMATTER1);
+imageRuleTests("formatter fixes, stage 1", formatter1Repo, FORMATTER1);
+
 // ------------------------------------------------------------- P8a stage 8
 
 // Performance: a codemod over 2,000 test files of about 50 KB each, in five
