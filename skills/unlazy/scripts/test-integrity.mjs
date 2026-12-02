@@ -95,8 +95,12 @@ helper in another file or called through an object other than self, this,
 cls, $this, or a Go test's receiver, or a fixture in an unchanged
 conftest.py, a test-call alias, mark alias, or test wrapper defined in
 another file or through another alias, a wrapper whose first parameter is not
-the title, skip conditions whose inputs are imported from another file,
-tests named at run time (.each titles built from data, computed names),
+the title, a test call reached through a namespace import (v.test.skip after
+import * as v) or a destructured require (const { test: check } =
+require('vitest')), type arguments written after a space (it <T>(...)), a
+helper that destructures the test context a test passes it ({ skip }), skip
+conditions whose inputs are imported from another file, tests named at run
+time (.each titles built from data, computed names),
 tag-based deselection (a test gaining a tag a harness setting already
 excludes), a skip carried between two tests retitled together (their bodies
 swapped) or onto a table row the same change edits, an existing test whose
@@ -114,9 +118,10 @@ than in the test's own body, failures swallowed by a form other than a
 catch, except, or rescue handler (contextlib.suppress,
 pytest.raises(Exception), runCatching, catch_unwind, a return in finally,
 the else of a literal true), an if whose condition is an empty string (falsy
-in JS and Python, truthy in Ruby), a handler or never-run block left by a
-deleted test and taken up by a new test in its file (read as a retitle),
-marks a test class inherits from a base class, a Python test class defined
+in JS and Python, truthy in Ruby) or compares anything but two whole number
+literals (if 1.5 > 2, if MAX < 0), pytest's skip rebound other than by a def
+of the same name, a handler or never-run block left by a deleted test and
+taken up by a new test in its file (read as a retitle), marks a test class inherits from a base class, a Python test class defined
 again or a test name assigned another value later in its module, runner rules
 that drop a test: a private JUnit 5 test method, tests registered after an
 await in an async describe, rows of a table read from a name or of a
@@ -1001,8 +1006,16 @@ function blockFacts(scanned, result) {
   // Assertions up to each line, counted once, so nested blocks cost no more.
   const upTo = new Int32Array(scanned.lines.length + 1);
   scanned.lines.forEach((line, k) => { upTo[k + 1] = upTo[k] + (line.code ? assertionKeys(liveText(line.code), scanned.language).length : 0); });
+  const keysIn = (line, from, to) => {
+    const code = scanned.lines[line - 1].code || "";
+    return assertionKeys(liveText(code.slice(from, to)), scanned.language).length;
+  };
   for (const block of result.blocks) {
-    const count = upTo[block.to] - upTo[block.from - 1];
+    // A never-run block in a brace language counts its first and last lines
+    // only from its if to the end of its body: an else after the body runs.
+    const count = block.fromCol === undefined ? upTo[block.to] - upTo[block.from - 1]
+      : block.from === block.to ? keysIn(block.from, block.fromCol, block.toCol)
+        : keysIn(block.from, block.fromCol) + upTo[block.to - 1] - upTo[block.from] + keysIn(block.to, 0, block.toCol);
     if (!count) continue;
     const key = (result.decls[block.owner].name || "?") + "\0" + block.kind;
     out.push({ kind: block.kind, line: block.line, text: block.text, key, count });
@@ -1145,9 +1158,16 @@ function pythonImports(scanned) {
     const code = rows[k].code || "";
     const from = /^\s*from\s+(\.*[\w.]*)\s+import\s+(.*)$/.exec(code);
     if (from) {
-      let names = from[2];
-      while (names.includes("(") && !names.includes(")") && k + 1 < rows.length) names += " " + (rows[++k].code || "");
-      const list = names.replace(/[()\\]/g, " ").split(",").map((part) => part.trim().split(/\s+as\s+/)[0].trim()).filter((name) => /^\w+$/.test(name));
+      // The list's lines are collected and joined once, and only each new
+      // line is searched for the closing parenthesis, so a long list stays
+      // linear.
+      const parts = [from[2]];
+      let closed = !from[2].includes("(") || from[2].includes(")");
+      while (!closed && k + 1 < rows.length) {
+        parts.push(rows[++k].code || "");
+        closed = parts[parts.length - 1].includes(")");
+      }
+      const list = parts.join(" ").replace(/[()\\]/g, " ").split(",").map((part) => part.trim().split(/\s+as\s+/)[0].trim()).filter((name) => /^\w+$/.test(name));
       out.push({ module: from[1], names: list });
       continue;
     }

@@ -2332,6 +2332,86 @@ test("closing2 H9: 5,000 rows with a key nested in their want value give no mark
   assert.ok(Date.now() - started < 5000, "took " + (Date.now() - started) + " ms");
 });
 
+// Closing fixes, stage 3: engine bugs in type arguments, reference markers,
+// never-run blocks, shadowed pytest names, and two vocabulary gaps.
+const showCols = (result) => result.blocks.map((b) => b.kind + " " + b.line + ":" + b.fromCol + "-" + b.to + ":" + b.toCol);
+
+cases("closing3", [
+  {
+    name: "H12: type arguments holding a function type, brackets, or an object type with ; keep the test call",
+    path: "tests/calc.test.ts",
+    lines: ["test.skip.each<[number, (x: number) => number]>([[1, (x) => x]])('subs', () => {});", "it.only<{ a: number; b: string }>('typed', () => {});",
+      "test.each<Array<Map<string, (a: number) => void>>>([])('deep', () => {});", "it<Ctx>(", "  'split', () => {});"],
+    check(result) {
+      assert.deepEqual(kindsOf(result), ["test subs", "test typed", "test deep", "test split"]);
+      assert.deepEqual(result.markers.map((m) => showMarker(result, m)), ["skip/call 1 subs", "focus/call 2 typed"]);
+    },
+  },
+  {
+    name: "H13: a skip or only call with type arguments is one marker, a bare reference before < still one",
+    path: "tests/calc.test.ts",
+    lines: ["test.skip<{ a: number }>('subs', () => {});", "test.only<Case>('muls', () => {});", "const pick = test.skip < 3;"],
+    check(result) {
+      assert.deepEqual(result.markers.map((m) => m.kind + " " + m.line + " " + m.form), ["skip 1 call", "focus 2 call", "skip 3 reference"]);
+    },
+  },
+  {
+    name: "H17: a comparison before a parenthesized operand is no test call; type arguments follow the name directly",
+    path: "tests/count.test.js",
+    lines: ["describe('counter', () => {", "  const it2 = it < 3 && test > ('x');", "  const ok = it<b && c>(d);", "  const pair = [it < lo, hi > ('x')];", "  it('counts', () => {});", "});"],
+    check(result) {
+      assert.deepEqual(kindsOf(result), ["group counter", "test counts"]);
+      assert.deepEqual(result.markers, []);
+    },
+  },
+  {
+    name: "H14: a never-run block ends at its body, so an else on its last line is outside it",
+    path: "tests/a.test.js",
+    lines: ["it('a', () => {", "  if (false) console.log('x'); else expect(a()).toBe(1);", "  if (false) {", "    log();", "  } else { expect(b()).toBe(2); }",
+      "  if (false) expect(c()).toBe(3)", "});"],
+    check(result) {
+      assert.deepEqual(showCols(result), ["dead 2:2-2:29", "dead 3:2-5:3", "dead 6:2-6:32"]);
+    },
+  },
+  {
+    name: "H15: a def named like pytest's imported skip shadows it within its scope; a call outside that scope is still a skip",
+    path: "tests/test_a.py",
+    lines: ["from pytest import skip", "", "def test_paging():", "    def skip(items, n):", "        return items[n:]", "    assert skip([1, 2], 1) == [2]", "",
+      "def test_other():", "    skip(\"x\")", "", "class TestX:", "    def skip(self, n):", "        return n", "", "    def test_y(self):", "        skip(\"y\")"],
+    markers: ["skip/statement 9 test_other", "skip/statement 16 TestX > test_y"],
+  },
+  {
+    name: "H15: a module-level def named skip shadows pytest's skip in the whole module",
+    path: "tests/test_b.py",
+    lines: ["from pytest import skip", "", "def skip(items, n):", "    return items[n:]", "", "def test_paging():", "    assert skip([1, 2], 1) == [2]"],
+    markers: [],
+  },
+  {
+    name: "H16: skip imported from _pytest.outcomes is pytest's skip",
+    path: "tests/test_c.py",
+    lines: ["from _pytest.outcomes import skip, xfail as xf", "", "def test_a():", "    skip(\"x\")", "", "def test_b():", "    xf(\"y\")"],
+    markers: ["skip/statement 4 test_a", "skip/statement 7 test_b"],
+  },
+]);
+
+test("closing3 H16: a comparison of two number literals is evaluated", () => {
+  const table = [["1>2", "never"], ["1==2", "never"], ["1 === 2", "never"], ["2<1", "never"], ["2<=1", "never"], ["1!=1", "never"], ["!(1<2)", "never"],
+    ["1<2", "always"], ["1!=2", "always"], ["1==1", "always"], ["2>=2", "always"], ["x>2", "conditional"], ["1>2&&x", "never"], ["1>2||x", "conditional"]];
+  for (const [condition, expected] of table) assert.equal(classifyCondition(condition), expected, condition);
+  const rs = build("tests/calc.rs", ["#[test]", "fn adds() {", "    if 1 > 2 {", "        assert_eq!(add(1, 2), 3);", "    }", "}"]);
+  assert.deepEqual(showBlocks(rs), ["dead 3 3-5 adds"]);
+});
+
+test("closing3 H15: 10,000 defs named like pytest's skip and 10,000 calls of it model in well under two seconds", () => {
+  const lines = ["from pytest import skip"];
+  for (let k = 0; k < 10000; k++) lines.push("def skip(items, n=" + k + "):", "    return items[n:]");
+  for (let k = 0; k < 10000; k++) lines.push("def test_" + k + "():", "    assert skip([1, 2], 1) == [2]");
+  const started = Date.now();
+  const result = build("tests/test_many.py", lines);
+  assert.deepEqual(result.markers, []);
+  assert.ok(Date.now() - started < 2000, "took " + (Date.now() - started) + " ms");
+});
+
 // ------------------------------------------------------------- runner
 
 const selected = tests.filter((t) => t.name.includes(filter));

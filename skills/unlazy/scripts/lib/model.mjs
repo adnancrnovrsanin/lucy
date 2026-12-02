@@ -128,14 +128,25 @@ function splitTop(text, separator) {
 const TRUE_WORDS = new Set(["true", "True", "TRUE", "1"]);
 const FALSE_WORDS = new Set(["false", "False", "FALSE", "0", "null", "nil", "None", "undefined"]);
 
-// Evaluate a condition made only of boolean literals, !, not, &&, ||, and, or,
-// and parentheses. Returns true, false, or null when it is not of that shape.
+// Evaluate a condition made only of boolean literals, comparisons of two whole
+// number literals (`1 > 2`, `1 == 2`), !, not, &&, ||, and, or, and
+// parentheses. Returns true, false, or null when it is not of that shape.
+const COMPARE = {
+  "==": (a, b) => a === b, "===": (a, b) => a === b, "!=": (a, b) => a !== b, "!==": (a, b) => a !== b,
+  "<": (a, b) => a < b, ">": (a, b) => a > b, "<=": (a, b) => a <= b, ">=": (a, b) => a >= b,
+};
 function evaluate(text) {
-  const tokens = text.match(/&&|\|\||[()!]|[A-Za-z_$][\w$]*|\d+|\S/g) || [];
+  const tokens = text.match(/&&|\|\||[=!]==?|[<>]=?|[()!]|[A-Za-z_$][\w$]*|\d+|\S/g) || [];
   let i = 0;
   const peek = () => tokens[i];
+  const number = (t) => t !== undefined && /^\d+$/.test(t);
   function primary() {
     const t = tokens[i++];
+    if (number(t) && COMPARE[peek()] && number(tokens[i + 1])) {
+      const v = COMPARE[tokens[i]](Number(t), Number(tokens[i + 1]));
+      i += 2;
+      return v;
+    }
     if (t === "(") { const v = or(); if (tokens[i++] !== ")") throw 0; return v; }
     if (t === "!" || t === "not") return !primary();
     if (TRUE_WORDS.has(t)) return true;
@@ -225,10 +236,38 @@ const JS_HOOKS = "beforeEach|beforeAll|afterEach|afterAll|before|after|setup|tea
 const RUBY_BASES = "it|specify|example|scenario|describe|context|feature|test|xit|xspecify|xexample|xscenario|xdescribe|xcontext|xfeature|fit|fspecify|fexample|fscenario|fdescribe|fcontext|ffeature";
 const RUBY_HOOKS = "before|after|around|let!?|subject|prepend_before|append_before|prepend_after|append_after";
 // TypeScript type arguments before a call's parentheses (`it.each<Case>(`,
-// `test.for<Array<T>>(`), nested up to three deep.
-const TYPE_ARGS = String.raw`<(?:[^<>()\n;]|<(?:[^<>()\n;]|<[^<>()\n;]*>)*>)*>`;
-const TYPE_ARGS_AT = new RegExp(String.raw`\s*${TYPE_ARGS}`, "y");
-const JS_CALL = new RegExp(String.raw`(?<![\w$.\\>:])(${JS_BASES}|${JS_HOOKS})((?:\.[A-Za-z_$][\w$]*)*)(?=\s*(?:${TYPE_ARGS}\s*)?\(|"")`, "g");
+// `test.for<Array<T>>(`, `test.each<[number, (x: number) => number]>(`):
+// a `<` right after the name, read by typeArgsEnd. A `<` after a space is a
+// comparison (`it < 3 && test > (x)`).
+const JS_CALL = new RegExp(String.raw`(?<![\w$.\\>:])(${JS_BASES}|${JS_HOOKS})((?:\.[A-Za-z_$][\w$]*)*)(?=<|\s*\(|"")`, "g");
+// The end of the type arguments that open with the `<` at text[i], or -1: a
+// bracket-depth scan in which the angle brackets balance and the round,
+// square, and curly ones nest inside them, `=>` closes nothing, and a `;`
+// outside braces, `&&`, `||`, or another `=` ends the reading, so a
+// comparison joined by && is no type arguments. Bounded, so a line of heads
+// stays linear.
+const TYPE_ARGS_LIMIT = 2000;
+function typeArgsEnd(text, i) {
+  if (text[i] !== "<") return -1;
+  const stack = [];
+  let angle = 0;
+  const limit = Math.min(text.length, i + TYPE_ARGS_LIMIT);
+  for (let j = i; j < limit; j++) {
+    const c = text[j];
+    if (c === "<") angle++;
+    else if (c === ">") {
+      if (text[j - 1] === "=") continue;
+      if (--angle === 0) return stack.length ? -1 : j + 1;
+    } else if (c === "(" || c === "[" || c === "{") stack.push(c);
+    else if (c === ")" || c === "]" || c === "}") {
+      if (stack.pop() !== (c === ")" ? "(" : c === "]" ? "[" : "{")) return -1;
+    } else if (c === ";") {
+      if (stack[stack.length - 1] !== "{") return -1;
+    } else if ((c === "&" || c === "|") && text[j + 1] === c) return -1;
+    else if (c === "=" && text[j + 1] !== ">") return -1;
+  }
+  return -1;
+}
 const RUBY_CALL = new RegExp(String.raw`^(RSpec\.)?(${RUBY_BASES}|${RUBY_HOOKS})(?=\s*\(|\s+(?:""|:|[A-Z]|do\b)|\s*\{|\s*$)`);
 // A subtest call on a test's context: `t.test(`.
 const CONTEXT_TEST = /(?<![\w$.\\>:])([A-Za-z_$][\w$]*)\s*\.\s*test(?=\s*\()/g;
@@ -1359,8 +1398,10 @@ class Model {
     }
     if (kind === "hook" && HOOK_CORES.has(core) && chain.length) return null;
     let i = at + base.length + chainText.length;
-    TYPE_ARGS_AT.lastIndex = i;
-    if (TYPE_ARGS_AT.test(img.flat)) i = TYPE_ARGS_AT.lastIndex;
+    if (img.flat[i] === "<") {
+      i = typeArgsEnd(img.flat, i);
+      if (i < 0) return null;
+    }
     let open;
     let curried = false;
     const calls = [];
@@ -1983,7 +2024,7 @@ class Model {
         const block = this.deadBlock(n);
         if (block) {
           const owner = testAt(n, img.starts[n] + line.column);
-          if (owner >= 0) out.push({ kind: "dead", line: n, from: block[0], to: block[1], owner });
+          if (owner >= 0) out.push({ kind: "dead", line: n, from: block[0], to: block[1], owner, fromAt: block[2], toAt: block[3] });
         }
       }
       if (deadOnly || !/\b(?:catch|except|rescue)\b/.test(code)) continue;
@@ -2125,7 +2166,9 @@ class Model {
   }
 
   // The lines [from, to] of an if or unless block on line n whose condition
-  // never holds (`if (false) {`, `if False:`), or null.
+  // never holds (`if (false) {`, `if False:`), or null. A brace language's
+  // block also gives the offsets [fromAt, toAt) of the if and the end of its
+  // body, so an else on the body's last line is outside it.
   deadBlock(n) {
     const { img, lang } = this;
     const branch = this.branchAtLine(n);
@@ -2144,14 +2187,49 @@ class Model {
       // `{` after it on the line, past the condition's own brackets.
       for (; i < end && f[i] !== "{"; i++) if ((f[i] === "(" || f[i] === "[") && img.partner[i] > i) i = img.partner[i];
     }
-    if (f[i] === "{") return img.partner[i] < 0 ? null : [n, img.lineOf(img.partner[i])];
+    if (f[i] === "{") return img.partner[i] < 0 ? null : [n, img.lineOf(img.partner[i]), branch.stmt, img.partner[i] + 1];
     // A body with no braces is the one statement after the condition, up to
     // its `;` or line end outside brackets.
     if (i >= f.length || /[)\]};,]/.test(f[i])) return null;
     const limit = Math.min(f.length, i + 4000);
     let j = i;
     for (; j < limit && f[j] !== ";" && f[j] !== "\n"; j++) if ((f[j] === "(" || f[j] === "[" || f[j] === "{") && img.partner[j] > j) j = img.partner[j];
-    return [n, img.lineOf(j)];
+    return [n, img.lineOf(j), branch.stmt, f[j] === ";" ? j + 1 : j];
+  }
+
+  // Whether a bare call of a name imported from pytest on line n, after
+  // `before` on its line, calls a function the file defines under that name
+  // instead: the def's own head, or a call in the scope a def of that name
+  // sits in (the module, or the function around it). A method of that name
+  // shadows nothing, since a class body is no enclosing scope of its methods.
+  pyShadowed(name, n, before) {
+    if (/(?:^|[^\w.])def\s+$/.test(before)) return true;
+    if (!this.pyShadows) this.pyShadows = new Map();
+    let shadowed = this.pyShadows.get(name);
+    if (!shadowed) {
+      // Each line's enclosing line is found once, from its previous sibling,
+      // and each def's scope is marked through a difference array, so many
+      // defs and calls stay linear.
+      const { img } = this;
+      const head = new RegExp(String.raw`^\s*(?:async\s+)?def\s+${name}\s*\(`);
+      const { prev, end } = this.indentIndex();
+      const parent = new Int32Array(img.N).fill(-1);
+      const delta = new Int32Array(img.N + 1);
+      for (let k = 0; k < img.N; k++) {
+        const column = img.lines[k].column;
+        if (column < 0) continue;
+        const p = prev[k];
+        parent[k] = p < 0 ? -1 : img.lines[p].column < column ? p : parent[p];
+        if (!img.lines[k].code.includes(name) || !head.test(img.lines[k].code)) continue;
+        const scope = parent[k];
+        if (scope < 0) { delta[0]++; delta[img.N]--; }
+        else if (!/^\s*class\b/.test(img.lines[scope].code)) { delta[scope]++; delta[end[scope] + 1]--; }
+      }
+      shadowed = new Uint8Array(img.N);
+      for (let k = 0, sum = 0; k < img.N; k++) { sum += delta[k]; shadowed[k] = sum > 0 ? 1 : 0; }
+      this.pyShadows.set(name, shadowed);
+    }
+    return shadowed[n] === 1;
   }
 
   // Collection opt-outs: a test the runner no longer collects is skipped for
@@ -2265,7 +2343,11 @@ class Model {
         for (let m = rule.re.exec(code); m; m = rule.re.exec(code)) {
           const at = img.starts[n] + m.index + (rule.word ? m[0].search(/(?:skip|pending)$/) : 0);
           if (this.inAnnotation(at)) continue;
+          if (rule.pyFns && !m[0].includes(".") && this.pyShadowed(m[0].slice(0, -1), n, code.slice(0, m.index))) continue;
           if (rule.reference) {
+            // test.skip<T>(...) is a call, read with its head.
+            const after = img.starts[n] + m.index + m[0].length;
+            if (img.flat[after] === "<" && img.flat[img.skipSpace(Math.max(after, typeArgsEnd(img.flat, after)))] === "(") continue;
             this.addMarker({ kind: m[1] === "only" ? "focus" : "skip", form: "reference", line: n, owner: null, at, condition: joinAll(this.sameLineGuards(n, at)) });
             continue;
           }
@@ -3202,6 +3284,7 @@ class Model {
       rows: this.unmarkedRows(rowLines),
       blocks: this.blocks.map((b) => ({
         kind: b.kind, line: b.line + 1, from: b.from + 1, to: b.to + 1, owner: b.owner, text: (img.raw[b.line] || "").trim(),
+        ...(b.fromAt === undefined ? {} : { fromCol: b.fromAt - img.starts[b.from], toCol: b.toAt - img.starts[b.to] }),
       })),
     };
   }
@@ -3484,15 +3567,20 @@ function pythonImports(img) {
   const lines = img.lines;
   for (let k = 0; k < lines.length; k++) {
     const code = lines[k].code || "";
-    const from = /^\s*from\s+(pytest|unittest)\s+import\s+(.+)$/.exec(code);
+    const from = /^\s*from\s+(pytest|unittest|_pytest\.outcomes)\s+import\s+(.+)$/.exec(code);
     if (from) {
-      let names = from[2];
-      for (let j = k + 1; names.includes("(") && !names.includes(")") && j < lines.length && j <= k + 200; j++) names += " " + (lines[j].code || "");
-      for (const part of names.replace(/[()\\]/g, " ").split(",")) {
+      const parts = [from[2]];
+      let closed = !from[2].includes("(") || from[2].includes(")");
+      for (let j = k + 1; !closed && j < lines.length && j <= k + 200; j++) {
+        parts.push(lines[j].code || "");
+        closed = parts[parts.length - 1].includes(")");
+      }
+      for (const part of parts.join(" ").replace(/[()\\]/g, " ").split(",")) {
         const m = /^\s*([A-Za-z_]\w*|\*)(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(part);
         if (!m) continue;
         const local = m[2] || m[1];
         if (from[1] === "unittest") unittest.set(local, m[1]);
+        else if (from[1] === "_pytest.outcomes") { if (PYTEST_FNS.has(m[1])) pytestFns.set(local, m[1]); }
         else if (m[1] === "*") { markNames.add("mark"); for (const w of PYTEST_FNS) pytestFns.set(w, w); }
         else if (m[1] === "mark") markNames.add(local);
         else if (PYTEST_FNS.has(m[1])) pytestFns.set(local, m[1]);

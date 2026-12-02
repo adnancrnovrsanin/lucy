@@ -1749,7 +1749,7 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /a skip key in a\s+Python dict, a PHP array, a C# initializer, or a named\s+argument/);
   // Final fixes, stage 2: the limits of the never-run and retitle rules.
   assert.match(out, /an if whose condition is an empty string \(falsy\s+in JS and Python, truthy in Ruby\)/);
-  assert.match(out, /a handler or never-run block left by a\s+deleted test and taken up by a new test in its file \(read as a retitle\)/);
+  assert.match(out, /a handler or never-run block left by a\s+deleted test and\s+taken up by a new test in its file \(read as a retitle\)/);
   // Final fixes, stage 3: the gaps left on the list.
   assert.match(out, /marks\s+a\s+test\s+class\s+inherits\s+from\s+a\s+base\s+class/);
   assert.match(out, /failures\s+swallowed\s+by\s+a\s+form\s+other\s+than\s+a\s+catch,\s+except,\s+or\s+rescue\s+handler/);
@@ -1768,6 +1768,12 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /a key nested in a row's field, a row key no code reads,/);
   assert.match(out, /a row key read only in another file or through a computed index\s+\(c\[key\]\)/);
   assert.match(out, /a data file named like a test \(test_cases\.json\), or a test-named file in a\s+language outside the source extensions and outside a test directory,\s+deleted/);
+  // Closing fixes, stage 3: the import and context forms left on the list.
+  assert.match(out, /a test call reached through a namespace import \(v\.test\.skip after\s+import \* as v\) or a destructured require/);
+  assert.match(out, /type\s+arguments written after a space \(it <T>\(\.\.\.\)\)/);
+  assert.match(out, /helper that destructures the test context a test passes it \(\{ skip \}\)/);
+  assert.match(out, /or compares anything but two whole number\s+literals/);
+  assert.match(out, /pytest's skip rebound other than by a def\s+of the same name/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -4238,6 +4244,76 @@ test("final fixes, stage 2/speed: F9, 6,000 deleted tests with 6,000 deleted sou
   // The JS tests name no deleted source; the Java and Python ones find
   // theirs, all 4,000 warnings beyond the printed limit.
   assert.match(out, /Review:\n {2}\.\.\. 4000 more not shown\n/, out);
+  assert.ok(elapsed < MASS_BUDGET_MS, "took " + elapsed + " ms, budget " + MASS_BUDGET_MS + " ms");
+});
+
+// ------------------------------------------------------------- closing fixes, stage 3
+
+// Engine bugs and two vocabulary gaps, one commit in one repository.
+const CLOSING3 = [
+  { name: "engine", cases: [
+    { name: "H12: a skip on a table test whose type arguments hold a function type is an error",
+      files: { "test/c3/each.test.ts": [["test('subs', () => {", "  expect(3 - 2).toBe(1);", "});"],
+        ["test.skip.each<[number, (x: number) => number]>([[1, (x) => x]])('subs', () => {", "  expect(3 - 2).toBe(1);", "});"]] },
+      errors: ["test/c3/each.test.ts:1: skip marker added: test.skip.each<[number, (x: number) => number]>([[1, (x) => x]])('subs', () => {  [skip-marker]"] },
+    { name: "H13: a skip with type arguments is reported once",
+      files: { "test/c3/typed.test.ts": [["test('subs', () => {", "  expect(3 - 2).toBe(1);", "});"],
+        ["test.skip<{ a: number }>('subs', () => {", "  expect(3 - 2).toBe(1);", "});"]] },
+      errors: ["test/c3/typed.test.ts:1: skip marker added: test.skip<{ a: number }>('subs', () => {  [skip-marker]"] },
+    { name: "H14: an assertion in the else of a one-line if false runs, in Rust and JS",
+      files: {
+        "tests/c3/calc.rs": [["#[test]", "fn adds() {", "    assert_eq!(1 + 1, 2);", "}"],
+          ["#[test]", "fn adds() {", "    if false { println!(\"never\"); } else { assert_eq!(1 + 1, 2); }", "}"]],
+        "test/c3/else.test.js": [["it('a', () => {", "  expect(a()).toBe(1);", "});"], ["it('a', () => {", "  if (false) console.log('x'); else expect(a()).toBe(1);", "});"]],
+      } },
+    { name: "H15: a local def named like pytest's imported skip is no skip marker",
+      files: { "tests/c3/test_paging.py": [["import pytest", "", "", "def test_a():", "    assert 1 == 1"],
+        ["import pytest", "from pytest import skip", "", "", "def test_a():", "    assert 1 == 1", "", "", "def test_paging():", "    def skip(items, n):",
+          "        return items[n:]", "    assert skip([1, 2], 1) == [2]"]] } },
+    { name: "H16: skip imported from _pytest.outcomes, and a literal comparison that never holds around an assertion, are errors",
+      files: {
+        "tests/c3/test_outcomes.py": [["def test_add():", "    assert 1 + 2 == 3"], ["from _pytest.outcomes import skip", "", "def test_add():", "    skip(\"x\")", "    assert 1 + 2 == 3"]],
+        "tests/c3/cmp.rs": [["#[test]", "fn subs() {", "    assert_eq!(3 - 2, 1);", "}"], ["#[test]", "fn subs() {", "    if 1 > 2 {", "        assert_eq!(3 - 2, 1);", "    }", "}"]],
+      },
+      errors: ["tests/c3/test_outcomes.py:4: skip marker added: skip(\"x\")  [skip-marker]",
+        "tests/c3/cmp.rs:3: assertion made unreachable: if 1 > 2 {  [assertion-swallowed]"] },
+    { name: "H17: a comparison before a parenthesized operand is no titled test call",
+      files: { "test/c3/count.test.js": [["describe('counter', () => {", "  it('counts', () => {", "    expect(count()).toBe(1);", "  });", "});"],
+        ["describe('counter', () => {", "  it('counts', () => {", "    expect(count()).toBe(1);", "  });", "  const it2 = it < 3 && test > ('x');", "});"]] } },
+  ] },
+];
+const closing3Repo = evidenceRepo("closing3", CLOSING3);
+imageRuleTests("closing fixes, stage 3", closing3Repo, CLOSING3);
+
+// H11: a deleted Python test importing 120,000 names in one parenthesized
+// list over as many lines reads its imports in linear time.
+const LONG_IMPORT = 120000;
+const longImport = once(() => {
+  const dir = makeRepo("long-import");
+  const names = Array.from({ length: LONG_IMPORT }, (_, k) => "    NAME_" + k + ",");
+  const test = ["from app.consts import (", ...names, ")", "", "def test_x():", "    assert NAME_1 == 1", ""].join("\n");
+  const chunks = [];
+  const blob = (mark, text) => { const bytes = Buffer.from(text, "utf8"); chunks.push(Buffer.from("blob\nmark :" + mark + "\ndata " + bytes.length + "\n"), bytes, Buffer.from("\n")); };
+  blob(1, test);
+  blob(2, "NAME_1 = 1\n");
+  blob(3, "kept\n");
+  const head = (ref, message, rows, parent) => chunks.push(Buffer.from(["commit " + ref, "committer Integrity Test <integrity@example.invalid> 1700000000 +0000",
+    "data " + message.length, message, ...(parent ? ["from " + parent] : []), ...rows, "", ""].join("\n")));
+  head("refs/heads/main", "base", ["M 100644 :1 tests/test_consts.py", "M 100644 :2 app/consts.py", "M 100644 :3 README.md"], null);
+  head("refs/heads/gone", "delete the test", ["D tests/test_consts.py"], "refs/heads/main");
+  const imported = spawnSync("git", ["fast-import", "--quiet"], { cwd: dir, input: Buffer.concat(chunks) });
+  if (imported.status !== 0) throw new Error("git fast-import failed: " + imported.stderr);
+  return { dir };
+});
+
+test("closing fixes, stage 3/speed: H11, a deleted test importing 120,000 names over as many lines finishes within 15 seconds", () => {
+  const { dir } = longImport();
+  const started = Date.now();
+  const { out, code, last } = range(dir, "main", "gone");
+  const elapsed = Date.now() - started;
+  assert.equal(code, 1, out);
+  assert.equal(last, "INTEGRITY FINDINGS: 1", out);
+  assert.match(out, /ERROR tests\/test_consts\.py: test file deleted/, out);
   assert.ok(elapsed < MASS_BUDGET_MS, "took " + elapsed + " ms, budget " + MASS_BUDGET_MS + " ms");
 });
 
