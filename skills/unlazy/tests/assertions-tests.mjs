@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { scan } from "../scripts/lib/scan.mjs";
-import { assertionFacts, assertionKeys, liveText } from "../scripts/lib/assertions.mjs";
+import { assertionFacts, assertionKeys, inlineSnapshots, liveText } from "../scripts/lib/assertions.mjs";
 
 const filter = process.argv[2] || "";
 const tests = [];
@@ -249,6 +249,54 @@ test("speed: a line of 40,000 postfix assertions or strings stays linear", () =>
   for (let i = 0; i < 20000; i++) py.push("    \"\"\"assert a == " + i + "\"\"\"");
   assert.equal(facts("tests/test_a.py", py).commented.length, 20000);
   assert.ok(Date.now() - start < 5000, "took " + (Date.now() - start) + " ms");
+});
+
+// ------------------------------------------------------------- inline snapshots
+
+const snapshots = (path, rows) => inlineSnapshots(scanned(path, rows)).map((item) => item.n + " " + item.body);
+
+test("inline snapshots: Jest and Vitest matchers with their values, an empty call left out", () => {
+  assert.deepEqual(snapshots("tests/a.test.js", [
+    "it('a', () => {",
+    "  expect(total([1, 2])).toMatchInlineSnapshot(`3`);",
+    "  expect(shape()).toMatchInlineSnapshot(`",
+    "    {",
+    "      \"open\": \"(\",",
+    "    }",
+    "  `);",
+    "  expect(fresh()).toMatchInlineSnapshot();",
+    "  expect(() => boom()).toThrowErrorMatchingInlineSnapshot(`\"boom\"`);",
+    "  expect(x).toMatchInlineSnapshot(``);",
+    "});",
+  ]), ["2 `3`", "3 ` { \"open\": \"(\", } `", "9 `\"boom\"`"]);
+  assert.deepEqual(snapshots("tests/a.test.tsx", ["it('a', () => { expect(<b/>).toMatchInlineSnapshot(`<b />`); });"]), ["1 `<b />`"]);
+});
+
+test("inline snapshots: insta's @ literals and Python's inline-snapshot, not their file forms", () => {
+  assert.deepEqual(snapshots("tests/calc.rs", [
+    "#[test]",
+    "fn a() {",
+    "    insta::assert_snapshot!(render(), @\"hello\");",
+    "    insta::assert_snapshot!(render());",
+    "    assert_debug_snapshot!(parse(\"x\"), @r###\"",
+    "    Node ) \"",
+    "    \"###);",
+    "}",
+  ]), ["3 render(), @\"hello\"", "5 parse(\"x\"), @r###\" Node ) \" \"###"]);
+  assert.deepEqual(snapshots("tests/test_a.py", ["from inline_snapshot import snapshot", "", "def test_a():",
+    "    assert f() == snapshot(\"\"\"it's \"x) \"\"\")", "    assert g() == snapshot()", "    assert h() == self.snapshot(1)"]), ["4 \"\"\"it's \"x) \"\"\""]);
+  // Without the library's import, snapshot() is some other helper.
+  assert.deepEqual(snapshots("tests/test_b.py", ["def test_b():", "    assert f() == snapshot(3)"]), []);
+  // A matcher left open stops the read; nothing past it is guessed.
+  assert.deepEqual(snapshots("tests/b.test.js", ["expect(a).toMatchInlineSnapshot(`1`);", "expect(b).toMatchInlineSnapshot(`2"]), ["1 `1`"]);
+});
+
+test("speed: inline snapshots on one line and nested in one another", () => {
+  const start = Date.now();
+  assert.equal(snapshots("tests/a.test.js", ["it('a', () => { " + "expect(a).toMatchInlineSnapshot(`1`); ".repeat(40000) + "});"]).length, 40000);
+  assert.equal(snapshots("tests/a.test.js", ["expect(a)" + ".toMatchInlineSnapshot(".repeat(20000) + "`1`" + ")".repeat(20000) + ";"]).length, 1);
+  assert.equal(snapshots("tests/a.test.js", ["expect(a)" + ".toMatchInlineSnapshot(".repeat(20000)]).length, 0);
+  assert.ok(Date.now() - start < 2000, "took " + (Date.now() - start) + " ms");
 });
 
 // ------------------------------------------------------------- run

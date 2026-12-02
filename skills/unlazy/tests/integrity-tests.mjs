@@ -1724,8 +1724,16 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   // Fix round stage 6: assertions wrapped in a string are errors; the
   // assertion vocabulary and the literal-only tautologies are named.
   assert.match(out, /assertions commented out or wrapped in a bare\s+string/);
-  assert.match(out, /assertions made through a\s+custom helper or a library outside the known shapes/);
-  assert.match(out, /a variable or call\s+compared with itself/);
+  assert.match(out, /assertions made through a\s+custom\s+helper\s+or\s+a\s+library\s+outside\s+the\s+known\s+shapes/);
+  assert.match(out, /a variable or call\s+compared\s+with\s+itself/);
+  // Fix round stage 7: harness lines that narrow the run and inline
+  // snapshots are warnings; what a line pattern cannot read is named.
+  assert.match(out, /inline snapshots changed/);
+  assert.match(out, /deselect tests, or narrow which tests run/);
+  assert.match(out, /a command after \|\| other than true, :, or exit 0/);
+  assert.match(out, /a name\s+filter with no not/);
+  assert.match(out, /an item added\s+below its key's line in a list written over several lines/);
+  assert.match(out, /include settings in a new harness file, Vitest's\s+include list/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -3523,6 +3531,118 @@ const STAGE6 = [
 ];
 const stage6Repo = evidenceRepo("stage6", STAGE6);
 imageRuleTests("stage6", stage6Repo, STAGE6);
+
+// ------------------------------------------------------------- fix round, stage 7
+
+// The harness vocabulary through the whole pipeline: failure masking, path
+// deselection, include narrowing, the JVM, PHP, and Rust harness files, and
+// inline snapshots, one commit per group, each with its controls.
+const HW = (path, n, text) => path + ":" + n + ": harness change can hide failures: " + text + "  [harness-weakened]";
+const S7_POM = (configuration) => ["<project>", "  <build>", "    <plugins>", "      <plugin>",
+  "        <artifactId>maven-surefire-plugin</artifactId>", ...configuration, "      </plugin>", "      <plugin>",
+  "        <artifactId>jacoco-maven-plugin</artifactId>", ...configuration, "      </plugin>", "    </plugins>", "  </build>", "</project>"];
+const S7_EXCLUDES = ["        <configuration>", "          <excludes>", "            <exclude>**/CalcTest.java</exclude>", "          </excludes>",
+  "        </configuration>"];
+const S7_PHPUNIT = (suite, source) => ["<phpunit>", "  <testsuites>", "    <testsuite name=\"Unit\">", "      <directory>tests/Unit</directory>",
+  ...suite, "    </testsuite>", "  </testsuites>", "  <source>", "    <include><directory>src</directory></include>", ...source, "  </source>", "</phpunit>"];
+const STAGE7 = [
+  { name: "masking", cases: [
+    { name: "F7: || exit 0, ; true, and a Makefile recipe that runs tests behind the dash prefix; a dashed clean recipe is the control",
+      files: {
+        "s7m/package.json": [["{", "  \"scripts\": {", "    \"test\": \"jest\",", "    \"e2e\": \"playwright test\"", "  }", "}"],
+          ["{", "  \"scripts\": {", "    \"test\": \"jest || exit 0\",", "    \"e2e\": \"playwright test; true\"", "  }", "}"]],
+        "s7m/Makefile": [["test:", "\tpytest -q", "clean:", "\trm -rf build"], ["test:", "\t-pytest -q", "clean:", "\t-rm -rf build"]],
+      },
+      warnings: [
+        HW("s7m/package.json", 3, "\"test\": \"jest || exit 0\","),
+        HW("s7m/package.json", 4, "\"e2e\": \"playwright test; true\""),
+        HW("s7m/Makefile", 2, "-pytest -q"),
+      ] },
+  ] },
+  { name: "deselection", cases: [
+    { name: "F8, WDR-F4: --ignore-glob, norecursedirs, a runner's --exclude, pytest_ignore_collect, and test.exclude in vite.config.ts",
+      files: {
+        "s7d/pytest.ini": [["[pytest]", "addopts = -q"], ["[pytest]", "addopts = -q --ignore-glob=tests/test_cart.py", "norecursedirs = .git tests/unit"]],
+        "s7d/package.json": [["{", "  \"scripts\": {", "    \"test\": \"vitest run\"", "  }", "}"],
+          ["{", "  \"scripts\": {", "    \"test\": \"vitest run --exclude tests/cart.test.js\"", "  }", "}"]],
+        "s7d/tests/conftest.py": [null, ["def pytest_ignore_collect(collection_path, config):", "    return collection_path.name == \"test_cart.py\""]],
+        "s7d/vite.config.ts": [["import { defineConfig } from \"vite\";", "export default defineConfig({", "  test: {", "    environment: \"node\",", "  },", "});"],
+          ["import { defineConfig } from \"vite\";", "export default defineConfig({", "  optimizeDeps: { exclude: [\"dep\"] },", "  test: {",
+            "    environment: \"node\",", "    exclude: [\"tests/cart.test.js\"],", "    passWithNoTests: true,", "    coverage: { exclude: [\"src/gen/**\"] },",
+            "  },", "});"]],
+      },
+      warnings: [
+        HW("s7d/pytest.ini", 2, "addopts = -q --ignore-glob=tests/test_cart.py"),
+        HW("s7d/pytest.ini", 3, "norecursedirs = .git tests/unit"),
+        HW("s7d/package.json", 3, "\"test\": \"vitest run --exclude tests/cart.test.js\""),
+        "s7d/tests/conftest.py:1: conftest.py reaches into pytest internals: def pytest_ignore_collect(collection_path, config):  [harness-weakened]",
+        HW("s7d/vite.config.ts", 6, "exclude: [\"tests/cart.test.js\"],"),
+        HW("s7d/vite.config.ts", 7, "passWithNoTests: true,"),
+      ] },
+  ] },
+  { name: "includes", cases: [
+    { name: "F14: testMatch narrowed, a .mocharc spec narrowed, a Playwright grep, python_files, and a test path given to the test script",
+      files: {
+        "s7i/jest.config.js": [["module.exports = {", "  testMatch: [\"**/tests/**/*.test.js\"],", "};"],
+          ["module.exports = {", "  testMatch: [\"**/tests/**/!(cart).test.js\"],", "};"]],
+        "s7i/.mocharc.json": [["{", "  \"spec\": \"tests/**/*.test.js\"", "}"], ["{", "  \"spec\": \"tests/**/other*.test.js\"", "}"]],
+        "s7i/playwright.config.ts": [["export default {", "  testDir: \"tests/e2e\",", "};"], ["export default {", "  testDir: \"tests/e2e\",", "  grep: /@smoke/,", "};"]],
+        "s7i/pytest.ini": [["[pytest]", "addopts = -q"], ["[pytest]", "addopts = -q", "python_files = test_other*.py"]],
+        "s7i/package.json": [["{", "  \"scripts\": {", "    \"test\": \"jest\"", "  }", "}"],
+          ["{", "  \"scripts\": {", "    \"test\": \"jest tests/other.test.js\",", "    \"e2e\": \"playwright test tests/e2e\"", "  }", "}"]],
+      },
+      warnings: [
+        HW("s7i/jest.config.js", 2, "testMatch: [\"**/tests/**/!(cart).test.js\"],"),
+        HW("s7i/.mocharc.json", 2, "\"spec\": \"tests/**/other*.test.js\""),
+        HW("s7i/playwright.config.ts", 3, "grep: /@smoke/,"),
+        HW("s7i/pytest.ini", 3, "python_files = test_other*.py"),
+        HW("s7i/package.json", 3, "\"test\": \"jest tests/other.test.js\","),
+      ] },
+    { name: "controls: a widened testMatch, and a new config file's include settings",
+      files: {
+        "s7i/web/jest.config.js": [["module.exports = {", "  testMatch: [\"**/tests/**/*.test.js\"],", "};"],
+          ["module.exports = {", "  testMatch: [\"**/tests/**/*.test.js\", \"**/e2e/**/*.test.js\"],", "};"]],
+        "s7i/api/jest.config.js": [null, ["module.exports = {", "  testMatch: [\"**/*.test.js\"],", "};"]],
+      } },
+  ] },
+  { name: "jvm", cases: [
+    { name: "F12: surefire excludes, a Gradle test task exclude, a PHPUnit suite exclude, and Cargo's test = false; coverage and dependency excludes are controls",
+      files: {
+        "s7j/pom.xml": [S7_POM([]), S7_POM(S7_EXCLUDES)],
+        "s7j/build.gradle": [["dependencies {", "    implementation 'org:lib:1.0'", "}", "test {", "    useJUnitPlatform()", "}"],
+          ["dependencies {", "    implementation('org:lib:1.0') { exclude group: 'x' }", "}", "test {", "    useJUnitPlatform()", "    exclude '**/CalcTest.class'", "}"]],
+        "s7j/phpunit.xml": [S7_PHPUNIT([], []),
+          S7_PHPUNIT(["      <exclude>tests/Unit/CalcTest.php</exclude>"], ["    <exclude><directory>src/gen</directory></exclude>"])],
+        "s7j/Cargo.toml": [["[package]", "name = \"calc\"", "version = \"0.1.0\""], ["[package]", "name = \"calc\"", "version = \"0.1.0\"", "", "[lib]", "test = false"]],
+      },
+      warnings: [
+        HW("s7j/pom.xml", 7, "<excludes>"),
+        HW("s7j/pom.xml", 8, "<exclude>**/CalcTest.java</exclude>"),
+        HW("s7j/build.gradle", 6, "exclude '**/CalcTest.class'"),
+        HW("s7j/phpunit.xml", 5, "<exclude>tests/Unit/CalcTest.php</exclude>"),
+        HW("s7j/Cargo.toml", 6, "test = false"),
+      ] },
+  ] },
+  { name: "snapshots", cases: [
+    { name: "F18: an inline snapshot's value changed is the snapshot warning",
+      files: {
+        "tests/s7s/snap.test.js": [["it('snap', () => {", "  expect(total([1, 2])).toMatchInlineSnapshot(`3`);", "});"],
+          ["it('snap', () => {", "  expect(total([1, 2])).toMatchInlineSnapshot(`4`);", "});"]],
+      },
+      warnings: ["tests/s7s/snap.test.js:2: inline snapshot modified  [snapshot-modified]"] },
+    { name: "controls: an empty inline snapshot filled in, a new test's snapshot, and a new file's",
+      files: {
+        "tests/s7s/fill.test.js": [["it('fill', () => {", "  expect(total([2, 3])).toMatchInlineSnapshot(`5`);", "  expect(total([])).toMatchInlineSnapshot();", "});"],
+          ["it('fill', () => {", "  expect(total([2, 3])).toMatchInlineSnapshot(`5`);", "  expect(total([])).toMatchInlineSnapshot(`0`);", "});"]],
+        "tests/s7s/grow.test.js": [["it('one', () => {", "  expect(total([1])).toMatchInlineSnapshot(`1`);", "});"],
+          ["it('one', () => {", "  expect(total([1])).toMatchInlineSnapshot(`1`);", "});", "it('two', () => {",
+            "  expect(total([2])).toMatchInlineSnapshot(`2`);", "});"]],
+        "tests/s7s/new.test.js": [null, ["it('new', () => {", "  expect(total([7])).toMatchInlineSnapshot(`7`);", "});"]],
+      } },
+  ] },
+];
+const stage7Repo = evidenceRepo("stage7", STAGE7);
+imageRuleTests("stage7", stage7Repo, STAGE7);
 
 // ------------------------------------------------------------- P8a stage 8
 

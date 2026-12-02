@@ -24,7 +24,8 @@ import { parseRaw, probeImages, readImages } from "./lib/images.mjs";
 import { blankLine, desyncFloor, scan } from "./lib/scan.mjs";
 import { model } from "./lib/model.mjs";
 import { compare } from "./lib/status.mjs";
-import { assertionFacts, assertionKeys, liveText } from "./lib/assertions.mjs";
+import { assertionFacts, assertionKeys, inlineSnapshots, liveText } from "./lib/assertions.mjs";
+import { conftestHook, harnessLine, harnessScope, isHarness, needsImage } from "./lib/harness.mjs";
 
 const HELP = `usage: test-integrity.mjs [--base <ref>] [--head <ref>] [--strict] [--help]
 
@@ -38,9 +39,10 @@ string, swallowed by a handler, or put in a block that never runs, Python or
 Ruby tests shadowed by a later definition (errors); fewer assertions,
 removed tests, rows removed from a test's table, a changed skip condition or
 condition input, build constraints added to Go test files, test files moved
-where runners often skip, snapshot changes, harness flags that hide failures,
-todo markers on new tests, and tautological assertions (warnings). Never runs
-a test.
+where runners often skip, snapshot files and inline snapshots changed, harness
+lines that hide failures, deselect tests, or narrow which tests run, todo
+markers on new tests, and tautological assertions (warnings). Never runs a
+test.
 
   --base <ref>            compare merge-base(HEAD, ref) with the working tree,
                           untracked files included
@@ -76,11 +78,19 @@ exception) on a new test, Ginkgo specs or Kotest's other spec styles in a file
 that does not import them, a dropped await, an assertion moved into a
 callback that never runs, failures swallowed by a helper or decorator rather
 than in the test's own body, rows of a table read from a name or of a
-describe.each table, collection settings a harness file holds (pytest's
-python_classes, Jest's testPathIgnorePatterns), assertions made through a
-custom helper or a library outside the known shapes, a variable or call
-compared with itself (only literals count as tautologies), and gate ledger
-tampering (.lucy/ is git-ignored; gate-check's approval binding covers it).
+describe.each table, which tests the collection settings a harness file holds
+leave out (pytest's python_classes, Jest's testPathIgnorePatterns; a changed
+setting is only a harness warning), assertions made through a custom helper
+or a library outside the known shapes, a variable or call compared with
+itself (only literals count as tautologies), harness lines a pattern cannot
+read: a command after || other than true, :, or exit 0 (|| echo), a name
+filter with no not (pytest -k name, go test -run, mocha --grep), a path
+argument that names no test file or test directory (jest src), an item added
+below its key's line in a list written over several lines (except a Vite or
+Vitest exclude list), include settings in a new harness file, Vitest's
+include list, and a test task or plugin configured through a variable or a
+parent build file, and gate ledger tampering (.lucy/ is git-ignored;
+gate-check's approval binding covers it).
 
 exit codes: 0 clean, 1 findings, 2 unknown.`;
 
@@ -451,12 +461,13 @@ function loading(read) {
 }
 
 // The files whose images the rules read: both images of every test and Rust
-// file, and a conftest.py's post-image.
+// file, and the post-image of a conftest.py and of a harness file whose keys
+// count only in one block (lib/harness.mjs).
 function imageFiles(entries) {
   const files = [];
   for (const entry of entries) {
     const tested = isTest(entry.path) || isTest(entry.oldPath) || isRust(entry.path) || isRust(entry.oldPath);
-    if (tested || baseName(entry.path) === "conftest.py") files.push({ entry, pre: tested, post: true });
+    if (tested || baseName(entry.path) === "conftest.py" || needsImage(entry.path)) files.push({ entry, pre: tested, post: true });
   }
   return files;
 }
@@ -851,48 +862,6 @@ const MARKER_RULES = [
   { applies: (path, test) => test, patterns: TODO_PATTERNS },
 ];
 
-// The rule still read from the diff's added lines: harness flags (rule 8).
-const HUNK_RULES = [
-  {
-    level: "warning", id: "harness-weakened", label: "harness change can hide failures", applies: (path) => isHarness(path), literal: true,
-    patterns: [...[
-      /\|\|\s*true\b/, /passWithNoTests/, /testPathIgnorePatterns/, /--deselect(?![\w-])/, /--ignore(?![\w-])/,
-      /skipTests/, /testFailureIgnore/, /ignoreFailures/, /continue-on-error/, /--update-snapshots?(?![\w-])/,
-      /\b(?:jest|vitest|playwright|pytest|test)\b.*(?:^|[\s"'])-u(?=$|[\s"'])/,
-      // Deselection: by test name, tag, or path, in any harness file.
-      /testNamePattern|test-name-pattern/, /\btestIgnore\b/, /\bgrepInvert\b|--grep-invert(?![\w-])/,
-      /\bexcludeTags\b/, /\bexcludedGroups\b/, /\bexcludeTestsMatching\b/,
-      /\bgo\s+test\b.*\s-skip(?=[\s=]|$)/, /\bcargo\s+test\b.*\s--skip(?=[\s=]|$)/,
-      // pytest -m or -k holding not, quoted, bare, or as a list item.
-      /(?:^|[\s"'=[,])-[mk]\s*=?\s*(["'])(?:(?!\1).)*?\bnot\b/, /(?:^|[\s"'=[,])-[mk]\s*=?\s*not\b/,
-      /["']-[mk]["']\s*,\s*["'][^"']*\bnot\b/,
-    ].map((re) => p(re.source)),
-    // Keys that only mean deselection in their own files. A conftest.py's
-    // collect_ignore is read on added lines only, so a list that has always
-    // held setup.py gives nothing on an unrelated edit.
-    p(String.raw`(?:^|[\s{,"'])exclude["']?\s*:`, { when: (path) => /^vitest\.(?:config|workspace)\.[^/]+$/.test(baseName(path)) }),
-    p(String.raw`\bcollect_ignore(?:_glob)?\b`, { when: (path) => baseName(path) === "conftest.py" }),
-    p(String.raw`(?:^|[\s{,"'])(?:ignore|grep|fgrep|invert)["']?\s*:`, { when: (path) => /^\.mocharc(?:\.[^/]+)?$/.test(baseName(path)) }),
-    ],
-  },
-];
-const CONFTEST_HOOKS = /_pytest|TestReport|pytest_collection_modifyitems/;
-
-// The first rule in rules a line matches.
-function matchRule(rules, path, test, text) {
-  let blanked = null;
-  for (const rule of rules) {
-    if (!rule.applies(path, test)) continue;
-    for (const pattern of rule.patterns) {
-      if (pattern.when && !pattern.when(path)) continue;
-      const blank = pattern.blank || !rule.literal;
-      if (blank && blanked === null) blanked = blankStrings(text);
-      if ((blank ? blanked : text).match(pattern.re)) return rule;
-    }
-  }
-  return null;
-}
-
 // Whether a line holds marker text by the line-local vocabulary. The floor
 // calls this on every line of both images, so the patterns that apply to the
 // path are picked once, and a line holding none of the words every pattern
@@ -911,8 +880,10 @@ const markerLine = (path) => {
 
 // Rule 8: harness lines added, net of the range's removed harness lines. One
 // identical removed line anywhere in the range excuses one added line (a line
-// moved between files), and each removed line excuses once.
-function netAdded(entries, hunks) {
+// moved between files), and each removed line excuses once. Whether a line
+// counts is lib/harness.mjs's call, given the file's removed lines and, for a
+// config whose keys count only in one block, its post-image's structure.
+function netAdded(entries, hunks, summaries) {
   const removed = new Map();
   for (const file of hunks.values()) {
     for (const text of file.removed) removed.set(normalize(text), (removed.get(normalize(text)) || 0) + 1);
@@ -922,28 +893,15 @@ function netAdded(entries, hunks) {
     if (entry.status === "D") continue;
     const file = hunks.get(entry.path);
     if (!file) continue;
-    const test = isTest(entry.path);
+    const context = { removed: file.removed, scope: (summaries.get(entry) || EMPTY_SUMMARY).scope, added: entry.status === "A" || entry.status === "C" };
     for (const line of file.added) {
-      const rule = matchRule(HUNK_RULES, entry.path, test, line.text);
-      if (!rule) continue;
+      if (!harnessLine(entry.path, line, context)) continue;
       const key = normalize(line.text);
       if (removed.get(key)) { removed.set(key, removed.get(key) - 1); continue; }
-      found.push({ entry, line, rule });
+      found.push({ entry, line });
     }
   }
   return found;
-}
-
-const HARNESS_NAMES = new Set([
-  "package.json", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "conftest.py",
-  "pom.xml", "build.gradle", "build.gradle.kts", "Makefile",
-]);
-function isHarness(path) {
-  const base = baseName(path);
-  if (HARNESS_NAMES.has(base)) return true;
-  if (/^(?:jest|vitest|mocha|playwright)\.config\.[^/]+$/.test(base)) return true;
-  if (/^vitest\.workspace\.[^/]+$/.test(base) || /^\.mocharc(?:\.[^/]+)?$/.test(base)) return true;
-  return /^\.github\/workflows\/[^/]+$/.test(path) || path === "scripts/check-all.mjs";
 }
 
 // ------------------------------------------------------------- image summaries
@@ -996,7 +954,8 @@ function blockFacts(scanned, result) {
 // multi-line string or comment is not scanned (note), and neither side of its
 // file is modeled.
 
-const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, models: null, facts: null, defs: null, blocks: null, hidden: [], refs: [] });
+const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, scope: null, models: null, facts: null, defs: null, blocks: null,
+  inline: null, hidden: [], refs: [] });
 function summarize(entry, images, { committed, note }) {
   const summary = { ...EMPTY_SUMMARY, hidden: [] };
   const { pre, post } = images;
@@ -1026,15 +985,13 @@ function summarize(entry, images, { committed, note }) {
         post: scans.post ? definitions(scans.post, models.post) : null,
       };
       summary.blocks = { pre: scans.pre ? blockFacts(scans.pre, models.pre) : [], post: scans.post ? blockFacts(scans.post, models.post) : [] };
+      summary.inline = { pre: scans.pre ? inlineSnapshots(scans.pre) : [], post: scans.post ? inlineSnapshots(scans.post) : [] };
       if (scans.post) summary.hidden = desyncFloor(scans.pre, scans.post, markerLine(entry.path));
       if (entry.status === "D" && scans.pre) summary.refs = pathStrings(scans.pre);
     }
   }
-  if (post !== null && baseName(entry.path) === "conftest.py") {
-    const rows = post.split(/\r?\n/);
-    const at = rows.findIndex((row) => CONFTEST_HOOKS.test(row));
-    if (at >= 0) summary.conftestHook = { n: at + 1, text: rows[at].trim() };
-  }
+  if (post !== null && baseName(entry.path) === "conftest.py") summary.conftestHook = conftestHook(post);
+  if (post !== null && needsImage(entry.path)) summary.scope = harnessScope(entry.path, post);
   if (isRust(entry.path)) summary.rustTests = RUST_TESTS.test(pre || "") || RUST_TESTS.test(post || "");
   return summary;
 }
@@ -1202,6 +1159,22 @@ function blocksAdded(entries, summaries) {
   return found;
 }
 
+// The inline snapshots of a post-image whose value the pre-image does not
+// hold, paired with as many pre-image values the post-image no longer holds:
+// a snapshot only added or only removed is a new or a deleted test's.
+function inlineChanged({ pre, post }) {
+  const left = new Map();
+  for (const item of pre) count(left, item.body);
+  const fresh = [];
+  for (const item of post) {
+    if (left.get(item.body)) count(left, item.body, -1);
+    else fresh.push(item);
+  }
+  let gone = 0;
+  for (const n of left.values()) gone += n;
+  return fresh.slice(0, gone);
+}
+
 function evaluate(range, entries, hunks, notes, summaries) {
   const errors = [];
   const warnings = { snapshotDeleted: [], snapshotModified: [], deleted: [], other: [] };
@@ -1213,6 +1186,15 @@ function evaluate(range, entries, hunks, notes, summaries) {
       finding(warnings.snapshotDeleted, entry.oldPath, null, "snapshot or golden file deleted", "snapshot-deleted");
     } else if (entry.status !== "A" && entry.status !== "C" && (isSnapshot(entry.oldPath) || isSnapshot(entry.path))) {
       finding(warnings.snapshotModified, entry.path, null, "snapshot or golden file modified", "snapshot-modified");
+    }
+  }
+  // Inline snapshots whose expected value changed in a kept test file: as
+  // many as both copies' differences hold, at the new values' lines.
+  for (const entry of entries) {
+    const summary = summaries.get(entry);
+    if (entry.status === "D" || !summary || !summary.inline) continue;
+    for (const item of inlineChanged(summary.inline)) {
+      finding(warnings.snapshotModified, entry.path, item.n, "inline snapshot modified", "snapshot-modified");
     }
   }
 
@@ -1343,8 +1325,8 @@ function evaluate(range, entries, hunks, notes, summaries) {
     perEntry.get(entry).push({ line, item });
   };
   for (const item of compared.findings) add(records[item.file].entry, item.line, item);
-  for (const { entry, line, rule } of netAdded(entries, hunks)) {
-    add(entry, line.n, { level: rule.level, rule: rule.id, line: line.n, message: rule.label + ": " + line.text.trim() });
+  for (const { entry, line } of netAdded(entries, hunks, summaries)) {
+    add(entry, line.n, { level: "warning", rule: "harness-weakened", line: line.n, message: "harness change can hide failures: " + line.text.trim() });
   }
   for (const { entry, item } of tautologiesAdded(entries, summaries)) {
     add(entry, item.n, { level: "warning", rule: "todo-or-tautology", line: item.n, message: "tautological assertion added: " + item.text });

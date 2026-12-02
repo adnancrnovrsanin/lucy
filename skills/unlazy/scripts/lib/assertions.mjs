@@ -269,3 +269,70 @@ export function assertionFacts(scanned) {
   }
   return { live, total, commented, tautologies };
 }
+
+// Inline snapshots: the expected value a snapshot matcher holds in the test
+// file itself (Jest's and Vitest's toMatchInlineSnapshot, insta's
+// assert_snapshot! with an @ literal, Python's inline-snapshot). Each is
+// { n, body }, the body being the call's arguments with whitespace squeezed;
+// an empty call, which the runner fills in, is no snapshot yet.
+const INLINE_SNAPSHOT = {
+  js: /(?<![\w$])(?:toMatchInlineSnapshot|toThrowErrorMatchingInlineSnapshot)\s*\(/g,
+  jsx: /(?<![\w$])(?:toMatchInlineSnapshot|toThrowErrorMatchingInlineSnapshot)\s*\(/g,
+  rust: /(?<![\w$])assert_\w*snapshot!\s*\(/g,
+  python: /(?<![\w$.])snapshot\s*\(/g,
+};
+const MAX_SNAPSHOT = 1 << 20;
+
+// The index of the parenthesis that closes the one at open, past strings
+// (with Python's triple quotes and Rust's raw strings), or -1.
+function closeOf(text, open) {
+  let depth = 0;
+  const end = Math.min(text.length, open + MAX_SNAPSHOT);
+  for (let k = open; k < end; k++) {
+    const c = text[k];
+    if (c === "(") depth++;
+    else if (c === ")") { if (--depth === 0) return k; }
+    else if (c === "r" && /^r#*"/.test(text.slice(k, k + 40)) && !/[\w$]/.test(text[k - 1] || "")) {
+      const hashes = /^r(#*)"/.exec(text.slice(k, k + 40))[1];
+      const stop = text.indexOf("\"" + hashes, k + hashes.length + 2);
+      if (stop < 0) return -1;
+      k = stop + hashes.length;
+    } else if (c === "\"" || c === "'" || c === "`") {
+      const triple = c !== "`" && text.startsWith(c + c + c, k);
+      if (triple) {
+        const stop = text.indexOf(c + c + c, k + 3);
+        if (stop < 0) return -1;
+        k = stop + 2;
+        continue;
+      }
+      let j = k + 1;
+      while (j < end && text[j] !== c) j += text[j] === "\\" ? 2 : 1;
+      k = j;
+    }
+  }
+  return -1;
+}
+
+export function inlineSnapshots(scanned) {
+  const re = INLINE_SNAPSHOT[scanned.language];
+  if (!re) return [];
+  const text = scanned.raw.join("\n");
+  if (scanned.language === "python" && !/\binline_snapshot\b/.test(text)) return [];
+  const out = [];
+  let n = 1;
+  let newline = text.indexOf("\n");
+  re.lastIndex = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    const open = m.index + m[0].length - 1;
+    const close = closeOf(text, open);
+    if (close < 0) break;
+    const body = text.slice(open + 1, close).replace(/\s+/g, " ").trim();
+    re.lastIndex = close + 1;
+    if (scanned.language === "rust" && !/(?:^|,)\s*@/.test(body)) continue;
+    if (/^(?:["'`]{0,3}\s*){0,2}$/.test(body) || /^@?r?#*["']{1,3}#*$/.test(body)) continue;
+    for (; newline !== -1 && newline < m.index; newline = text.indexOf("\n", newline + 1)) n++;
+    out.push({ n, body });
+  }
+  return out;
+}
