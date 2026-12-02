@@ -36,9 +36,16 @@ function sandbox() {
       return path;
     },
     read(rel) { return readFileSync(join(dir, rel), "utf8"); },
+    // Windows refuses to remove a directory that a process just killed still
+    // has as its working directory (EPERM) until the process is gone, which
+    // on a busy machine takes a moment, so removal retries for up to 5 s.
+    // A directory still held after that is left in the temp directory: what
+    // a case checks is asserted in the case, not by its cleanup.
     cleanup() {
-      rmSync(dir, { recursive: true, force: true });
-      rmSync(approvals, { recursive: true, force: true });
+      for (const path of [dir, approvals]) {
+        try { rmSync(path, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 }); }
+        catch (error) { if (process.platform !== "win32" || (error.code !== "EPERM" && error.code !== "EBUSY")) throw error; }
+      }
     },
   };
 }
@@ -78,7 +85,7 @@ const assert = (condition, message) => { if (!condition) throw new Error(message
 const has = (text, value, label = "output") => assert(text.includes(value), label + " missing " + JSON.stringify(value) + "\n" + text);
 const lacks = (text, value, label = "output") => assert(!text.includes(value), label + " unexpectedly includes " + JSON.stringify(value) + "\n" + text);
 
-async function waitForPath(path, timeoutMs = 5000) {
+async function waitForPath(path, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   while (!existsSync(path)) {
     if (Date.now() >= deadline) throw new Error("timed out waiting for " + path);
@@ -452,11 +459,19 @@ test("execution: output is capped and overflow cannot certify a gate", async () 
 test("jobs: rolling concurrency is opt-in and output stays in gate order", async () => {
   const s = sandbox();
   try {
+    // Each check holds until two checks have started, so the overlap does not
+    // depend on how fast the machine spawns processes. Run one at a time, the
+    // first gives up after 20 s and ends before the second starts.
     for (let index = 1; index <= 3; index++) {
       s.write("g" + index + ".mjs",
-        "import { appendFileSync } from 'node:fs';\n" +
+        "import { appendFileSync, readFileSync } from 'node:fs';\n" +
         "appendFileSync('order.log','start" + index + "\\n');\n" +
-        "setTimeout(()=>{appendFileSync('order.log','end" + index + "\\n'); console.log('OK" + index + "');},250);\n");
+        "const begun = Date.now();\n" +
+        "const poll = setInterval(()=>{\n" +
+        "  const starts = readFileSync('order.log','utf8').split('start').length - 1;\n" +
+        "  if (starts < 2 && Date.now() - begun < 20000) return;\n" +
+        "  clearInterval(poll); appendFileSync('order.log','end" + index + "\\n'); console.log('OK" + index + "');\n" +
+        "},20);\n");
     }
     s.write(".lucy/gates/GATES.md", gate("G1", "one", "node g1.mjs", "OK1") +
       gate("G2", "two", "node g2.mjs", "OK2") + gate("G3", "three", "node g3.mjs", "OK3"));
@@ -850,68 +865,87 @@ test("posix cleanup: an exited supervisor never targets a reusable process group
   assert(group === null && !direct, "an exited supervisor's reusable PID/PGID was signalled");
 });
 
+// A case whose check must start its processes before the gate times out runs
+// with --timeout 1 first. When the machine is too busy to start them within
+// that second (the case reports that its check's pid files never appeared),
+// it runs again in a fresh sandbox with 2 and then 4 seconds, its time bound
+// growing by the same amount. What the case checks stays the same.
+async function withStartWindow(attempt) {
+  for (const seconds of [1, 2, 4]) if (await attempt(seconds)) return;
+  throw new Error("the check's processes did not start within a 4 s timeout, three tries");
+}
+
 test("win32 integration: a timed-out shell and nested descendant are both reaped", async () => {
   if (process.platform !== "win32") return;
-  const s = sandbox();
-  const pids = [];
-  try {
-    s.write("descendant.mjs", "setInterval(() => {}, 1000);\n");
-    s.write("parent.mjs", [
-      "import { spawn } from 'node:child_process';",
-      "import { writeFileSync } from 'node:fs';",
-      "writeFileSync('shell.pid', String(process.ppid));",
-      "const child = spawn(process.execPath, ['descendant.mjs'], { stdio: 'inherit' });",
-      "writeFileSync('descendant.pid', String(child.pid));",
-      "setInterval(() => {}, 1000);",
-      "",
-    ].join("\n"));
-    s.write(".lucy/gates/GATES.md", gate("G1", "nested process times out", "node parent.mjs", "never printed"));
-    const started = Date.now();
-    const result = await gateRun(s, ["--timeout", "1"]);
-    const elapsed = Date.now() - started;
-    assert(result.code === 1, result.out);
-    has(result.out, "timed out after 1s");
-    assert(elapsed < 12000, "bounded timeout took " + elapsed + "ms\n" + result.out);
-    await waitForPath(s.path("shell.pid"));
-    await waitForPath(s.path("descendant.pid"));
-    pids.push(Number(s.read("shell.pid")), Number(s.read("descendant.pid")));
-    assert(pids.every((pid) => Number.isInteger(pid) && pid > 0), "invalid captured PIDs: " + pids.join(","));
-    await Promise.all(pids.map((pid) => waitForProcessExit(pid)));
-  } finally {
-    for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-    s.cleanup();
-  }
+  await withStartWindow(async (seconds) => {
+    const s = sandbox();
+    const pids = [];
+    try {
+      s.write("descendant.mjs", "setInterval(() => {}, 1000);\nsetTimeout(() => process.exit(0), 60000);\n");
+      s.write("parent.mjs", [
+        "import { spawn } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        "writeFileSync('shell.pid', String(process.ppid));",
+        "const child = spawn(process.execPath, ['descendant.mjs'], { stdio: 'inherit' });",
+        "writeFileSync('descendant.pid', String(child.pid));",
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"));
+      s.write(".lucy/gates/GATES.md", gate("G1", "nested process times out", "node parent.mjs", "never printed"));
+      const started = Date.now();
+      const result = await gateRun(s, ["--timeout", String(seconds)]);
+      const elapsed = Date.now() - started;
+      assert(result.code === 1, result.out);
+      has(result.out, "timed out after " + seconds + "s");
+      assert(elapsed < seconds * 1000 + 11000, "bounded timeout took " + elapsed + "ms\n" + result.out);
+      if (!existsSync(s.path("shell.pid")) || !existsSync(s.path("descendant.pid"))) return false;
+      pids.push(Number(s.read("shell.pid")), Number(s.read("descendant.pid")));
+      assert(pids.every((pid) => Number.isInteger(pid) && pid > 0), "invalid captured PIDs: " + pids.join(","));
+      await Promise.all(pids.map((pid) => waitForProcessExit(pid)));
+      return true;
+    } finally {
+      for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+      s.cleanup();
+    }
+  });
 });
 
 test("execution: timeout settlement is bounded even when a detached descendant keeps pipes", async () => {
-  const s = sandbox();
-  let descendantPid = null;
-  try {
-    s.write("pipe-holder.mjs", "setInterval(() => {}, 1000);\n");
-    s.write("escape.mjs", [
-      "import { spawn } from 'node:child_process';",
-      "import { writeFileSync } from 'node:fs';",
-      "const child = spawn(process.execPath, ['pipe-holder.mjs'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });",
-      "writeFileSync('pipe-holder.pid', String(child.pid));",
-      "child.unref();",
-      "setInterval(() => {}, 1000);",
-      "",
-    ].join("\n"));
-    s.write(".lucy/gates/GATES.md", gate("G1", "escaped pipe holder times out", "node escape.mjs", "never printed"));
-    const started = Date.now();
-    const result = await gateRun(s, ["--timeout", "1"]);
-    const elapsed = Date.now() - started;
-    assert(result.code === 1, result.out);
-    has(result.out, "timed out after 1s");
-    assert(elapsed < 7000, "checker did not settle independently after cleanup request: " + elapsed + "ms");
-    await waitForPath(s.path("pipe-holder.pid"));
-    descendantPid = Number(s.read("pipe-holder.pid"));
-  } finally {
-    if (Number.isInteger(descendantPid) && descendantPid > 0) {
-      try { process.kill(descendantPid, "SIGKILL"); } catch { /* already gone */ }
+  await withStartWindow(async (seconds) => {
+    const s = sandbox();
+    let descendantPid = null;
+    try {
+      // The pipe holder ends on its own after a minute, so one whose pid was
+      // never written does not outlive the suite.
+      s.write("pipe-holder.mjs", "setInterval(() => {}, 1000);\nsetTimeout(() => process.exit(0), 60000);\n");
+      s.write("escape.mjs", [
+        "import { spawn } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        "const child = spawn(process.execPath, ['pipe-holder.mjs'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });",
+        "writeFileSync('pipe-holder.pid', String(child.pid));",
+        "child.unref();",
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"));
+      s.write(".lucy/gates/GATES.md", gate("G1", "escaped pipe holder times out", "node escape.mjs", "never printed"));
+      const started = Date.now();
+      const result = await gateRun(s, ["--timeout", String(seconds)]);
+      const elapsed = Date.now() - started;
+      assert(result.code === 1, result.out);
+      has(result.out, "timed out after " + seconds + "s");
+      assert(elapsed < seconds * 1000 + 6000, "checker did not settle independently after cleanup request: " + elapsed + "ms");
+      if (!existsSync(s.path("pipe-holder.pid"))) return false;
+      descendantPid = Number(s.read("pipe-holder.pid"));
+      return true;
+    } finally {
+      if (Number.isInteger(descendantPid) && descendantPid > 0) {
+        try { process.kill(descendantPid, "SIGKILL"); } catch { /* already gone */ }
+        // The pipe holder's working directory is the sandbox: let it exit first.
+        try { await waitForProcessExit(descendantPid, 10000); } catch { /* cleanup retries */ }
+      }
+      s.cleanup();
     }
-    s.cleanup();
-  }
+  });
 });
 
 test("posix integration: an exited shell leader still has its ordinary descendants reaped", async () => {

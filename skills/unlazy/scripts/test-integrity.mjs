@@ -88,10 +88,16 @@ exception), or a conditional skip or run gate (skipIf, runIf, pytest's
 skipif, a guarded t.Skip) on a new test, Ginkgo specs or Kotest's other spec styles in a file
 that does not import them, a dropped await, an assertion moved into a
 callback that never runs, failures swallowed by a helper or decorator rather
-than in the test's own body, an if whose condition is an empty string (falsy
+than in the test's own body, failures swallowed by a form other than a
+catch, except, or rescue handler (contextlib.suppress,
+pytest.raises(Exception), runCatching, catch_unwind, a return in finally,
+the else of a literal true), an if whose condition is an empty string (falsy
 in JS and Python, truthy in Ruby), a handler or never-run block left by a
 deleted test and taken up by a new test in its file (read as a retitle),
-rows of a table read from a name or of a
+marks a test class inherits from a base class, a Python test class defined
+again or a test name assigned another value later in its module, runner rules
+that drop a test: a private JUnit 5 test method, tests registered after an
+await in an async describe, rows of a table read from a name or of a
 describe.each table, which tests the collection settings a harness file holds
 leave out (pytest's python_classes, Jest's testPathIgnorePatterns; a changed
 setting is only a harness warning), assertions made through a custom helper

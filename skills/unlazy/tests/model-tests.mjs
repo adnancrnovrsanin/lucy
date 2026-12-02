@@ -1803,6 +1803,30 @@ cases("final2 js", [
   },
 ]);
 
+cases("final3 vocabulary", [
+  {
+    name: "G5: a test or group call imported under another name is a test-call alias; other renamed imports are not",
+    path: "tests/a.test.js",
+    lines: ["import { test as check, describe as group, expect } from 'vitest';", "import {", "  it as spec,", "  beforeEach,", "} from '@jest/globals';",
+      "import { test as base } from '@playwright/test';", "import { skip as nope, it } from './util';", "check('adds', () => {});", "check.skip('subs', () => {});",
+      "group('g', () => {", "  spec('inner', () => {});", "});", "base.extend({ page: 1 });", "nope('n', () => {});"],
+    check(result) {
+      assert.deepEqual(kindsOf(result), ["test adds", "test subs", "group g", "test inner"]);
+      assert.deepEqual(result.markers.map((m) => m.kind + " " + m.line + " " + ownerName(result, m.owner)), ["skip 9 subs"]);
+    },
+  },
+  {
+    name: "G1: a helper skips through the test context a test passes it; a parameter no test passes its context is no context",
+    path: "tests/a.test.js",
+    lines: ["function needDb(ctx) {", "  if (!process.env.DB) ctx.skip();", "}", "const later = (why, c) => { c.todo('later'); };", "function page(q) { q.skip(10); }",
+      "function fresh(ctx) { ctx.skip(); }", "it('a', (ctx) => {", "  needDb(ctx);", "  later('x', ctx);", "  page(query);", "});", "it('b', () => {", "  fresh(ctx);", "});"],
+    check(result) {
+      assert.deepEqual(result.markers.map((m) => m.kind + " " + m.line + " " + ownerName(result, m.owner) + (m.conditional ? " if " + m.condition : "")),
+        ["skip 2 needDb if !process.env.DB", "todo 4 later"]);
+    },
+  },
+]);
+
 test("final2 FE-5, F6: definitions in branches that exclude each other count once; sequential ones still count", () => {
   const countOf = (path, lines, name) => {
     const scanned = scan(lines.join("\n") + "\n", path);

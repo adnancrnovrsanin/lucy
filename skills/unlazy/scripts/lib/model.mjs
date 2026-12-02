@@ -2333,9 +2333,33 @@ class Model {
   // passes the context. A string or no argument is unconditional.
   // A callback nested in another is read once, by its own context: the outer
   // one skips it, so nesting costs linear time.
+  // A helper function of the file that a callback passes its context to
+  // (`needDb(ctx)`) skips through the parameter that receives it, one level
+  // deep (final fixes, stage 3); the helper's statements reach the tests
+  // that call it, as any helper's do.
   contextMarkers() {
     const { img } = this;
     const cache = new Map();
+    const read = (a, b, re, todo) => {
+      const text = img.flat.slice(a, b);
+      re.lastIndex = 0;
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        const word = m.slice(1).find((g) => g !== undefined);
+        const kind = word === "todo" || todo.includes(word) ? "todo" : "skip";
+        const at = a + m.index;
+        const open = at + m[0].length - 1;
+        const args = img.args(open);
+        const first = args.length ? img.slice(args[0]) : "";
+        const condition = !args.length || isString(first) ? null : img.condition(...args[0]);
+        this.statement({ kind, line: img.lineOf(at), at, condition });
+      }
+    };
+    const helpers = new Map();
+    if (this.lang === "js" || this.lang === null) {
+      for (const d of this.decls) if (d.kind === "function" && d.name && d.params >= 0 && d.bodyOpen >= 0 && d.bodyClose > d.bodyOpen) helpers.set(d.name, d);
+    }
+    const passed = new Map(); // helper declaration -> argument positions given a context
+    const CALL = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g;
     const items = this.decls.filter((d) => d.ctx).map((d) => ({ ctx: d.ctx, holes: [] })).sort((a, b) => a.ctx.from - b.ctx.from);
     const stack = [];
     for (const item of items) {
@@ -2357,18 +2381,32 @@ class Model {
       for (const hole of holes) { if (hole.from > from) segments.push([from, hole.from]); from = Math.max(from, hole.to); }
       if (ctx.to > from) segments.push([from, ctx.to]);
       for (const [a, b] of segments) {
+        read(a, b, re, ctx.todo);
+        if (!helpers.size || !ctx.object || ctx.object === "this") continue;
         const text = img.flat.slice(a, b);
-        re.lastIndex = 0;
-        for (let m = re.exec(text); m; m = re.exec(text)) {
-          const word = m.slice(1).find((g) => g !== undefined);
-          const kind = word === "todo" || ctx.todo.includes(word) ? "todo" : "skip";
-          const at = a + m.index;
-          const open = at + m[0].length - 1;
-          const args = img.args(open);
-          const first = args.length ? img.slice(args[0]) : "";
-          const condition = !args.length || isString(first) ? null : img.condition(...args[0]);
-          this.statement({ kind, line: img.lineOf(at), at, condition });
+        CALL.lastIndex = 0;
+        for (let m = CALL.exec(text); m; m = CALL.exec(text)) {
+          const helper = helpers.get(m[1]);
+          if (!helper) continue;
+          const args = img.args(a + m.index + m[0].length - 1);
+          for (let k = 0; k < args.length; k++) {
+            if (img.slice(args[k]).trim() !== ctx.object) continue;
+            if (!passed.has(helper)) passed.set(helper, new Set());
+            passed.get(helper).add(k);
+          }
         }
+      }
+    }
+    for (const [helper, positions] of passed) {
+      const params = img.flat.slice(helper.params + 1, Math.max(helper.params + 1, img.partner[helper.params])).split(",");
+      for (const k of positions) {
+        const m = /^\s*([A-Za-z_$][\w$]*)/.exec(params[k] || "");
+        if (!m || m[1] === "this") continue;
+        // `t.skip(` is read anywhere by the statement rules already.
+        const kinds = m[1] === "t" ? "todo" : "skip|todo";
+        const source = String.raw`(?<![\w$.])${m[1].replace(/\$/g, "\\$")}\s*\.\s*(${kinds})\s*\(`;
+        if (!cache.has(source)) cache.set(source, new RegExp(source, "g"));
+        read(helper.bodyOpen, helper.bodyClose, cache.get(source), EMPTY);
       }
     }
   }
@@ -3341,6 +3379,7 @@ function jsAliases(img) {
   const out = new Map();
   for (let n = 0; n < img.N; n++) {
     const code = img.lines[n].code;
+    if (img.lines[n].column >= 0 && /^\s*import\s*\{/.test(code)) importAliases(img, img.starts[n] + code.indexOf("{"), out);
     if (img.lines[n].column < 0 || !/^\s*(?:export\s+)?(?:const|let|var)\s/.test(code)) continue;
     const m = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=(?![=>])\s*/.exec(code);
     if (!m) continue;
@@ -3356,6 +3395,18 @@ function jsAliases(img) {
   return out;
 }
 const ALIAS_HINT = /(?<![\w$.])[xf]?(?:it|test|specify|describe|context|suite)\b/;
+
+// A test or group call imported under another name (final fixes, stage 3):
+// `import { test as check, describe as group } from 'vitest'`, over one line
+// or several. `open` is the import list's `{`.
+function importAliases(img, open, out) {
+  const close = img.partner[open];
+  if (close < 0) return;
+  for (const part of img.flat.slice(open + 1, close).split(",")) {
+    const m = /^\s*(it|test|specify|describe|context|suite)\s+as\s+([A-Za-z_$][\w$]*)\s*$/.exec(part);
+    if (m) out.set(m[2], { kind: GROUP_CORES.has(m[1]) ? "group" : "test", markers: [] });
+  }
+}
 
 // Where a binding's value that starts at `a` ends: a `;` outside brackets,
 // or a line end the expression does not continue past (a ternary or an

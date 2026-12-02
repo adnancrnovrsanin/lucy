@@ -1750,6 +1750,11 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   // Final fixes, stage 2: the limits of the never-run and retitle rules.
   assert.match(out, /an if whose condition is an empty string \(falsy\s+in JS and Python, truthy in Ruby\)/);
   assert.match(out, /a handler or never-run block left by a\s+deleted test and taken up by a new test in its file \(read as a retitle\)/);
+  // Final fixes, stage 3: the gaps left on the list.
+  assert.match(out, /marks\s+a\s+test\s+class\s+inherits\s+from\s+a\s+base\s+class/);
+  assert.match(out, /failures\s+swallowed\s+by\s+a\s+form\s+other\s+than\s+a\s+catch,\s+except,\s+or\s+rescue\s+handler/);
+  assert.match(out, /a\s+Python\s+test\s+class\s+defined\s+again\s+or\s+a\s+test\s+name\s+assigned\s+another\s+value/);
+  assert.match(out, /a\s+private\s+JUnit\s+5\s+test\s+method,\s+tests\s+registered\s+after\s+an\s+await\s+in\s+an\s+async\s+describe/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -3971,6 +3976,44 @@ const FINAL2 = [
 const final2Repo = evidenceRepo("final2", FINAL2);
 imageRuleTests("final fixes, stage 2", final2Repo, FINAL2);
 
+// ------------------------------------------------------------- final fixes, stage 3
+
+// Vocabulary gaps closed in the final round, one commit: a test call
+// imported under another name (G5) and a helper that skips through the test
+// context a test passes it (G1), with a renamed import of another name and a
+// helper given something other than the context as controls.
+const CTX_HELPER = (body, calls) => ["function needDb(ctx) {", body, "}", "test('queries', (ctx) => {", "  needDb(ctx);", "  expect(q()).toBe(1);", "});",
+  "test('adds', (ctx) => {", ...(calls ? ["  needDb(ctx);"] : []), "  expect(add(1, 2)).toBe(3);", "});"];
+const FINAL3 = [
+  { name: "vocabulary", cases: [
+    { name: "G5: a skip on a test called through a renamed import",
+      files: {
+        "tests/f3v/a.test.js": [["import { test as check } from 'vitest';", "check('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});"],
+          ["import { test as check } from 'vitest';", "check.skip('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});"]],
+      },
+      errors: ["tests/f3v/a.test.js:2: skip marker added: check.skip('adds', () => {  [skip-marker]"] },
+    { name: "G5 control: a renamed import of another name is no test call",
+      files: {
+        "tests/f3v/b.test.js": [["import { run as check } from './util';", "test('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});"],
+          ["import { run as check } from './util';", "test('adds', () => {", "  expect(add(1, 2)).toBe(3);", "});", "check.skip('later', () => {});"]],
+      } },
+    { name: "G1: an existing test newly calls a helper that skips through the context, and a helper's body starts skipping",
+      files: {
+        "tests/f3v/c.test.js": [CTX_HELPER("  if (!process.env.DB) ctx.skip();", false), CTX_HELPER("  if (!process.env.DB) ctx.skip();", true)],
+        "tests/f3v/d.test.js": [CTX_HELPER("  return 1;", true), CTX_HELPER("  ctx.skip();", true)],
+      },
+      errors: ["tests/f3v/c.test.js:8: skip marker added: adds now skipped by if (!process.env.DB) ctx.skip();  [skip-marker]",
+        "tests/f3v/d.test.js:2: skip marker added: ctx.skip();  [skip-marker]"] },
+    { name: "G1 control: a helper given something other than the context skips nothing",
+      files: {
+        "tests/f3v/e.test.js": [["function page(q) {", "  return q;", "}", "test('adds', (ctx) => {", "  page(rows);", "  expect(add(1, 2)).toBe(3);", "});"],
+          ["function page(q) {", "  return q.skip(10);", "}", "test('adds', (ctx) => {", "  page(rows);", "  expect(add(1, 2)).toBe(3);", "});"]],
+      } },
+  ] },
+];
+const final3Repo = evidenceRepo("final3", FINAL3);
+imageRuleTests("final fixes, stage 3", final3Repo, FINAL3);
+
 // F9: a range that deletes thousands of tests with thousands of sources
 // stays linear: tests that name a missing path, tests whose source shares
 // their stem, and Python tests that import a deleted module by dotted name.
@@ -4023,11 +4066,20 @@ test("final fixes, stage 2/speed: F9, 6,000 deleted tests with 6,000 deleted sou
 // languages, plus one file padded to 300,000 lines, in one committed range.
 // Every file changes one assertion and gains one test; five files (one per
 // language) skip an existing test, and the padded file skips its only test on
-// line 1. The script must finish within 60 seconds with exactly those six
-// errors and no warning. The repository is written with git fast-import, so
-// the fixture costs seconds, not minutes.
+// line 1. The script must give exactly those six errors and no warning, and
+// finish within 60 seconds or, on a slow or busy machine, within PERF_RATIO
+// times a calibration run at a tenth of the size (200 files, 30,000 padding
+// lines). A linear script takes about nine times as long on the full range as
+// on the calibration range; a quadratic path takes up to a hundred times as
+// long, so it fails however loaded the machine is, while ordinary load slows
+// both runs alike. The calibration runs before the full range and, when the
+// full range is over 60 seconds, again after it, and the slower of the two
+// counts, so a burst of load during the full run alone does not fail it. The
+// repositories are written with git fast-import, so the fixtures cost
+// seconds, not minutes.
 const PERF_FILES = 2000;
 const PERF_BUDGET_MS = 60000;
+const PERF_RATIO = 20;
 const PERF_WEAKENED = new Set([1000, 1001, 1002, 1003, 1004]);
 const PERF_FAMILIES = ["js", "py", "go", "java", "rb"];
 
@@ -4104,8 +4156,8 @@ function perfFile(i, edit, weaken, count = Infinity) {
   return { text: rows.join("\n") + "\n", count: k };
 }
 
-const perf = once(() => {
-  const dir = makeRepo("perf");
+function perfRepo(name, files, padding, weakened) {
+  const dir = makeRepo(name);
   const chunks = [];
   let mark = 0;
   const blob = (text) => {
@@ -4120,37 +4172,55 @@ const perf = once(() => {
   };
   const padded = (weaken) => {
     const rows = [(weaken ? "it.skip" : "it") + "('padded', () => {", "  expect(pad()).toBe(1);", "});"];
-    for (let k = 0; k < 300000; k++) rows.push("// padding line " + k);
+    for (let k = 0; k < padding; k++) rows.push("// padding line " + k);
     return rows.join("\n") + "\n";
   };
   const base = [["tests/perf/padded.test.js", blob(padded(false))]];
   const head = [["tests/perf/padded.test.js", blob(padded(true))]];
-  for (let i = 0; i < PERF_FILES; i++) {
+  for (let i = 0; i < files; i++) {
     const before = perfFile(i, false, false);
     base.push([perfPath(i), blob(before.text)]);
-    head.push([perfPath(i), blob(perfFile(i, true, PERF_WEAKENED.has(i), before.count).text)]);
+    head.push([perfPath(i), blob(perfFile(i, true, weakened.has(i), before.count).text)]);
   }
   commitTo("refs/heads/main", "base", base, null);
   commitTo("refs/heads/feat", "codemod", head, "refs/heads/main");
   const imported = spawnSync("git", ["fast-import", "--quiet"], { cwd: dir, input: Buffer.concat(chunks) });
   if (imported.status !== 0) throw new Error("git fast-import failed: " + imported.stderr);
-  return { dir };
-});
+  return dir;
+}
 
-test("performance: 2,000 test files of 50 KB and a padded file finish within 60 seconds with every finding", () => {
-  const { dir } = perf();
+// Runs the script on a performance repository, checks its six findings, and
+// returns the time the script took.
+// It spawns the script itself, since range() would return a cached run.
+function perfRun(dir, weakened) {
   const started = Date.now();
-  const { out, code, last } = range(dir, "main", "feat");
+  const result = spawnSync(process.execPath, [SCRIPT, "--base", "main", "--head", "feat"], { cwd: dir, encoding: "utf8" });
   const elapsed = Date.now() - started;
+  const out = (result.stdout || "") + (result.stderr || "");
+  const code = result.status;
+  const last = out.trimEnd().split(/\r?\n/).pop();
   assert.equal(code, 1, out);
   const errors = findingLines(out, "ERROR");
   const paths = errors.map((row) => row.slice(8, row.indexOf(":", 8))).sort();
-  assert.deepEqual(paths, ["tests/perf/padded.test.js", ...[...PERF_WEAKENED].map(perfPath)].sort(), out);
+  assert.deepEqual(paths, ["tests/perf/padded.test.js", ...[...weakened].map(perfPath)].sort(), out);
   assert.ok(errors.every((row) => row.includes(": skip marker added: ")), out);
   assert.ok(errors.some((row) => row.startsWith("  ERROR tests/perf/padded.test.js:1: ")), out);
   assert.deepEqual(findingLines(out, "WARN "), [], out);
   assert.equal(last, "INTEGRITY FINDINGS: 6", out);
-  assert.ok(elapsed < PERF_BUDGET_MS, "took " + elapsed + " ms, budget " + PERF_BUDGET_MS + " ms");
+  return elapsed;
+}
+
+test("performance: 2,000 test files of 50 KB and a padded file finish in time that scales linearly, with every finding", () => {
+  const calibrationWeakened = new Set([100, 101, 102, 103, 104]);
+  const small = perfRepo("perf-calibration", PERF_FILES / 10, 30000, calibrationWeakened);
+  let calibration = perfRun(small, calibrationWeakened);
+  const elapsed = perfRun(perfRepo("perf", PERF_FILES, 300000, PERF_WEAKENED), PERF_WEAKENED);
+  if (elapsed >= PERF_BUDGET_MS) calibration = Math.max(calibration, perfRun(small, calibrationWeakened));
+  const ratio = elapsed / Math.max(calibration, 1);
+  console.log("     perf: " + elapsed + " ms, calibration " + calibration + " ms, ratio " + ratio.toFixed(1));
+  assert.ok(elapsed < PERF_BUDGET_MS || ratio < PERF_RATIO,
+    "took " + elapsed + " ms, budget " + PERF_BUDGET_MS + " ms, and " + ratio.toFixed(1) + " times the calibration run's " +
+    calibration + " ms, budget " + PERF_RATIO + " times");
 });
 
 // ------------------------------------------------------------- runner
