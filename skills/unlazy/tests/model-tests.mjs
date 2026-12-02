@@ -10,7 +10,7 @@
 
 import assert from "node:assert/strict";
 import { scan } from "../scripts/lib/scan.mjs";
-import { classifyCondition, model, normalizeCondition } from "../scripts/lib/model.mjs";
+import { classifyCondition, definitions, model, normalizeCondition } from "../scripts/lib/model.mjs";
 
 const filter = process.argv[2] || "";
 const tests = [];
@@ -1688,6 +1688,173 @@ cases("final1 data keys", [
       "}",
     ],
     markers: ["skip/data 6 none"],
+  },
+]);
+
+// ------------------------------------------------------------- final fixes, stage 2
+
+// Engine bugs: forms the vocabulary names that the model read wrongly.
+const showBlocks = (result) => result.blocks.map((b) => b.kind + " " + b.line + " " + b.from + "-" + b.to + " " + result.decls[b.owner].name);
+const kindsOf = (result) => result.decls.map((d) => d.kind + " " + (d.name || "?"));
+
+test("final2 E3: never-run if blocks in Go, Rust, and Swift, with braces and no parentheses; a Swift catch is no handler", () => {
+  const go = build("calc/calc_test.go", ["func TestAdd(t *testing.T) {", "\tif false {", "\t\trequire.Equal(t, 3, Add(1, 2))", "\t}",
+    "\tif (false) {", "\t\tt.Fatal(\"x\")", "\t}", "\tif ok {", "\t\tt.Fatal(\"y\")", "\t}", "\tif false {", "\t\tt.Log(\"off\")", "\t} else {", "\t\tt.Fatal(\"z\")", "\t}", "}"]);
+  // The block ends at the if's own brace, so an else block still runs.
+  assert.deepEqual(showBlocks(go), ["dead 2 2-4 TestAdd", "dead 5 5-7 TestAdd", "dead 11 11-13 TestAdd"]);
+  const rs = build("tests/calc.rs", ["#[test]", "fn adds() {", "    if false {", "        assert_eq!(add(1, 2), 3);", "    }", "    if cfg!(windows) {", "        assert!(true);", "    }", "}"]);
+  assert.deepEqual(showBlocks(rs), ["dead 3 3-5 adds"]);
+  const sw = build("Tests/CalcTests/CalcTests.swift", ["class CalcTests: XCTestCase {", "    func testAdd() {", "        if false {", "            XCTAssertEqual(add(1, 2), 3)",
+    "        }", "        do {", "            XCTAssertEqual(try parse(\"1\"), 1)", "        } catch {", "        }", "    }", "}"]);
+  assert.deepEqual(showBlocks(sw), ["dead 3 3-5 testAdd"]);
+});
+
+test("final2 E5: a literal false joined by && or and never holds, and a brace-less if body is its next statement", () => {
+  const table = [["false&&add", "never"], ["x&&false", "never"], ["False and add", "never"], ["(a||b)&&0", "never"], ["a&&false||b", "conditional"],
+    ["!false&&x", "conditional"], ["a&&b", "conditional"], ["false||x", "conditional"], ["band and False", "never"], ["android", "conditional"]];
+  for (const [condition, expected] of table) assert.equal(classifyCondition(condition), expected, condition);
+  const js = build("tests/a.test.js", ["it('a', () => {", "  if (false && add) {", "    expect(add(1, 2)).toBe(3);", "  }", "  if (false) expect(add(1, 2)).toBe(3);",
+    "  if (x && false)", "    expect(f(", "      1)).toBe(3);", "  if (add && true) { expect(1).toBe(1); }", "});"]);
+  assert.deepEqual(showBlocks(js), ["dead 2 2-4 a", "dead 5 5-5 a", "dead 6 6-8 a"]);
+  const py = build("tests/test_a.py", ["def test_a():", "    if False and add:", "        assert add(1, 2) == 3"]);
+  assert.deepEqual(showBlocks(py), ["dead 2 2-3 test_a"]);
+});
+
+cases("final2 python imports", [
+  {
+    name: "E1, E4: parenthesized from-imports over several lines, from-import aliases, and pytest's skip, xfail, and importorskip imported by name",
+    path: "tests/test_calc.py",
+    lines: [
+      "from pytest import (",
+      "    fixture,",
+      "    mark,",
+      ")",
+      "from unittest import (",
+      "    TestCase,",
+      "    skip as sk,",
+      ")",
+      "from pytest import mark as m, skip, xfail as xf, importorskip as ios",
+      "class TestCalc(TestCase):",
+      "    @mark.skip",
+      "    def test_a(self): pass",
+      "    @sk(\"x\")",
+      "    def test_b(self): pass",
+      "    @m.skipif(X, reason=\"r\")",
+      "    def test_c(self): pass",
+      "    def test_d(self):",
+      "        skip(\"x\")",
+      "    def test_e(self):",
+      "        xf(\"x\")",
+      "    def test_f(self):",
+      "        ios(\"yaml\")",
+      "    def test_g(self):",
+      "        self.skip(\"x\")",
+    ],
+    markers: ["skip/annotation 11 TestCalc > test_a", "skip/annotation 13 TestCalc > test_b", "skip/annotation 15 TestCalc > test_c if X", "skip/statement 18 TestCalc > test_d",
+      "skip/statement 20 TestCalc > test_e", "skip/statement 22 TestCalc > test_f if ios(\"yaml\")"],
+  },
+  {
+    name: "E1 control: names on continuation lines of another module's import are not pytest's or unittest's",
+    path: "tests/test_other.py",
+    lines: ["from mylib import (", "    mark,", "    skip,", ")", "@mark.skip", "def test_a(): pass", "def test_b():", "    skip(\"x\")"],
+    markers: [],
+  },
+  {
+    name: "F8: a module-level importorskip is owned by the module or its class",
+    path: "tests/test_np.py",
+    lines: ["import pytest", "np = pytest.importorskip(\"numpy\")", "class TestX:", "    pd = pytest.importorskip(\"pandas\")", "    def test_x(self): pass",
+      "def test_a():", "    yaml = pytest.importorskip(\"yaml\")"],
+    markers: ["skip/module 2 module if pytest.importorskip(\"numpy\")", "skip/module 4 TestX if pytest.importorskip(\"pandas\")",
+      "skip/statement 7 test_a if pytest.importorskip(\"yaml\")"],
+  },
+]);
+
+cases("final2 js", [
+  {
+    name: "E2: TypeScript type arguments on a test call or its .each and .for keep the test and its markers",
+    path: "tests/calc.test.ts",
+    lines: [
+      "interface Case { a: number }",
+      "it.skip.each<Case>([{ a: 1 }])('sum $a', ({ a }) => { expect(a).toBe(1); });",
+      "test.only.each<Case>([{ a: 1 }])('t $a', () => {});",
+      "describe.skip.each<Array<Case>>([[{ a: 1 }]])('g $a', () => {",
+      "  it('x', () => {});",
+      "});",
+      "it.skip.for<Case>([{ a: 1 }])('f $a', () => {});",
+      "it<Ctx>('typed', () => {});",
+      "it.each<Case>([{ a: 1 }])('plain $a', () => {});",
+    ],
+    check(result) {
+      assert.deepEqual(kindsOf(result), ["group Case", "test sum $a", "test t $a", "group g $a", "test x", "test f $a", "test typed", "test plain $a"]);
+      assert.deepEqual(result.markers.map((m) => m.kind + " " + m.line + " " + ownerName(result, m.owner)),
+        ["skip 2 sum $a", "focus 3 t $a", "skip 4 g $a", "skip 7 f $a"]);
+      assert.deepEqual(result.decls.map((d) => d.cases), [undefined, 1, 1, undefined, undefined, 1, undefined, 1]);
+    },
+  },
+  {
+    name: "E6: a member call on a test-call alias reads the member's marker",
+    path: "tests/a.test.js",
+    lines: ["const tt = test;", "tt('adds', () => {});", "tt.skip('subs', () => {});", "tt.only('muls', () => {});", "tt.todo('divs');", "tt.each([1])('x %i', () => {});",
+      "tt.helper('y', () => {});"],
+    check(result) {
+      assert.deepEqual(kindsOf(result), ["test adds", "test subs", "test muls", "test divs"]);
+      assert.deepEqual(result.markers.map((m) => m.kind + " " + m.line + " " + ownerName(result, m.owner)), ["skip 3 subs", "focus 4 muls", "todo 5 divs"]);
+    },
+  },
+]);
+
+test("final2 FE-5, F6: definitions in branches that exclude each other count once; sequential ones still count", () => {
+  const countOf = (path, lines, name) => {
+    const scanned = scan(lines.join("\n") + "\n", path);
+    const defs = definitions(scanned, model(scanned, path));
+    return [...defs.values()].filter((d) => d.name === name).map((d) => d.count + "@" + d.line);
+  };
+  // FE-5: one test per Python version; F6: per platform, in a class too.
+  assert.deepEqual(countOf("tests/test_a.py", ["import sys", "if sys.version_info >= (3, 11):", "    def test_eg():", "        assert ExceptionGroup",
+    "else:", "    def test_eg():", "        assert True"], "test_eg"), ["1@6"]);
+  assert.deepEqual(countOf("tests/test_a.py", ["class TestSep:", "    if sys.platform == 'win32':", "        def test_sep(self):", "            assert SEP == '\\\\'",
+    "    elif sys.platform == 'darwin':", "        def test_sep(self):", "            assert SEP == '/'", "    else:", "        def test_sep(self):", "            assert SEP == '/'"], "test_sep"), ["1@9"]);
+  // An optional dependency: the except and else arms of a try exclude each other.
+  assert.deepEqual(countOf("tests/test_np.py", ["try:", "    import numpy", "except ImportError:", "    def test_np():", "        pytest.skip('no numpy')",
+    "else:", "    def test_np():", "        assert numpy.add(1, 2) == 3"], "test_np"), ["1@7"]);
+  // Minitest, and a case statement's arms.
+  assert.deepEqual(countOf("test/paths_test.rb", ["class PathsTest < Minitest::Test", "  if Gem.win_platform?", "    def test_sep", "      assert_equal '\\\\', SEP",
+    "    end", "  else", "    def test_sep", "      assert_equal '/', SEP", "    end", "  end", "end"], "test_sep"), ["1@7"]);
+  assert.deepEqual(countOf("test/os_test.rb", ["class OsTest < Minitest::Test", "  case RUBY_PLATFORM", "  when /mswin/", "    def test_os", "    end",
+    "  when /darwin/", "    def test_os", "    end", "  end", "end"], "test_os"), ["1@7"]);
+  // Controls: a plain redefinition, a def after a guarded one, two separate
+  // ifs, a try body and its else, two defs in one arm, a loop's body and its
+  // else, and an except arm and a finally all run together.
+  assert.deepEqual(countOf("tests/test_b.py", ["def test_x():", "    pass", "def test_x():", "    pass"], "test_x"), ["2@3"]);
+  assert.deepEqual(countOf("tests/test_b.py", ["if a:", "    def test_x():", "        pass", "def test_x():", "    pass"], "test_x"), ["2@4"]);
+  assert.deepEqual(countOf("tests/test_b.py", ["if a:", "    def test_x():", "        pass", "if b:", "    def test_x():", "        pass"], "test_x"), ["2@5"]);
+  assert.deepEqual(countOf("tests/test_b.py", ["try:", "    def test_x():", "        pass", "except ImportError:", "    pass", "else:", "    def test_x():", "        pass"], "test_x"),
+    ["2@7"]);
+  assert.deepEqual(countOf("tests/test_b.py", ["if a:", "    def test_x():", "        pass", "    def test_x():", "        pass", "else:", "    def test_x():", "        pass"], "test_x"),
+    ["2@7"]);
+  assert.deepEqual(countOf("tests/test_b.py", ["for v in (1,):", "    def test_x():", "        pass", "else:", "    def test_x():", "        pass"], "test_x"), ["2@5"]);
+  assert.deepEqual(countOf("tests/test_b.py", ["try:", "    import numpy", "except ImportError:", "    def test_x():", "        pass", "finally:", "    def test_x():", "        pass"],
+    "test_x"), ["2@7"]);
+});
+
+cases("final2 hooks", [
+  {
+    name: "F3: only the runners' hook names are hooks; setup_database, setUpFixtures, and teardown_db are helpers",
+    path: "tests/test_store.py",
+    lines: ["def setup_module(): pass", "def teardown_function(): pass", "def setup_database(): pass", "def teardown_db(): pass", "class TestA(unittest.TestCase):",
+      "    def setUp(self): pass", "    def setUpClass(cls): pass", "    def setUpTestData(cls): pass", "    def setUpFixtures(self): pass", "    def asyncTearDown(self): pass", "    def setup_method(self): pass",
+      "    def test_a(self): pass"],
+    check(result) {
+      assert.deepEqual(kindsOf(result), ["hook setup_module", "hook teardown_function", "function setup_database", "function teardown_db", "group TestA",
+        "hook setUp", "hook setUpClass", "hook setUpTestData", "function setUpFixtures", "hook asyncTearDown", "hook setup_method", "test test_a"]);
+      const rb = build("test/user_test.rb", ["class UserTest < Minitest::Test", "  def setup", "  end", "  def setup_user", "  end", "  def before_setup", "  end", "  def test_a", "  end", "end"]);
+      assert.deepEqual(kindsOf(rb), ["group UserTest", "hook setup", "function setup_user", "hook before_setup", "test test_a"]);
+      const java = build("src/test/java/ServerTest.java", ["public class ServerTest extends TestCase {", "  protected void setUp() { }", "  private void setUpServer() { }",
+        "  @Test public void testA() { }", "}"]);
+      assert.deepEqual(kindsOf(java), ["group ServerTest", "hook setUp", "function setUpServer", "test testA"]);
+      const swift = build("Tests/ATests/ATests.swift", ["class ATests: XCTestCase {", "    override func setUpWithError() throws { }", "    func setUpServer() { }", "    func testA() { }", "}"]);
+      assert.deepEqual(kindsOf(swift), ["group ATests", "hook setUpWithError", "function setUpServer", "test testA"]);
+    },
   },
 ]);
 

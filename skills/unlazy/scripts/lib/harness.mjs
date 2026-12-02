@@ -106,8 +106,9 @@ const FLAGS = [
   flag(/\bexcludeTags\b/), flag(/\bexcludedGroups\b/), flag(/\bexcludeTestsMatching\b/), flag(/\bexcludeCategories\b/), flag(/\bexcludeGroups\b/),
   flag(/--exclude-(?:group|testsuite)(?![\w-])/),
   ordered(/\bgo\s+test\b/, /\s-skip(?=[\s=]|$)/), ordered(/\bcargo\s+test\b/, /\s--skip(?=[\s=]|$)/),
-  // pytest -m or -k holding not, quoted, bare, or as a list item.
-  flag(/(?:^|[\s"'=[,])-[mk]\s*=?\s*(["'])(?:(?!\1).)*?\bnot\b/), flag(/(?:^|[\s"'=[,])-[mk]\s*=?\s*not\b/),
+  // pytest -m or -k holding not, quoted (the quote escaped inside a JSON
+  // string), bare, or as a list item.
+  flag(/(?:^|[\s"'=[,])-[mk]\s*=?\s*\\?(["'])(?:(?!\\?\1).)*?\bnot\b/), flag(/(?:^|[\s"'=[,])-[mk]\s*=?\s*not\b/),
   flag(/["']-[mk]["']\s*,\s*["'][^"']*\bnot\b/),
   // A runner's own --exclude (Vitest, Mocha, cargo test --workspace).
   { kinds: null, test: (text) => runnerSegment(text, /\s--exclude(?=[\s="']|$)/) },

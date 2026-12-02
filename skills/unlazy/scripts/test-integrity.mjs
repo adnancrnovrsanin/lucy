@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseRaw, probeImages, readImages } from "./lib/images.mjs";
 import { blankLine, desyncFloor, scan } from "./lib/scan.mjs";
-import { model } from "./lib/model.mjs";
+import { definitions, model } from "./lib/model.mjs";
 import { compare } from "./lib/status.mjs";
 import { assertionFacts, assertionKeys, inlineSnapshots, liveText } from "./lib/assertions.mjs";
 import { conftestHook, harnessLine, harnessScope, isHarness, needsImage } from "./lib/harness.mjs";
@@ -88,7 +88,10 @@ exception), or a conditional skip or run gate (skipIf, runIf, pytest's
 skipif, a guarded t.Skip) on a new test, Ginkgo specs or Kotest's other spec styles in a file
 that does not import them, a dropped await, an assertion moved into a
 callback that never runs, failures swallowed by a helper or decorator rather
-than in the test's own body, rows of a table read from a name or of a
+than in the test's own body, an if whose condition is an empty string (falsy
+in JS and Python, truthy in Ruby), a handler or never-run block left by a
+deleted test and taken up by a new test in its file (read as a retitle),
+rows of a table read from a name or of a
 describe.each table, which tests the collection settings a harness file holds
 leave out (pytest's python_classes, Jest's testPathIgnorePatterns; a changed
 setting is only a harness warning), assertions made through a custom helper
@@ -941,23 +944,7 @@ function netAdded(entries, hunks, summaries) {
 // ------------------------------------------------------------- image summaries
 
 const count = (map, key, by = 1) => map.set(key, (map.get(key) || 0) + by);
-
-// Test functions per scope in Python and Ruby, where a later def of a name
-// replaces the earlier one: scope and name to { name, count, line }, line
-// being the last definition's head.
-const DEF_HEAD = /^\s*(?:async\s+)?def\s/;
-function definitions(scanned, result) {
-  if (result.language !== "python" && result.language !== "ruby") return null;
-  const out = new Map();
-  for (const decl of result.decls) {
-    if (decl.kind !== "test" || !decl.name || !DEF_HEAD.test(scanned.lines[decl.line - 1].code)) continue;
-    const parent = decl.parent >= 0 ? result.decls[decl.parent] : null;
-    const key = (parent ? parent.qname || parent.name || "?" : "") + "\0" + decl.name;
-    const seen = out.get(key);
-    out.set(key, { name: decl.name, count: seen ? seen.count + 1 : 1, line: decl.line });
-  }
-  return out;
-}
+const EMPTY = Object.freeze([]);
 
 // The model's swallowing handlers and never-run blocks (lib/model.mjs
 // blocks) that hold a live assertion: { kind, line, text, key, count }, key
@@ -1044,25 +1031,61 @@ function pathStrings(scanned) {
   return [...out];
 }
 
+// The range's deleted source files, indexed once so that each deleted test
+// looks its source up in constant time (final fixes, stage 2: a range that
+// deletes thousands of tests and sources stays linear). Each map holds a
+// key's first source in list order, by its position, so a lookup answers
+// what a scan of the list in order would.
+const stripExt = (path) => path.replace(/\.[^./]+$/, "");
+const goSource = (path) => path.endsWith(".go") && !path.endsWith("_test.go");
+function sourceIndex(deletedSources) {
+  const first = (map, key, k) => { if (!map.has(key)) map.set(key, k); };
+  // Every key the path ends with at a slash, the whole path included.
+  const suffixes = (map, path, k) => {
+    first(map, path, k);
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) first(map, path.slice(i + 1), k);
+  };
+  const index = { list: deletedSources, stem: new Map(), exact: new Map(), noExt: new Map(), ends: new Map(),
+    pyStem: new Map(), pyStemEnds: new Map(), pyDir: new Map(), pyDirEnds: new Map(), goDir: new Map() };
+  deletedSources.forEach((path, k) => {
+    first(index.stem, sourceStem(baseName(path)), k);
+    first(index.exact, path, k);
+    first(index.noExt, stripExt(path), k);
+    suffixes(index.ends, path, k);
+    if (path.endsWith(".py")) {
+      first(index.pyStem, path.slice(0, -3), k);
+      suffixes(index.pyStemEnds, path.slice(0, -3), k);
+      first(index.pyDir, dirOf(path), k);
+      suffixes(index.pyDirEnds, dirOf(path), k);
+    }
+    if (goSource(path)) first(index.goDir, dirOf(path), k);
+  });
+  return index;
+}
+// The first source among maps' answers for keys, or null.
+function firstOf(index, pairs) {
+  let best = Infinity;
+  for (const [map, key] of pairs) { const k = map.get(key); if (k !== undefined && k < best) best = k; }
+  return best === Infinity ? null : index.list[best];
+}
+
 // The deleted source a deleted test file references, or null: a relative
 // specifier resolved from the test's directory (with or without its
 // extension, or naming its directory's index), or a path with a directory
 // that a deleted source ends with.
-function referencedSource(testPath, refs, deletedSources) {
-  const stripExt = (path) => path.replace(/\.[^./]+$/, "");
+function referencedSource(testPath, refs, sources) {
   for (const ref of refs) {
-    let resolved = null;
+    let found;
     if (/^\.\.?\//.test(ref)) {
       const parts = splitPath(testPath).dirs.slice();
       for (const part of ref.split("/")) {
         if (part === "..") parts.pop();
         else if (part !== "." && part !== "") parts.push(part);
       }
-      resolved = parts.join("/");
+      const resolved = parts.join("/");
+      found = firstOf(sources, [[sources.exact, resolved], [sources.noExt, resolved], [sources.noExt, resolved + "/index"]]);
     } else if (!ref.includes("/")) continue;
-    const found = deletedSources.find((path) => (resolved !== null
-      ? path === resolved || stripExt(path) === resolved || stripExt(path) === resolved + "/index"
-      : path === ref || path.endsWith("/" + ref)));
+    else found = firstOf(sources, [[sources.ends, ref]]);
     if (found) return found;
   }
   return null;
@@ -1096,12 +1119,10 @@ const dirOf = (path) => splitPath(path).dirs.join("/");
 // file (`a/b/c.py`), as a package (`a/b/c/__init__.py`), a module a `from`
 // import takes by name, or a package directory deleted whole, matched at the
 // end of a deleted path so a `src/` layout counts. A relative import resolves
-// from the test's directory and must match whole. remaining(dir, recursive,
-// accept) tells whether a file is left in a directory on the head side.
-function pythonSource(testPath, imports, deletedSources, remaining) {
-  const sources = deletedSources.filter((path) => path.endsWith(".py"));
-  if (!sources.length) return null;
-  const stem = (path) => path.slice(0, -3);
+// from the test's directory and must match whole. remaining(dir, true) tells
+// whether a file is left under a directory on the head side.
+function pythonSource(testPath, imports, sources, remaining) {
+  if (!sources.pyStem.size) return null;
   for (const { module, names } of imports) {
     const dots = /^\.*/.exec(module)[0].length;
     const rest = module.slice(dots).replace(/\./g, "/");
@@ -1111,14 +1132,15 @@ function pythonSource(testPath, imports, deletedSources, remaining) {
       for (let d = 1; d < dots; d++) parts.pop();
       base = [...parts, ...(rest ? [rest] : [])].join("/");
     }
-    const matches = (path, cand) => (dots ? path === cand : path === cand || path.endsWith("/" + cand));
+    // A relative import matches a path whole, an absolute one its end.
+    const stems = dots ? sources.pyStem : sources.pyStemEnds;
     const candidates = [base, ...names.map((name) => (base ? base + "/" : "") + name)].filter(Boolean);
     for (const cand of candidates) {
-      const found = sources.find((path) => matches(stem(path), cand) || matches(stem(path), cand + "/__init__"));
+      const found = firstOf(sources, [[stems, cand], [stems, cand + "/__init__"]]);
       if (found) return found;
     }
     if (!base) continue;
-    const inPackage = sources.find((path) => matches(dirOf(path), base));
+    const inPackage = firstOf(sources, [[dots ? sources.pyDir : sources.pyDirEnds, base]]);
     if (inPackage && !remaining(dirOf(inPackage), true)) return inPackage;
   }
   return null;
@@ -1126,11 +1148,10 @@ function pythonSource(testPath, imports, deletedSources, remaining) {
 
 // The deleted source of a deleted Go test file whose package directory lost
 // every non-test .go file in the range, or null.
-function goPackageSource(testPath, deletedSources, remaining) {
+function goPackageSource(testPath, sources, remaining) {
   if (!testPath.endsWith("_test.go")) return null;
   const dir = dirOf(testPath);
-  const goSource = (path) => path.endsWith(".go") && !path.endsWith("_test.go");
-  const found = deletedSources.find((path) => dirOf(path) === dir && goSource(path));
+  const found = firstOf(sources, [[sources.goDir, dir]]);
   return found && !remaining(dir, false, goSource) ? found : null;
 }
 
@@ -1242,22 +1263,53 @@ function tautologiesAdded(entries, summaries) {
 // assertion failures and swallows them, or in an if block that never runs.
 // The range's base copies pay by key (the test's name and the kind), one
 // assertion each, so a test moved with its handler, or a handler's line
-// edited, gives nothing.
+// edited, gives nothing. What is left is paid by the base blocks of the same
+// kind in the same file whose test's name the head copy no longer holds: a
+// retitled test keeps its handler (final fixes, stage 2). A .rs file holding
+// a test module counts as a test file here too.
 function blocksAdded(entries, summaries) {
+  const holdsTests = (entry, path) => isTest(path) || (isRust(path) && (summaries.get(entry) || EMPTY_SUMMARY).rustTests);
   const before = new Map();
   for (const entry of entries) {
     const blocks = (summaries.get(entry) || EMPTY_SUMMARY).blocks;
-    if (blocks && isTest(entry.oldPath)) for (const block of blocks.pre) count(before, block.key, block.count);
+    if (blocks && holdsTests(entry, entry.oldPath)) for (const block of blocks.pre) count(before, block.key, block.count);
   }
-  const found = [];
+  const unpaid = [];
   for (const entry of entries) {
     const blocks = (summaries.get(entry) || EMPTY_SUMMARY).blocks;
-    if (entry.status === "D" || !blocks || !isTest(entry.path)) continue;
+    if (entry.status === "D" || !blocks || !holdsTests(entry, entry.path)) continue;
     for (const block of blocks.post) {
       const paid = Math.min(before.get(block.key) || 0, block.count);
       count(before, block.key, -paid);
-      if (paid < block.count) found.push({ entry, block });
+      if (paid < block.count) unpaid.push({ entry, block, owed: block.count - paid });
     }
+  }
+  const found = [];
+  const retitled = new Map(); // entry -> kind -> { keys, at }
+  for (const item of unpaid) {
+    const { entry, block } = item;
+    if (!retitled.has(entry)) {
+      const summary = summaries.get(entry);
+      const post = summary.models && summary.models.post;
+      const names = new Set(post ? post.decls.map((decl) => decl.name) : []);
+      const byKind = new Map();
+      for (const old of holdsTests(entry, entry.oldPath) ? summary.blocks.pre : []) {
+        if (names.has(old.key.slice(0, old.key.lastIndexOf("\0")))) continue;
+        if (!byKind.has(old.kind)) byKind.set(old.kind, { keys: [], at: 0 });
+        byKind.get(old.kind).keys.push(old.key);
+      }
+      retitled.set(entry, byKind);
+    }
+    const pool = retitled.get(entry).get(block.kind);
+    let owed = item.owed;
+    while (pool && owed > 0 && pool.at < pool.keys.length) {
+      const key = pool.keys[pool.at];
+      const used = Math.min(before.get(key) || 0, owed);
+      count(before, key, -used);
+      owed -= used;
+      if (!before.get(key)) pool.at++;
+    }
+    if (owed > 0) found.push({ entry, block });
   }
   return found;
 }
@@ -1348,10 +1400,17 @@ function evaluate(range, entries, hunks, notes, summaries) {
       owed -= used;
     }
   };
-  const addedTests = entries.filter((e) => (e.status === "A" || e.status === "R") && isTest(e.path));
-  const deletedSources = entries
+  // Added test files by basename, and the deleted sources indexed, so each
+  // deletion looks up its home or source without scanning the range.
+  const addedTests = new Map();
+  for (const e of entries) {
+    if ((e.status !== "A" && e.status !== "R") || !isTest(e.path)) continue;
+    if (!addedTests.has(baseName(e.path))) addedTests.set(baseName(e.path), []);
+    addedTests.get(baseName(e.path)).push(e);
+  }
+  const sources = sourceIndex(entries
     .filter((e) => e.status === "D" && !isTest(e.oldPath) && !isSnapshot(e.oldPath) && SOURCE_FILE.test(baseName(e.oldPath)))
-    .map((e) => e.oldPath);
+    .map((e) => e.oldPath));
   const rehomed = (entry) => {
     const f = recordOf.get(entry);
     const facts = factsOf(entry);
@@ -1379,9 +1438,9 @@ function evaluate(range, entries, hunks, notes, summaries) {
       spend(keys, needed);
       return true;
     }
-    const home = addedTests.find((e) => {
+    const home = (addedTests.get(baseName(entry.oldPath)) || EMPTY).find((e) => {
       const added = factsOf(e);
-      return baseName(e.path) === baseName(entry.oldPath) && Boolean(added && added.post) && left("entry:" + e.path, () => added.post.total) >= needed;
+      return Boolean(added && added.post) && left("entry:" + e.path, () => added.post.total) >= needed;
     });
     if (!home) return false;
     spend([["entry:" + home.path, () => factsOf(home).post.total]], needed);
@@ -1399,22 +1458,36 @@ function evaluate(range, entries, hunks, notes, summaries) {
   // Whether a file is left on the head side in a directory (or under it):
   // the head's tracked files (the private index in working-tree mode, which
   // holds untracked files as intent-to-add) less the range's deletions and
-  // renames away. Listed once, only when a deletion asks.
-  let headFiles = null;
+  // renames away. Listed once, only when a deletion asks, and indexed: the
+  // directories holding a file at any depth, and each directory's own files.
+  let head = null;
   const gonePaths = new Set(entries.filter((e) => e.status === "D" || e.status === "R").map((e) => e.oldPath));
-  const remaining = (dir, recursive, accept = () => true) => {
-    if (headFiles === null) {
+  // remaining(dir, true): any file at any depth; remaining(dir, false,
+  // goSource): a Go source file directly in dir, remembered per directory.
+  const answers = new Map();
+  const remaining = (dir, recursive, accept = null) => {
+    if (head === null) {
       const args = range.committed ? ["ls-tree", "-r", "-z", "--name-only", range.headSha] : ["ls-files", "-z"];
       // A listing that fails leaves every directory full: no excuse.
-      try { headFiles = git(range.top, args, { env: range.env }).split("\0").filter(Boolean); } catch (error) {
+      try {
+        head = { under: new Set(), files: new Map() };
+        for (const path of git(range.top, args, { env: range.env }).split("\0")) {
+          if (!path || gonePaths.has(path)) continue;
+          const dirOfPath = dirOf(path);
+          if (!head.files.has(dirOfPath)) head.files.set(dirOfPath, []);
+          head.files.get(dirOfPath).push(path);
+          head.under.add("");
+          for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) head.under.add(path.slice(0, i));
+        }
+      } catch (error) {
         if (error instanceof Unknown && !(error instanceof TooLarge)) throw error;
-        headFiles = false;
+        head = false;
       }
     }
-    if (headFiles === false) return true;
-    const prefix = dir ? dir + "/" : "";
-    return headFiles.some((path) => path.startsWith(prefix) && !gonePaths.has(path)
-      && (recursive || !path.slice(prefix.length).includes("/")) && accept(path));
+    if (head === false) return true;
+    if (recursive) return head.under.has(dir);
+    if (!answers.has(dir)) answers.set(dir, (head.files.get(dir) || EMPTY).some(accept || (() => true)));
+    return answers.get(dir);
   };
   for (const entry of entries) {
     // Rule 1 reads source files: a README, a tsconfig, or a YAML resource
@@ -1435,10 +1508,10 @@ function evaluate(range, entries, hunks, notes, summaries) {
     const message = gone ? "test file deleted" : "test file renamed out of the test pattern to " + entry.path;
     const stem = testStem(baseName(entry.oldPath));
     const refs = summaries.get(entry) || EMPTY_SUMMARY;
-    const source = deletedSources.find((path) => sourceStem(baseName(path)) === stem)
-      || (gone ? referencedSource(entry.oldPath, refs.refs, deletedSources)
-        || pythonSource(entry.oldPath, refs.imports, deletedSources, remaining)
-        || goPackageSource(entry.oldPath, deletedSources, remaining) : null);
+    const source = firstOf(sources, [[sources.stem, stem]])
+      || (gone ? referencedSource(entry.oldPath, refs.refs, sources)
+        || pythonSource(entry.oldPath, refs.imports, sources, remaining)
+        || goPackageSource(entry.oldPath, sources, remaining) : null);
     if (source) finding(warnings.deleted, entry.oldPath, null, message + " with its source " + source, "test-deleted");
     else finding(errors, entry.oldPath, null, message, "test-deleted");
   }

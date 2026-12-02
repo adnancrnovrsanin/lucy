@@ -87,6 +87,17 @@ test("deselection: --ignore-glob, norecursedirs, and a runner's --exclude count"
   }
 });
 
+// Final fixes, stage 2, F11: inside a JSON string a quote is escaped.
+test("deselection: pytest -m or -k holding not in a package.json script, its quote escaped, counts", () => {
+  for (const text of ["    \"test\": \"pytest -m \\\"not slow\\\"\"", "    \"test\": \"pytest -k \\\"not flaky and fast\\\"\"", "    \"test\": \"pytest -m='not slow'\""]) {
+    assert.ok(counts("package.json", text), text);
+  }
+  // The quoted value ends at its escaped quote: a not after it is no part of it.
+  for (const text of ["    \"test\": \"pytest -m \\\"slow\\\"\"", "    \"test\": \"pytest -k \\\"notation\\\"\"", "    \"test\": \"pytest -m \\\"slow\\\" tests/not/\""]) {
+    assert.ok(!counts("package.json", text), text);
+  }
+});
+
 test("deselection: JVM and PHP exclusion keys, Cargo test switches, and Gradle one-liners count", () => {
   assert.ok(counts("build.gradle", "  useJUnit { excludeCategories 'com.x.Slow' }"));
   assert.ok(counts("build.gradle", "  useTestNG { excludeGroups 'slow' }"));

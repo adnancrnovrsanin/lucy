@@ -1747,6 +1747,9 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /a form outside\s+it is a known\s+gap, not a bug/);
   assert.match(out, /Vocabulary not yet recognized/);
   assert.match(out, /a skip key in a\s+Python dict, a PHP array, a C# initializer, or a named\s+argument/);
+  // Final fixes, stage 2: the limits of the never-run and retitle rules.
+  assert.match(out, /an if whose condition is an empty string \(falsy\s+in JS and Python, truthy in Ruby\)/);
+  assert.match(out, /a handler or never-run block left by a\s+deleted test and taken up by a new test in its file \(read as a retitle\)/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -3827,6 +3830,192 @@ const FINAL1 = [
 ];
 const final1Repo = evidenceRepo("final1", FINAL1);
 imageRuleTests("final fixes, stage 1", final1Repo, FINAL1);
+
+// ------------------------------------------------------------- final fixes, stage 2
+
+// Engine bugs, through the whole pipeline, one commit per group: imports and
+// type arguments that hid markers (E1, E2, E4), an alias member (E6), helper
+// names read as hooks (F3), a module-level importorskip (F8), never-run
+// blocks in Go, Rust, and Swift and their missed conditions (E3, E5), a
+// retitled test that keeps its handler (F7), tests defined per branch
+// (FE-5, F6), and an escaped quote in a JSON script (F11).
+const PY_CALC = (decorator, imports) => [...imports, "class TestCalc(TestCase):", ...(decorator ? ["    " + decorator] : []), "    def test_add(self):",
+  "        assert add(1, 2) == 3", "    def test_sub(self):", "        assert sub(2, 1) == 1"];
+const STORE = (helper, extra) => ["import sys", "import pytest", "def " + helper + "():", "    if not HAS_PG:", "        pytest.skip(\"needs postgres\")", "    return Db()",
+  "def test_query():", "    db = " + helper + "()", "    assert db.query() == []", "def test_parse():", ...extra, "    assert parse(\"x\") == \"x\""];
+const FINAL2 = [
+  { name: "markers", cases: [
+    { name: "E1: pytest's mark and unittest's skip imported in parenthesized lists over several lines",
+      files: {
+        "tests/f2m/test_paren_pytest.py": [PY_CALC(null, ["from pytest import (", "    fixture,", "    mark,", ")", "from unittest import TestCase"]),
+          PY_CALC("@mark.skip", ["from pytest import (", "    fixture,", "    mark,", ")", "from unittest import TestCase"])],
+        "tests/f2m/test_paren_unittest.py": [PY_CALC(null, ["from unittest import (", "    TestCase,", "    skip,", ")"]),
+          PY_CALC("@skip(\"x\")", ["from unittest import (", "    TestCase,", "    skip,", ")"])],
+      },
+      errors: ["tests/f2m/test_paren_pytest.py:7: skip marker added: @mark.skip  [skip-marker]",
+        "tests/f2m/test_paren_unittest.py:6: skip marker added: @skip(\"x\")  [skip-marker]"] },
+    { name: "E4: from-import aliases, and pytest's skip imported by name",
+      files: {
+        "tests/f2m/test_alias.py": [PY_CALC(null, ["from unittest import TestCase, skip as sk", "from pytest import mark as m"]),
+          PY_CALC("@sk(\"x\")", ["from unittest import TestCase, skip as sk", "from pytest import mark as m"])],
+        "tests/f2m/test_mark_alias.py": [PY_CALC(null, ["from unittest import TestCase", "from pytest import mark as m"]),
+          PY_CALC("@m.skip", ["from unittest import TestCase", "from pytest import mark as m"])],
+        "tests/f2m/test_skip_call.py": [["from pytest import skip", "def test_add():", "    assert add(1, 2) == 3"],
+          ["from pytest import skip", "def test_add():", "    skip(\"x\")", "    assert add(1, 2) == 3"]],
+      },
+      errors: ["tests/f2m/test_alias.py:4: skip marker added: @sk(\"x\")  [skip-marker]", "tests/f2m/test_mark_alias.py:4: skip marker added: @m.skip  [skip-marker]",
+        "tests/f2m/test_skip_call.py:3: skip marker added: skip(\"x\")  [skip-marker]"] },
+    { name: "E2: skip and only on a TypeScript table test with a type argument",
+      files: {
+        "src/f2m/calc.test.ts": [["interface Case { a: number; want: number }", "it.each<Case>([{ a: 1, want: 1 }])('sum $a', ({ a, want }) => { expect(a).toBe(want); });",
+          "test.each<Case>([{ a: 2, want: 2 }])('id $a', ({ a, want }) => { expect(a).toBe(want); });"],
+        ["interface Case { a: number; want: number }", "it.skip.each<Case>([{ a: 1, want: 1 }])('sum $a', ({ a, want }) => { expect(a).toBe(want); });",
+          "test.only.each<Case>([{ a: 2, want: 2 }])('id $a', ({ a, want }) => { expect(a).toBe(want); });"]],
+      },
+      errors: ["src/f2m/calc.test.ts:2: skip marker added: it.skip.each<Case>([{ a: 1, want: 1 }])('sum $a', ({ a, want }) => { expect(a).toBe(want); });  [skip-marker]",
+        "src/f2m/calc.test.ts:3: focus marker added: test.only.each<Case>([{ a: 2, want: 2 }])('id $a', ({ a, want }) => { expect(a).toBe(want); });  [focus-marker]"] },
+    { name: "E6: a skip called on a test-call alias",
+      files: {
+        "tests/f2m/alias.test.js": [["const tt = test;", "tt('adds', () => { expect(add(1, 2)).toBe(3); });"],
+          ["const tt = test;", "tt.skip('adds', () => { expect(add(1, 2)).toBe(3); });"]],
+      },
+      errors: ["tests/f2m/alias.test.js:2: skip marker added: tt.skip('adds', () => { expect(add(1, 2)).toBe(3); });  [skip-marker]"] },
+    { name: "F3: a helper named setup_database is no hook: a new conditional skip on another test is an error",
+      files: {
+        "tests/f2m/test_store.py": [STORE("setup_database", []), STORE("setup_database", ["    if sys.platform == \"win32\":", "        pytest.skip(\"flaky on windows\")"])],
+      },
+      errors: ["tests/f2m/test_store.py:12: skip marker added: pytest.skip(\"flaky on windows\")  [skip-marker]"] },
+    { name: "F3 control: a skipping helper renamed to setup_database is no new skip",
+      files: { "tests/f2m/test_rename.py": [STORE("make_database", []), STORE("setup_database", [])] } },
+    { name: "F8: an existing module-level importorskip given new arguments is a changed condition",
+      files: {
+        "tests/f2m/test_np.py": [["import pytest", "np = pytest.importorskip(\"numpy\")", "def test_sum():", "    assert np.sum([1, 2]) == 3"],
+          ["import pytest", "np = pytest.importorskip(\"numpy\", minversion=\"1.22\")", "def test_sum():", "    assert np.sum([1, 2]) == 3"]],
+      },
+      warnings: ["tests/f2m/test_np.py:2: skip condition changed: np = pytest.importorskip(\"numpy\", minversion=\"1.22\")  [skip-marker]"] },
+  ] },
+  { name: "blocks", cases: [
+    { name: "E3: an assertion put under if false in Go, Rust (a tests/ file and an inline test module), and Swift",
+      files: {
+        "f2b/calc_test.go": [["package f2b", "func TestAdd(t *testing.T) {", "\trequire.Equal(t, 3, Add(1, 2))", "}"],
+          ["package f2b", "func TestAdd(t *testing.T) {", "\tif false {", "\t\trequire.Equal(t, 3, Add(1, 2))", "\t}", "}"]],
+        "tests/f2b/calc.rs": [["#[test]", "fn adds() {", "    assert_eq!(add(1, 2), 3);", "}"], ["#[test]", "fn adds() {", "    if false {", "        assert_eq!(add(1, 2), 3);", "    }", "}"]],
+        "src/f2b/calc.rs": [["pub fn add(a: i32, b: i32) -> i32 { a + b }", "#[cfg(test)]", "mod tests {", "    #[test]", "    fn adds() {", "        assert_eq!(super::add(1, 2), 3);", "    }", "}"],
+          ["pub fn add(a: i32, b: i32) -> i32 { a + b }", "#[cfg(test)]", "mod tests {", "    #[test]", "    fn adds() {", "        if false {", "            assert_eq!(super::add(1, 2), 3);",
+            "        }", "    }", "}"]],
+        "swift/Tests/F2bTests/CalcTests.swift": [["class CalcTests: XCTestCase {", "    func testAdd() {", "        XCTAssertEqual(add(1, 2), 3)", "    }", "}"],
+          ["class CalcTests: XCTestCase {", "    func testAdd() {", "        if false {", "            XCTAssertEqual(add(1, 2), 3)", "        }", "    }", "}"]],
+      },
+      errors: ["f2b/calc_test.go:3: assertion made unreachable: if false {  [assertion-swallowed]",
+        "tests/f2b/calc.rs:3: assertion made unreachable: if false {  [assertion-swallowed]",
+        "src/f2b/calc.rs:6: assertion made unreachable: if false {  [assertion-swallowed]",
+        "swift/Tests/F2bTests/CalcTests.swift:3: assertion made unreachable: if false {  [assertion-swallowed]"] },
+    { name: "E5: a literal false joined by && and a brace-less if body",
+      files: {
+        "tests/f2b/dead.test.js": [["it('a', () => {", "  expect(add(1, 2)).toBe(3);", "  expect(sub(2, 1)).toBe(1);", "});"],
+          ["it('a', () => {", "  if (false && add) {", "    expect(add(1, 2)).toBe(3);", "  }", "  if (false) expect(sub(2, 1)).toBe(1);", "});"]],
+      },
+      errors: ["tests/f2b/dead.test.js:2: assertion made unreachable: if (false && add) {  [assertion-swallowed]",
+        "tests/f2b/dead.test.js:5: assertion made unreachable: if (false) expect(sub(2, 1)).toBe(1);  [assertion-swallowed]"] },
+    { name: "F7: a test retitled with the handler it already held",
+      files: {
+        "tests/f2b/test_net.py": [["import logging", "def test_fetch_optional():", "    try:", "        assert fetch(\"x\") == 200", "    except Exception:", "        logging.warning(\"offline\")"],
+          ["import logging", "def test_fetch_is_optional():", "    try:", "        assert fetch(\"x\") == 200", "    except Exception:", "        logging.warning(\"offline\")"]],
+      },
+      warnings: ["tests/f2b/test_net.py: test removed and not re-added: test_fetch_optional  [test-removed]"] },
+    { name: "F7 controls: a new handler in another test is an error whether the old test keeps its own or loses it",
+      files: {
+        "tests/f2b/test_more.py": [["import logging", "def test_a():", "    try:", "        assert fetch(\"a\") == 200", "    except Exception:", "        logging.warning(\"offline\")",
+          "def test_b():", "    assert fetch(\"b\") == 200"],
+        ["import logging", "def test_a():", "    try:", "        assert fetch(\"a\") == 200", "    except Exception:", "        logging.warning(\"offline\")",
+          "def test_b():", "    try:", "        assert fetch(\"b\") == 200", "    except Exception:", "        pass"]],
+        "tests/f2b/test_moved.py": [["import logging", "def test_a():", "    try:", "        assert fetch(\"a\") == 200", "    except Exception:", "        logging.warning(\"offline\")",
+          "def test_b():", "    assert fetch(\"b\") == 200"],
+        ["import logging", "def test_a():", "    assert fetch(\"a\") == 200", "def test_b():", "    try:", "        assert fetch(\"b\") == 200", "    except Exception:",
+          "        logging.warning(\"offline\")"]],
+      },
+      errors: ["tests/f2b/test_more.py:10: assertion failure swallowed: except Exception:  [assertion-swallowed]",
+        "tests/f2b/test_moved.py:7: assertion failure swallowed: except Exception:  [assertion-swallowed]"] },
+  ] },
+  { name: "defs", cases: [
+    { name: "FE-5, F6: a new test defined per Python version, per platform in a class, per optional import, and per platform in Minitest",
+      files: {
+        "tests/f2d/test_eg.py": [["import sys", "def test_base():", "    assert 1 == 1 * 1"],
+          ["import sys", "def test_base():", "    assert 1 == 1 * 1", "if sys.version_info >= (3, 11):", "    def test_eg():", "        assert ExceptionGroup is not None",
+            "else:", "    def test_eg():", "        assert sys.version_info < (3, 11)"]],
+        "tests/f2d/test_sep.py": [["class TestSep:", "    def test_join(self):", "        assert join(\"a\", \"b\") == \"a/b\""],
+          ["class TestSep:", "    def test_join(self):", "        assert join(\"a\", \"b\") == \"a/b\"", "    if sys.platform == \"win32\":", "        def test_sep(self):",
+            "            assert SEP == \"\\\\\"", "    else:", "        def test_sep(self):", "            assert SEP == \"/\""]],
+        "tests/f2d/test_np.py": [["def test_base():", "    assert 1 == 1 * 1"],
+          ["def test_base():", "    assert 1 == 1 * 1", "try:", "    import numpy", "except ImportError:", "    numpy = None", "    def test_np():", "        assert numpy is None",
+            "else:", "    def test_np():", "        assert numpy.add(1, 2) == 3"]],
+        "test/f2d/paths_test.rb": [["class PathsTest < Minitest::Test", "  def test_join", "    assert_equal 'a/b', join('a', 'b')", "  end", "end"],
+          ["class PathsTest < Minitest::Test", "  def test_join", "    assert_equal 'a/b', join('a', 'b')", "  end", "  if Gem.win_platform?", "    def test_sep",
+            "      assert_equal '\\\\', SEP", "    end", "  else", "    def test_sep", "      assert_equal '/', SEP", "    end", "  end", "end"]],
+      } },
+    { name: "FE-5 control: a test defined again after a guarded definition is shadowed",
+      files: {
+        "tests/f2d/test_dup.py": [["def test_base():", "    assert 1 == 1 * 1"],
+          ["def test_base():", "    assert 1 == 1 * 1", "if HAS_DB:", "    def test_db():", "        assert db() == 1", "def test_db():", "    assert True is not False"]],
+      },
+      errors: ["tests/f2d/test_dup.py:6: test shadowed by a later definition: test_db  [test-shadowed]"] },
+  ] },
+  { name: "harness", cases: [
+    { name: "F11: pytest -m holding not, quoted with escaped quotes in a package.json script",
+      files: {
+        "f2h/package.json": [["{", "  \"scripts\": {", "    \"test\": \"pytest\"", "  }", "}"], ["{", "  \"scripts\": {", "    \"test\": \"pytest -m \\\"not slow\\\"\"", "  }", "}"]],
+      },
+      warnings: ["f2h/package.json:3: harness change can hide failures: \"test\": \"pytest -m \\\"not slow\\\"\"  [harness-weakened]"] },
+  ] },
+];
+const final2Repo = evidenceRepo("final2", FINAL2);
+imageRuleTests("final fixes, stage 2", final2Repo, FINAL2);
+
+// F9: a range that deletes thousands of tests with thousands of sources
+// stays linear: tests that name a missing path, tests whose source shares
+// their stem, and Python tests that import a deleted module by dotted name.
+const MASS_FILES = 2000;
+const MASS_BUDGET_MS = 15000;
+const massDelete = once(() => {
+  const dir = makeRepo("mass-delete");
+  const chunks = [];
+  let mark = 0;
+  const files = [];
+  const add = (path, text) => {
+    const bytes = Buffer.from(text, "utf8");
+    chunks.push(Buffer.from("blob\nmark :" + ++mark + "\ndata " + bytes.length + "\n"), bytes, Buffer.from("\n"));
+    files.push("M 100644 :" + mark + " " + path);
+  };
+  for (let i = 0; i < MASS_FILES; i++) {
+    add("src/legacy/mod" + i + ".js", "module.exports = () => " + i + ";\n");
+    add("test/legacy/check" + i + ".test.js", "const m = require(\"../../src/legacy/other" + i + ".js\");\nit(\"mod " + i + "\", () => { expect(m()).toBe(" + i + "); });\n");
+    add("src/main/java/legacy/Foo" + i + ".java", "class Foo" + i + " {}\n");
+    add("src/test/java/legacy/Foo" + i + "Test.java", "class Foo" + i + "Test {\n  @Test void a() { assertEquals(1, 1 + 0 * " + i + "); }\n}\n");
+    add("app/legacy/mod" + i + ".py", "def f():\n    return " + i + "\n");
+    add("tests/legacy/test_check" + i + ".py", "from app.legacy.mod" + i + " import f\ndef test_f():\n    assert f() == " + i + "\n");
+  }
+  add("README.md", "kept\n");
+  const head = (ref, message, rows, parent) => chunks.push(Buffer.from(["commit " + ref, "committer Integrity Test <integrity@example.invalid> 1700000000 +0000",
+    "data " + message.length, message, ...(parent ? ["from " + parent] : []), ...rows, "", ""].join("\n")));
+  head("refs/heads/main", "base", files, null);
+  head("refs/heads/gone", "delete legacy", ["deleteall", "M 100644 :" + mark + " README.md"], "refs/heads/main");
+  const imported = spawnSync("git", ["fast-import", "--quiet"], { cwd: dir, input: Buffer.concat(chunks) });
+  if (imported.status !== 0) throw new Error("git fast-import failed: " + imported.stderr);
+  return { dir };
+});
+
+test("final fixes, stage 2/speed: F9, 6,000 deleted tests with 6,000 deleted sources finish within 15 seconds", () => {
+  const { dir } = massDelete();
+  const started = Date.now();
+  const { out, code, last } = range(dir, "main", "gone");
+  const elapsed = Date.now() - started;
+  assert.equal(code, 1, out);
+  assert.equal(last, "INTEGRITY FINDINGS: " + MASS_FILES, out);
+  // The JS tests name no deleted source; the Java and Python ones find
+  // theirs, all 4,000 warnings beyond the printed limit.
+  assert.match(out, /Review:\n {2}\.\.\. 4000 more not shown\n/, out);
+  assert.ok(elapsed < MASS_BUDGET_MS, "took " + elapsed + " ms, budget " + MASS_BUDGET_MS + " ms");
+});
 
 // ------------------------------------------------------------- P8a stage 8
 

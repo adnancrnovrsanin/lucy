@@ -151,17 +151,21 @@ function evaluate(text) {
 
 // "always", "never", or "conditional". A condition with no identifier, or one
 // joined at top level to a literal true by || or or, is always true; one made
-// only of literals that evaluates to false never holds.
+// only of literals that evaluates to false never holds, and so does one whose
+// every part joined by || or or is joined to such a literal false by && or
+// and (`false && x`, `x and False`).
 export function classifyCondition(condition) {
   const code = String(condition).replace(JSON_STRING, "\"\"");
-  for (const part of splitTop(stripParens(code), /\|\||or(?![\w$])/y)) {
+  const parts = splitTop(stripParens(code), /\|\||or(?![\w$])/y);
+  for (const part of parts) {
     const bare = stripParens(part);
     if (TRUE_WORDS.has(bare) || bare === "!false" || bare === "!False" || bare === "not False" || bare === "notFalse") return "always";
   }
   const identifiers = (code.match(/[A-Za-z_$][\w$]*/g) || []).filter((w) => !LITERAL_WORDS.has(w));
-  if (identifiers.length) return "conditional";
-  const value = evaluate(code);
-  return value === false ? "never" : "always";
+  if (!identifiers.length) return evaluate(code) === false ? "never" : "always";
+  const literalFalse = (term) => !(term.match(/[A-Za-z_$][\w$]*/g) || []).some((w) => !LITERAL_WORDS.has(w)) && evaluate(term) === false;
+  if (parts.every((part) => splitTop(stripParens(part), /&&|and(?![\w$])/y).some(literalFalse))) return "never";
+  return "conditional";
 }
 
 const negate = (c) => "!(" + c + ")";
@@ -202,7 +206,12 @@ const TYPED_LANGS = new Set(["java", "csharp", "groovy", "c", null]);
 const TEST_ANNOTATIONS = new Set(["Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate", "Fact", "Theory",
   "TestMethod", "TestCase", "TestCaseSource", "DataTestMethod", "SkippableFact", "SkippableTheory", "test", "rstest", "test_case"]);
 const HOOK_ANNOTATION = /^(?:(?:Before|After)(?:Each|All|Class|Method|Test|Suite|Groups|TestClass)?|SetUp|TearDown|OneTimeSetUp|OneTimeTearDown|TestInitialize|TestCleanup|ClassInitialize|ClassCleanup|AssemblyInitialize|AssemblyCleanup)$/;
-const HOOK_NAME = /^(?:setUp\w*|setup(?:_\w+|Spec|WithError)?|tearDown\w*|teardown(?:_\w+)?|before_setup|after_teardown|cleanup(?:Spec)?|TestMain)$/;
+// The runners' own hook names, exactly: unittest's (Django's setUpTestData
+// too), PHPUnit's, and XCTest's setUp and tearDown kin, pytest's xunit hooks,
+// Minitest's, Spock's, and Go's TestMain. Any other setup_* or setUp*
+// function is a helper (final fixes, stage 2), whose markers reach only the
+// tests that call it.
+const HOOK_NAME = /^(?:(?:setUp|tearDown)(?:Class|Module|WithError)?|setUpBeforeClass|tearDownAfterClass|setUpTestData|asyncSetUp|asyncTearDown|(?:setup|teardown)(?:_(?:module|function|method|class))?|(?:before|after)_(?:setup|teardown)|setupSpec|cleanup(?:Spec)?|TestMain)$/;
 const TEST_NAME = {
   python: /^test/, ruby: /^test_/, php: /^test/, go: /^Test(?!Main$)/, swift: /^test/,
 };
@@ -212,7 +221,11 @@ const JS_BASES = "it|test|specify|describe|context|suite|xit|xtest|xdescribe|xco
 const JS_HOOKS = "beforeEach|beforeAll|afterEach|afterAll|before|after|setup|teardown|suiteSetup|suiteTeardown";
 const RUBY_BASES = "it|specify|example|scenario|describe|context|feature|test|xit|xspecify|xexample|xscenario|xdescribe|xcontext|xfeature|fit|fspecify|fexample|fscenario|fdescribe|fcontext|ffeature";
 const RUBY_HOOKS = "before|after|around|let!?|subject|prepend_before|append_before|prepend_after|append_after";
-const JS_CALL = new RegExp(String.raw`(?<![\w$.\\>:])(${JS_BASES}|${JS_HOOKS})((?:\.[A-Za-z_$][\w$]*)*)(?=\s*\(|"")`, "g");
+// TypeScript type arguments before a call's parentheses (`it.each<Case>(`,
+// `test.for<Array<T>>(`), nested up to three deep.
+const TYPE_ARGS = String.raw`<(?:[^<>()\n;]|<(?:[^<>()\n;]|<[^<>()\n;]*>)*>)*>`;
+const TYPE_ARGS_AT = new RegExp(String.raw`\s*${TYPE_ARGS}`, "y");
+const JS_CALL = new RegExp(String.raw`(?<![\w$.\\>:])(${JS_BASES}|${JS_HOOKS})((?:\.[A-Za-z_$][\w$]*)*)(?=\s*(?:${TYPE_ARGS}\s*)?\(|"")`, "g");
 const RUBY_CALL = new RegExp(String.raw`^(RSpec\.)?(${RUBY_BASES}|${RUBY_HOOKS})(?=\s*\(|\s+(?:""|:|[A-Z]|do\b)|\s*\{|\s*$)`);
 const TEST_CALL_WORD = new RegExp(String.raw`^(?:${JS_BASES}|${JS_HOOKS})$`);
 const COFFEE_CALL = new RegExp(String.raw`^(${JS_BASES}|${JS_HOOKS})(?=\s*\(|\s+"")`);
@@ -248,10 +261,11 @@ const STATEMENTS = [
   { langs: "js null coffee", re: /(?<![\w$.])t\.todo\(/g, kind: "todo" },
   { langs: "js null", re: /(?<![\w$.])pending\s*\(/g, kind: "skip", jasmine: true },
   { langs: "js null coffee php kotlin", re: /(?<![\w$.])(?:it|test|describe|context|suite|specify)\.(skip|only)\b(?!\s*(?:\(|""|\.))/g, reference: true },
-  { langs: "python", re: /(?<![\w.])pytest\.(?:skip|xfail)\(/g, kind: "skip", moduleLevel: true },
+  { langs: "python", re: /(?<![\w.])pytest\.(?:skip|xfail)\(/g, kind: "skip", moduleLevel: true, pyFns: ["skip", "xfail"] },
   { langs: "python", re: /(?<![\w$])\w+\.skipTest\(/g, kind: "skip" },
   { langs: "python", re: /(?<![\w.])raise\s+(?:unittest\.)?SkipTest\b/g, kind: "skip" },
-  { langs: "python", re: /(?<![\w.])pytest\.importorskip\(/g, kind: "skip", whole: true },
+  // At module level, importorskip skips the module, as pytestmark does.
+  { langs: "python", re: /(?<![\w.])pytest\.importorskip\(/g, kind: "skip", whole: true, module: true, pyFns: ["importorskip"] },
   { langs: "python", re: /(?<![\w.])pytest\.mark\.(?:skip|skipif|xfail)\b/g, kind: "skip", pyMark: true },
   // Expecting an assertion error inverts the assertions inside: an expected
   // failure, as JUnit's assertThrows(AssertionError.class) is.
@@ -540,6 +554,96 @@ export function model(image, path) {
   return m.result();
 }
 
+// Test functions per scope in Python and Ruby, where a later def of a name
+// replaces the earlier one: scope and name to { name, count, line }, count
+// being the most definitions of the name that run together and line the
+// last definition's head. Definitions in branches that exclude each other
+// (if, elif, and else; except arms; case arms) run apart, so a test defined
+// once per Python version or per platform counts once (final fixes, stage 2).
+const DEF_HEAD = /^\s*(?:async\s+)?def\s/;
+const CHAIN_OPEN = { python: /^(?:(if|try)\b|(case)\b(?!\s*=))/, ruby: /^(?:(if|unless)\b|(begin|case)\b)/ };
+// An arm continues the chain of the line above it at its column. An else
+// after a try's handlers runs with the try body, and finally or ensure runs
+// with every arm, so it ends the chain.
+const CHAIN_ARM = /^(elif|elsif|else|except|rescue|when|in|case|finally|ensure)\b(?!\s*=)/;
+export function definitions(scanned, result) {
+  if (result.language !== "python" && result.language !== "ruby") return null;
+  const lines = scanned.lines;
+  // One pass with a stack of open lines. Each line's branch is the node of
+  // the innermost arm around it: { id, chain, arm, parent }.
+  const branchOf = new Array(lines.length).fill(null);
+  const stack = [];
+  let ids = 0;
+  for (let k = 0; k < lines.length; k++) {
+    const column = lines[k].column;
+    if (column < 0) continue;
+    while (stack.length && stack[stack.length - 1].column > column) stack.pop();
+    const prev = stack.length && stack[stack.length - 1].column === column ? stack.pop() : null;
+    const outer = stack.length ? stack[stack.length - 1].inner : null;
+    branchOf[k] = outer;
+    const code = (lines[k].code || "").trimStart();
+    let inner = outer;
+    let chain = null;
+    const arm = CHAIN_ARM.exec(code);
+    if (arm && prev && prev.chain) {
+      const word = arm[1];
+      if (word === "finally" || word === "ensure") chain = null;
+      else {
+        chain = prev.chain;
+        inner = { id: ++ids, chain: chain.line, arm: chain.kind === "try" && word === "else" ? "body" : k, parent: outer };
+      }
+    } else {
+      const open = CHAIN_OPEN[result.language].exec(code);
+      if (open) {
+        const kind = open[1] === "try" || open[2] === "begin" ? "try" : open[2] === "case" ? "case" : "if";
+        chain = { kind, line: k };
+        inner = { id: ++ids, chain: k, arm: kind === "try" ? "body" : k, parent: outer };
+      }
+    }
+    stack.push({ column, chain, inner });
+  }
+  const groups = new Map();
+  for (const decl of result.decls) {
+    if (decl.kind !== "test" || !decl.name || !DEF_HEAD.test(lines[decl.line - 1].code)) continue;
+    const parent = decl.parent >= 0 ? result.decls[decl.parent] : null;
+    const key = (parent ? parent.qname || parent.name || "?" : "") + "\0" + decl.name;
+    if (!groups.has(key)) groups.set(key, { name: decl.name, nodes: [], line: decl.line });
+    const group = groups.get(key);
+    group.nodes.push(branchOf[decl.line - 1]);
+    group.line = decl.line;
+  }
+  const out = new Map();
+  for (const [key, { name, nodes, line }] of groups) out.set(key, { name, count: nodes.length > 1 ? runTogether(nodes) : nodes.length, line });
+  return out;
+}
+
+// The most of these definitions that run together: each node's own count
+// plus, per chain under it, the best arm's total, summed from the deepest
+// node up (a child's id is above its parent's).
+function runTogether(nodes) {
+  const own = new Map();
+  const seen = new Set();
+  for (const node of nodes) {
+    own.set(node, (own.get(node) || 0) + 1);
+    for (let n = node; n && !seen.has(n); n = n.parent) seen.add(n);
+  }
+  const arms = new Map(); // node (null for the top) -> chain -> arm -> total
+  const add = (node, chain, arm, total) => {
+    if (!arms.has(node)) arms.set(node, new Map());
+    const chains = arms.get(node);
+    if (!chains.has(chain)) chains.set(chain, new Map());
+    const byArm = chains.get(chain);
+    byArm.set(arm, (byArm.get(arm) || 0) + total);
+  };
+  const totalOf = (node) => {
+    let total = own.get(node) || 0;
+    for (const byArm of (arms.get(node) || new Map()).values()) total += Math.max(...byArm.values());
+    return total;
+  };
+  for (const node of [...seen].sort((a, b) => b.id - a.id)) add(node.parent, node.chain, node.arm, totalOf(node));
+  return totalOf(null);
+}
+
 class Model {
   constructor(img, wrappers = EMPTY) {
     this.img = img;
@@ -564,8 +668,9 @@ class Model {
     // and wrapper functions found by a first pass (model()).
     this.aliases = this.lang === "js" || this.lang === null ? new Map([...jsAliases(img), ...wrappers]) : new Map();
     for (const name of this.aliases.keys()) if (TEST_CALL_WORD.test(name)) this.aliases.delete(name);
-    // Any called name, looked up in the map.
-    this.aliasRe = this.aliases.size ? /(?<![\w$.\\>:])([A-Za-z_$][\w$]*)(?=\s*\()/g : null;
+    // Any called name, looked up in the map, with a skip, only, or todo
+    // member (`tt.skip(...)` through `const tt = test`).
+    this.aliasRe = this.aliases.size ? /(?<![\w$.\\>:])([A-Za-z_$][\w$]*)(?:\.(skip|only|todo))?(?=\s*\()/g : null;
   }
 
   // -------------------------------------------------------- pass over lines
@@ -904,7 +1009,7 @@ class Model {
     if (!this.rowMarkRe) {
       const imported = this.pyImports;
       const owners = [...imported.pytestNames].map((p) => p + String.raw`\.mark`);
-      if (imported.mark) owners.push("mark");
+      owners.push(...imported.markNames);
       const names = [...this.pyAliases].filter(([, a]) => pytestMark(a.path, imported) !== "usefixtures").map(([name]) => name);
       let source = String.raw`(?<![\w.])(?:${owners.join("|")})\.(skip|skipif|xfail)\b`;
       if (names.length) source += String.raw`|(?<![\w.])(${names.join("|")})(?![\w.])`;
@@ -1099,7 +1204,7 @@ class Model {
       re.lastIndex = 0;
       for (let m = re.exec(rest); m; m = re.exec(rest)) {
         if (!this.aliases.has(m[1])) continue;
-        const head = this.aliasHead(n, at + m.index, m[1]);
+        const head = this.aliasHead(n, at + m.index, m[1], m[2]);
         if (head) out.push(head);
       }
       if (out.length > 1) out.sort((x, y) => x.at - y.at);
@@ -1108,11 +1213,11 @@ class Model {
   }
 
   // A call through a test-call alias or wrapper with a title: a test or
-  // group with the alias's markers.
-  aliasHead(n, at, name) {
+  // group with the alias's markers, and the member's when one is called.
+  aliasHead(n, at, name, member) {
     const { img } = this;
     const alias = this.aliases.get(name);
-    const open = img.skipSpace(at + name.length);
+    const open = img.skipSpace(at + name.length + (member ? member.length + 1 : 0));
     if (img.flat[open] !== "(") return null;
     const args = img.args(open);
     if (!args.length || !isString(img.slice(args[0]))) return null;
@@ -1120,7 +1225,8 @@ class Model {
     return {
       kind: alias.kind, name: img.stringAt(args[0][0]), at, n, bodyOpen: open, bodyClose: close,
       open: this.opensPast(n, at) || close < 0 || img.lineOf(close) > n,
-      markers: alias.markers.map((mk, k) => ({ kind: mk.kind, condition: mk.condition, dup: k, existing: mk.existing })),
+      markers: [...alias.markers.map((mk, k) => ({ kind: mk.kind, condition: mk.condition, dup: k, existing: mk.existing })),
+        ...(member ? [{ kind: KIND_OF[member], dup: alias.markers.length }] : [])],
       ctx: alias.kind === "test" ? this.callbackContext(args, close) : null,
     };
   }
@@ -1238,6 +1344,8 @@ class Model {
     }
     if (kind === "hook" && HOOK_CORES.has(core) && chain.length) return null;
     let i = at + base.length + chainText.length;
+    TYPE_ARGS_AT.lastIndex = i;
+    if (TYPE_ARGS_AT.test(img.flat)) i = TYPE_ARGS_AT.lastIndex;
     let open;
     let curried = false;
     const calls = [];
@@ -1829,7 +1937,10 @@ class Model {
   findBlocks() {
     const { img, lang } = this;
     const brace = lang === "js" || lang === null || lang === "csharp" || lang === "php" || Boolean(CATCHES[lang] && lang !== "python" && lang !== "ruby");
-    if (!brace && lang !== "python" && lang !== "ruby") return EMPTY;
+    // Go, Rust, and Swift: never-run blocks only. Go and Rust have no
+    // handlers, and a Swift catch never sees an XCTest assertion failure.
+    const deadOnly = lang === "go" || lang === "rust" || lang === "swift";
+    if (!brace && !deadOnly && lang !== "python" && lang !== "ruby") return EMPTY;
     const out = [];
     const testAt = (n, at) => {
       let k = this.containerAt(n, at);
@@ -1848,7 +1959,7 @@ class Model {
           if (owner >= 0) out.push({ kind: "dead", line: n, from: block[0], to: block[1], owner });
         }
       }
-      if (!/\b(?:catch|except|rescue)\b/.test(code)) continue;
+      if (deadOnly || !/\b(?:catch|except|rescue)\b/.test(code)) continue;
       if (brace) {
         handler.lastIndex = 0;
         for (let m = handler.exec(code); m; m = handler.exec(code)) {
@@ -1997,11 +2108,23 @@ class Model {
     if (own === null) return null;
     if (classifyCondition(branch.keyword === "unless" ? negate(own) : own) !== "never") return null;
     if (INDENT_BODIES.has(lang)) return [n, this.indentIndex().end[n]];
+    const f = img.flat;
     const end = img.lineEnd(n);
     let i = img.skipSpace(branch.exprAt, end);
-    if (img.flat[i] === "(" && img.partner[i] > i) i = img.skipSpace(img.partner[i] + 1);
-    if (img.flat[i] !== "{" || img.partner[i] < 0) return null;
-    return [n, img.lineOf(img.partner[i])];
+    if (f[i] === "(" && img.partner[i] > i) i = img.skipSpace(img.partner[i] + 1);
+    else {
+      // Go, Rust, and Swift write the condition bare: the body is the first
+      // `{` after it on the line, past the condition's own brackets.
+      for (; i < end && f[i] !== "{"; i++) if ((f[i] === "(" || f[i] === "[") && img.partner[i] > i) i = img.partner[i];
+    }
+    if (f[i] === "{") return img.partner[i] < 0 ? null : [n, img.lineOf(img.partner[i])];
+    // A body with no braces is the one statement after the condition, up to
+    // its `;` or line end outside brackets.
+    if (i >= f.length || /[)\]};,]/.test(f[i])) return null;
+    const limit = Math.min(f.length, i + 4000);
+    let j = i;
+    for (; j < limit && f[j] !== ";" && f[j] !== "\n"; j++) if ((f[j] === "(" || f[j] === "[" || f[j] === "{") && img.partner[j] > j) j = img.partner[j];
+    return [n, img.lineOf(j)];
   }
 
   // Collection opt-outs: a test the runner no longer collects is skipped for
@@ -2089,17 +2212,26 @@ class Model {
     this.contextMarkers();
     let rules = STATEMENTS.filter((s) => s.langs.has(lang));
     if (!rules.length) return;
-    if (lang === "python" && this.pyImports.pytestNames.size > 1) {
-      // `import pytest as pt`: pt.skip(), pt.mark.skip, pt.importorskip().
-      const names = "(?:" + [...this.pyImports.pytestNames].join("|") + ")";
-      rules = rules.map((s) => (/pytest\\\./.test(s.re.source) ? { ...s, re: new RegExp(s.re.source.replace(/pytest\\\./g, names + "\\."), "g") } : s));
+    let prefilter = PREFILTER;
+    if (lang === "python" && (this.pyImports.pytestNames.size > 1 || this.pyImports.pytestFns.size)) {
+      // `import pytest as pt`: pt.skip(), pt.mark.skip, pt.importorskip();
+      // `from pytest import skip, importorskip as ios`: skip(), ios().
+      const { pytestNames, pytestFns } = this.pyImports;
+      const names = "(?:" + [...pytestNames].join("|") + ")";
+      rules = rules.map((s) => {
+        if (!/pytest\\\./.test(s.re.source)) return s;
+        if (!s.pyFns) return { ...s, re: new RegExp(s.re.source.replace(/pytest\\\./g, names + "\\."), "g") };
+        const bare = [...pytestFns].filter(([, fn]) => s.pyFns.includes(fn)).map(([local]) => "|" + local).join("");
+        return { ...s, re: new RegExp(String.raw`(?<![\w.])(?:${names}\.(?:${s.pyFns.join("|")})${bare})\(`, "g") };
+      });
+      if (pytestFns.size) prefilter = new RegExp(PREFILTER.source + String.raw`|(?<![\w.])(?:${[...pytestFns.keys()].join("|")})\(`);
     }
     const pytestmark = lang === "python" ? this.pytestmarkSpans() : [];
     if (pytestmark.length) this.pytestmarkAliases(pytestmark);
     const ownPending = rules.some((s) => s.jasmine) && /(?:function\s*\*?\s*|(?:const|let|var)\s+)pending\b|[{,]\s*pending\s*[,}]|\bimport\b[^;\n]*\bpending\b/.test(img.flat);
     for (let n = 0; n < img.N; n++) {
       const code = img.lines[n].code;
-      if (img.lines[n].column < 0 || !PREFILTER.test(code)) continue;
+      if (img.lines[n].column < 0 || !prefilter.test(code)) continue;
       for (const rule of rules) {
         if (rule.ginkgo && !this.ginkgo) continue;
         rule.re.lastIndex = 0;
@@ -2158,7 +2290,7 @@ class Model {
             }
             own = markCond;
           }
-          let moduleLevel = false;
+          let moduleLevel = Boolean(rule.module);
           if (rule.moduleLevel && hasArgs && args.some((r) => /^allow_module_level\s*=\s*True$/.test(img.slice(r)))) moduleLevel = true;
           this.statement({ kind, line: n, at, condition: own, moduleLevel, existing: rule.existing });
         }
@@ -3141,18 +3273,35 @@ function inSpans(spans, at) {
   return false;
 }
 
-// Names Python imports straight from unittest, whether pytest's mark is, and
-// the names the pytest and unittest modules go by (`import pytest as pt`).
+// Names Python imports straight from unittest and pytest, each to the name it
+// imports (`from unittest import skip as sk`, `from pytest import mark as m`,
+// `from pytest import skip`), a parenthesized list over several lines
+// included, and the names the pytest and unittest modules go by (`import
+// pytest as pt`).
+const PYTEST_FNS = new Set(["skip", "xfail", "importorskip"]);
 function pythonImports(img) {
-  const unittest = new Set();
+  const unittest = new Map();
+  const markNames = new Set();
+  const pytestFns = new Map();
   const pytestNames = new Set(["pytest"]);
   const unittestNames = new Set(["unittest"]);
-  let mark = false;
-  for (const line of img.lines) {
-    const code = line.code;
-    const u = /^\s*from\s+unittest\s+import\s+(.+)$/.exec(code);
-    if (u) for (const w of u[1].replace(/[()]/g, "").split(",")) unittest.add(w.trim().split(/\s+as\s+/)[0]);
-    if (/^\s*from\s+pytest\s+import\s+.*\bmark\b/.test(code)) mark = true;
+  const lines = img.lines;
+  for (let k = 0; k < lines.length; k++) {
+    const code = lines[k].code || "";
+    const from = /^\s*from\s+(pytest|unittest)\s+import\s+(.+)$/.exec(code);
+    if (from) {
+      let names = from[2];
+      for (let j = k + 1; names.includes("(") && !names.includes(")") && j < lines.length && j <= k + 200; j++) names += " " + (lines[j].code || "");
+      for (const part of names.replace(/[()\\]/g, " ").split(",")) {
+        const m = /^\s*([A-Za-z_]\w*|\*)(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(part);
+        if (!m) continue;
+        const local = m[2] || m[1];
+        if (from[1] === "unittest") unittest.set(local, m[1]);
+        else if (m[1] === "*") { markNames.add("mark"); for (const w of PYTEST_FNS) pytestFns.set(w, w); }
+        else if (m[1] === "mark") markNames.add(local);
+        else if (PYTEST_FNS.has(m[1])) pytestFns.set(local, m[1]);
+      }
+    }
     const i = /^\s*import\s+(.+)$/.exec(code);
     if (i) {
       for (const part of i[1].split(",")) {
@@ -3161,25 +3310,25 @@ function pythonImports(img) {
       }
     }
   }
-  if (unittest.has("*")) for (const w of ["skip", "skipIf", "skipUnless", "expectedFailure"]) unittest.add(w);
-  return { unittest, mark, pytestNames, unittestNames };
+  if (unittest.has("*")) for (const w of ["skip", "skipIf", "skipUnless", "expectedFailure"]) unittest.set(w, w);
+  return { unittest, markNames, pytestFns, pytestNames, unittestNames };
 }
 
 // The pytest mark a decorator path names (`pytest.mark.skip`, `pt.mark.skip`,
-// `mark.skip` after `from pytest import mark`), or null.
+// `mark.skip` or `m.skip` after `from pytest import mark [as m]`), or null.
 function pytestMark(path, imported) {
   const parts = path.split(".");
   if (parts.length === 3 && parts[1] === "mark" && imported.pytestNames.has(parts[0])) return parts[2];
-  if (parts.length === 2 && parts[0] === "mark" && imported.mark) return parts[1];
+  if (parts.length === 2 && imported.markNames.has(parts[0])) return parts[1];
   return null;
 }
 
 // The unittest decorator a path names (`unittest.skip`, `ut.skipIf`, or a
-// name imported from unittest), or null.
+// name imported from unittest, under its own name or an alias), or null.
 function unittestWord(path, imported) {
   const parts = path.split(".");
   if (parts.length === 2 && imported.unittestNames.has(parts[0])) return parts[1];
-  if (parts.length === 1 && imported.unittest.has(parts[0])) return parts[0];
+  if (parts.length === 1 && imported.unittest.has(parts[0])) return imported.unittest.get(parts[0]);
   return null;
 }
 
