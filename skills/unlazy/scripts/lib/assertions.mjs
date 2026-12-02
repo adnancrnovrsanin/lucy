@@ -217,7 +217,7 @@ function bareStrings(scanned) {
 // bare string, with the line it sits on and the opener of the block comment or
 // string it is in (0 for a line comment or a block that opens and closes on
 // one line; a string's own line, string: true, for a string); and the
-// tautological lines.
+// tautological lines, each keyed by its tautological assertions.
 export function assertionFacts(scanned) {
   const language = scanned.language;
   const live = new Map();
@@ -232,7 +232,9 @@ export function assertionFacts(scanned) {
     let conditions = false;
     if (line.code) {
       const keys = assertionKeys(liveText(line.code), language);
-      let tautology = keys.some(tautological);
+      // A tautology is keyed by its assertions, not its whole line, so an
+      // edit elsewhere on the line does not read as a new one.
+      const tautology = keys.filter(tautological);
       let code = line.code;
       if (groovy) {
         const label = SPOCK_LABEL.exec(code);
@@ -243,11 +245,11 @@ export function assertionFacts(scanned) {
         conditions = Boolean(spock);
         if (spock && !keys.length && code.trim() && code.trim() !== "\"\"") {
           if (spockCondition(code)) keys.push(squeeze(code));
-          if (SPOCK_TAUTOLOGY.test(squeeze(code))) tautology = true;
+          if (SPOCK_TAUTOLOGY.test(squeeze(code))) tautology.push(squeeze(code));
         }
       }
       for (const key of keys) { count(live, key); total++; }
-      if (tautology) tautologies.push({ n: k + 1, key: squeeze(line.code), text: scanned.raw[k].trim() });
+      if (tautology.length) tautologies.push({ n: k + 1, key: tautology.join("\n"), text: scanned.raw[k].trim() });
     } else if (groovy) conditions = Boolean(spock);
     if (!line.comment) return;
     const text = commentText(line.comment);

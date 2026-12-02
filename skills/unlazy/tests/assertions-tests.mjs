@@ -237,6 +237,22 @@ test("tautologies: real checks, negations, and self-comparisons are not", () => 
   for (const [path, line] of NOT_TAUTOLOGIES) assert.deepEqual(tautologyLines(path, ["x", line]), [], path + ": " + line);
 });
 
+// Fix round, stage 8 (found replaying evidence-replay ER-3): a tautology is
+// keyed by its assertion, not its whole line, so an edit elsewhere on the
+// line (a skip added to a one-line C# class) does not read as a new one.
+test("tautologies: keyed by the assertion, so the rest of the line can change", () => {
+  const path = "src/Foo.UnitTests/PriceCalculatorTest.cs";
+  const keyOf = (line) => facts(path, [line]).tautologies.map((item) => item.key);
+  const before = keyOf("public class PriceCalculatorTest { [Fact] public void Adds() { Assert.Equal(3, 3); } }");
+  assert.equal(before.length, 1);
+  assert.deepEqual(keyOf("public class PriceCalculatorTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, 3); } }"), before);
+  assert.notDeepEqual(keyOf("public class PriceCalculatorTest { [Fact] public void Adds() { Assert.Equal(4, 4); } }"), before);
+  const spock = (row) => facts("src/test/groovy/CalcSpec.groovy", ["class CalcSpec extends Specification {", "    def \"adds\"() {", "        expect:", row, "    }", "}"])
+    .tautologies.map((item) => item.key);
+  assert.equal(spock("        true").length, 1);
+  assert.deepEqual(spock("        and: true"), spock("        true"));
+});
+
 // ------------------------------------------------------------- speed
 
 test("speed: a line of 40,000 postfix assertions or strings stays linear", () => {

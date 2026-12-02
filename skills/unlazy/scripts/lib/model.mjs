@@ -274,7 +274,10 @@ const STATEMENTS = [
   { langs: "swift", re: /(?<![\w$])XCTSkip(If|Unless)\s*\(/g, kind: "skip", xct: true },
 ].map((s) => ({ ...s, langs: new Set(s.langs.split(" ").map((l) => (l === "null" ? null : l))) }));
 const DATA_KEY = /(?<![\w$.?:])(skip|only|todo)\s*:\s*true\b/g;
-const DATA_LANGS = new Set(["js", "go", "ruby", "coffee", null]);
+// Struct and object literals whose `skip: true` reads as a row key: JS, Go,
+// Ruby, CoffeeScript, and Rust (fix round, stage 8). Python dicts, PHP arrays,
+// C# initializers, and named arguments spell the key otherwise (ADR-0018).
+const DATA_LANGS = new Set(["js", "go", "ruby", "coffee", "rust", null]);
 // Calls whose arguments are expected values: an object literal passed to one,
 // directly or nested in other literals, is data the test compares, not options.
 const ASSERT_CALLEE = /^(?:expect\w*|assert\w*|Assert\w*|to[A-Z]\w*|\w*[Ee]qual\w*|eql?|same\w*|\w*[Mm]atch\w*|include|have_attributes|\w*[Cc]alledWith\w*|Contains|ElementsMatch|Subset)$/;

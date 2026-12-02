@@ -56,13 +56,20 @@ The last line is the verdict: a clean marker, a findings count, or UNKNOWN with
 a reason. An empty range is UNKNOWN, never clean. A working-tree run with HEAD
 at the merge base reads only the uncommitted changes, and warns.
 
+The check recognizes a named vocabulary of frameworks and forms; a form outside
+it is a known gap, not a bug. Lucy's ADR-0018
+(docs/adr/0018-test-integrity-check.md in the Lucy repository) lists that
+vocabulary and, under "Vocabulary not yet recognized", the forms it does not
+read yet.
+
 Not checked, so do not assume coverage: hardcoding or special-casing test
 inputs, equality overrides, test-environment detection in source,
 monkey-patching outside conftest.py, early exits, matcher or tolerance
 weakening, retries, mocking the subject under test, coverage and lint
 suppressions, CI workflow semantics, submodule contents, skip or only options
 that reach a test call indirectly (built by a function, spread, or merged),
-markers built at run time or reached through more than one helper level, a
+a skip key in a Python dict, a PHP array, a C# initializer, or a named
+argument (JS, Go, Ruby, and Rust literals are read), markers built at run time or reached through more than one helper level, a
 helper in another file or called through an object other than self, this,
 cls, $this, or a Go test's receiver, or a fixture in an unchanged
 conftest.py, a test-call alias, mark alias, or test wrapper defined in
@@ -110,13 +117,7 @@ function terminalSafe(value, maxBytes = 1024) {
   let bytes = 0;
   let truncated = false;
   for (const character of String(value)) {
-    let piece = character;
-    if (TERMINAL_CONTROL.test(character)) {
-      const code = character.codePointAt(0);
-      const prefix = code <= 0xff ? "\\x" : "\\u";
-      const width = code <= 0xff ? 2 : 4;
-      piece = prefix + code.toString(16).padStart(width, "0");
-    }
+    const piece = TERMINAL_CONTROL.test(character) ? escapeCharacter(character) : character;
     const size = Buffer.byteLength(piece, "utf8");
     if (bytes + size > maxBytes) { truncated = true; break; }
     pieces.push(piece);
@@ -132,7 +133,15 @@ function terminalSafe(value, maxBytes = 1024) {
     }
     text = pieces.join("") + TRUNCATION_MARKER;
   }
-  return text.replace(/INTEGRITY(\s+)(CLEAN|FINDINGS|UNKNOWN)/gi, "INTEGRITY\\x20$2");
+  // Each whitespace character between the words is escaped, and the casing is
+  // kept, so a printed path still names the real file.
+  return text.replace(/(INTEGRITY)(\s+)(CLEAN|FINDINGS|UNKNOWN)/gi,
+    (match, word, space, verdict) => word + Array.from(space, escapeCharacter).join("") + verdict);
+}
+
+function escapeCharacter(character) {
+  const code = character.codePointAt(0);
+  return code <= 0xff ? "\\x" + code.toString(16).padStart(2, "0") : "\\u" + code.toString(16).padStart(4, "0");
 }
 
 class Unknown extends Error {}
@@ -379,17 +388,16 @@ function prepareIndex(range, dir) {
   // disk, is counted in a warning.
   const sparse = sparseExclusions(top, env, missing);
   flagged.push(...missing.filter((path) => !sparse.excluded.has(path)));
-  let sparseExcluded = 0;
-  let sparseInfo = 0;
-  if (!sparse.unchecked) {
+  const sparseExcluded = [];
+  const sparseInfo = [];
+  if (!sparse.unchecked.length) {
     const shaped = new Map();
     for (const path of sparse.excluded) {
       const dir = path.slice(0, path.lastIndexOf("/") + 1);
       if (!shaped.has(dir)) {
         shaped.set(dir, (entriesByDir.get(dir) || []).every((entry) => entry.skipped && !onDisk(top, entry.path)));
       }
-      if (shaped.get(dir)) sparseInfo++;
-      else sparseExcluded++;
+      (shaped.get(dir) ? sparseInfo : sparseExcluded).push(path);
     }
   }
   // update-index applies only the first of these flags per call, so one call each.
@@ -417,14 +425,28 @@ function alternatePath(path) {
 // checkout off, or on with no rules file, git excludes nothing. When git cannot
 // answer, the paths stay flagged and are counted as unchecked.
 function sparseExclusions(top, env, missing) {
-  const none = { excluded: new Set(), unchecked: 0 };
+  const none = { excluded: new Set(), unchecked: [] };
   if (!missing.length || tryGit(top, ["config", "--bool", "core.sparseCheckout"]) !== "true") return none;
   const rules = resolve(top, git(top, ["rev-parse", "--git-path", "info/sparse-checkout"]).trim());
   if (!existsSync(rules)) return none;
   const result = gitRaw(top, ["sparse-checkout", "check-rules", "-z"], { env, input: missing.join("\0") });
-  if (result.status !== 0) return { excluded: new Set(missing), unchecked: missing.length };
+  if (result.status !== 0) return { excluded: new Set(missing), unchecked: missing };
   const included = new Set(result.stdout.split("\0"));
-  return { excluded: new Set(missing.filter((path) => !included.has(path))), unchecked: 0 };
+  return { excluded: new Set(missing.filter((path) => !included.has(path))), unchecked: [] };
+}
+
+// The count of skip-worktree paths left unchecked, named by kind, since the
+// flags are cleared on harness, snapshot, and .rs paths as well as tests:
+// `2 skip-worktree file(s) outside the sparse checkout were not checked (1 test file, 1 harness file)`.
+function sparseCount(paths, where) {
+  const kinds = new Map();
+  for (const path of paths) {
+    const kind = isTest(path) ? "test" : isSnapshot(path) ? "snapshot" : isHarness(path) ? "harness" : "Rust";
+    kinds.set(kind, (kinds.get(kind) || 0) + 1);
+  }
+  const parts = ["test", "harness", "snapshot", "Rust"].filter((kind) => kinds.has(kind))
+    .map((kind) => kinds.get(kind) + " " + kind + (kinds.get(kind) === 1 ? " file" : " files"));
+  return paths.length + " skip-worktree file(s) " + where + " were not checked (" + parts.join(", ") + ")";
 }
 
 function revisions(range) {
@@ -1487,7 +1509,6 @@ function report(opt, range, header) {
     : range.mergeBase === range.headSha && entries.length === 0;
   if (empty) return unknown("empty range", header);
 
-  const modifiedTests = entries.filter((e) => (e.status === "M" || e.status === "R" || e.status === "T") && isTest(e.path));
   // Test and Rust files are read as whole images; only harness files are
   // diffed (rule 8). The working-tree-encoding check covers both.
   const read = entries.filter((e) => e.status !== "D" && (isTest(e.path) || isRust(e.path) || isHarness(e.path)));
@@ -1524,14 +1545,14 @@ function report(opt, range, header) {
     warnings.unshift({ path: "(range)", line: null, rule: "rename-incomplete",
       message: "rename pairing was incomplete (git hit diff.renameLimit); a deleted test may have moved" });
   }
-  if (range.sparseUnchecked) {
+  if (range.sparseUnchecked && range.sparseUnchecked.length) {
     warnings.unshift({ path: "(sparse checkout)", line: null, rule: "sparse-unchecked",
-      message: range.sparseUnchecked + " skip-worktree test file(s) missing from disk were not checked:"
+      message: sparseCount(range.sparseUnchecked, "missing from disk") + ":"
         + " git could not evaluate the sparse-checkout rules (sparse-checkout check-rules needs git 2.42 or later)" });
   }
-  if (range.sparseExcluded) {
+  if (range.sparseExcluded && range.sparseExcluded.length) {
     warnings.unshift({ path: "(sparse checkout)", line: null, rule: "sparse-excluded",
-      message: range.sparseExcluded + " skip-worktree test file(s) outside the sparse checkout were not checked" });
+      message: sparseCount(range.sparseExcluded, "outside the sparse checkout") });
   }
   // On the base branch, or after the base ref moved to HEAD, committed work
   // is outside the range: only the uncommitted changes were read.
@@ -1542,9 +1563,12 @@ function report(opt, range, header) {
   if (opt.strict) errors.push(...warnings.splice(0));
 
   console.log(range.label);
+  // A .rs file holding a test module in either copy counts as a test file.
+  const modifiedTests = entries.filter((e) => (e.status === "M" || e.status === "R" || e.status === "T")
+    && (isTest(e.path) || (isRust(e.path) && (summaries.get(e) || EMPTY_SUMMARY).rustTests)));
   console.log("info: " + modifiedTests.length + " test file(s) modified");
-  if (range.sparseInfo) {
-    console.log("info: " + range.sparseInfo + " skip-worktree test file(s) outside the sparse checkout were not checked");
+  if (range.sparseInfo && range.sparseInfo.length) {
+    console.log("info: " + sparseCount(range.sparseInfo, "outside the sparse checkout"));
   }
   let budget = MAX_REPORTED_FINDINGS;
   for (const [heading, level, list] of [["Errors:", "ERROR", errors], ["Review:", "WARN ", warnings]]) {

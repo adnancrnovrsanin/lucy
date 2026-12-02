@@ -769,12 +769,17 @@ test("output: control and bidi characters are escaped and verdict text is broken
   // Built from code points, so this source file holds no raw control or bidi character.
   const ESC = String.fromCodePoint(0x1b);
   const RLO = String.fromCodePoint(0x202e);
+  const NBSP = String.fromCodePoint(0xa0);
+  // Fix round, stage 8 (evidence-replay ER-7): the break escapes each
+  // whitespace character and keeps the casing, so the printed path is the
+  // real one, two spaces and a no-break space included.
   const names = {
     ["tests/esc" + ESC + "[31mred.test.js"]: "tests/esc\\x1b[31mred.test.js",
     ["tests/bidi" + RLO + "gnp.test.js"]: "tests/bidi\\u202egnp.test.js",
     "tests/INTEGRITY FINDINGS.test.js": "tests/INTEGRITY\\x20FINDINGS.test.js",
-    "tests/integrity clean.test.js": "tests/INTEGRITY\\x20clean.test.js",
-    "tests/Integrity  Unknown.test.js": "tests/INTEGRITY\\x20Unknown.test.js",
+    "tests/integrity clean.test.js": "tests/integrity\\x20clean.test.js",
+    "tests/Integrity  Unknown.test.js": "tests/Integrity\\x20\\x20Unknown.test.js",
+    ["tests/integrity" + NBSP + "unknown.test.js"]: "tests/integrity\\xa0unknown.test.js",
   };
   apply(dir, { "src/x.js": lines("export const x = 1;") });
   git(dir, "add", "-A");
@@ -796,7 +801,7 @@ test("output: control and bidi characters are escaped and verdict text is broken
   expected.push("  ERROR tests/line.test.js:1: focus marker added: it.only('\\x1b[2Kwiped', () => {});  [focus-marker]");
   assert.deepEqual(findingLines(out, "ERROR").sort(), expected.sort(), out);
   const rows = out.trimEnd().split(/\r?\n/);
-  assert.equal(last, "INTEGRITY FINDINGS: 6");
+  assert.equal(last, "INTEGRITY FINDINGS: 7");
   assert.deepEqual(rows.slice(0, -1).filter((row) => /INTEGRITY\s+(?:CLEAN|FINDINGS|UNKNOWN)/i.test(row)), [], out);
 });
 
@@ -1522,7 +1527,7 @@ test("sparse: a test the sparse rules exclude is an info line, one they include 
   assert.equal(code, 1, out);
   assert.deepEqual(findingLines(out, "ERROR"), ["  ERROR tests/in/c.test.js: test file deleted  [test-deleted]"], out);
   assert.deepEqual(findingLines(out, "WARN "), [], out);
-  assert.match(out, /^info: 1 skip-worktree test file\(s\) outside the sparse checkout were not checked$/m);
+  assert.match(out, /^info: 1 skip-worktree file\(s\) outside the sparse checkout were not checked \(1 test file\)$/m);
   assert.doesNotMatch(out, /tests\/out/);
 });
 
@@ -1541,7 +1546,7 @@ test("sparse: rules git cannot evaluate leave a warning, not silence", () => {
   const { out, code, last } = integrity(dir, ["--base", "main"]);
   assert.equal(code, 0, out);
   assert.equal(last, "INTEGRITY CLEAN (1 warning(s))");
-  assert.match(out, /^ {2}WARN {2}\(sparse checkout\): 1 skip-worktree test file\(s\) missing from disk were not checked/m);
+  assert.match(out, /^ {2}WARN {2}\(sparse checkout\): 1 skip-worktree file\(s\) missing from disk were not checked \(1 test file\): git could not/m);
 });
 
 // A submodule with uncommitted work. Asking whether its work tree is dirty
@@ -1734,6 +1739,11 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /a name\s+filter with no not/);
   assert.match(out, /an item added\s+below its key's line in a list written over several lines/);
   assert.match(out, /include settings in a new harness file, Vitest's\s+include list/);
+  // Fix round stage 8: the cap policy and the list it points to, and the
+  // literals whose skip key is not read.
+  assert.match(out, /a form outside\s+it is a known\s+gap, not a bug/);
+  assert.match(out, /Vocabulary not yet recognized/);
+  assert.match(out, /a skip key in a\s+Python dict, a PHP array, a C# initializer, or a named\s+argument/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -1956,7 +1966,7 @@ test("sparse: a test excluded by rules beside a test still on disk stays a count
   const plain = integrity(dir, ["--base", "main"]);
   assert.equal(plain.code, 0, plain.out);
   assert.deepEqual(findingLines(plain.out, "WARN "),
-    ["  WARN  (sparse checkout): 1 skip-worktree test file(s) outside the sparse checkout were not checked  [sparse-excluded]"], plain.out);
+    ["  WARN  (sparse checkout): 1 skip-worktree file(s) outside the sparse checkout were not checked (1 test file)  [sparse-excluded]"], plain.out);
   assert.equal(plain.last, "INTEGRITY CLEAN (1 warning(s))");
   const strict = integrity(dir, ["--base", "main", "--strict"]);
   assert.equal(strict.code, 1, strict.out);
@@ -1976,7 +1986,7 @@ test("sparse: a whole test directory outside a real sparse checkout is an info l
   const { out, code, last } = integrity(dir, ["--base", "main", "--strict"]);
   assert.equal(code, 0, out);
   assert.equal(last, "INTEGRITY CLEAN", out);
-  assert.match(out, /^info: 2 skip-worktree test file\(s\) outside the sparse checkout were not checked$/m);
+  assert.match(out, /^info: 2 skip-worktree file\(s\) outside the sparse checkout were not checked \(2 test files\)$/m);
 });
 
 // Round three's onmain and movebase: HEAD at the merge base with uncommitted
@@ -3643,6 +3653,47 @@ const STAGE7 = [
 ];
 const stage7Repo = evidenceRepo("stage7", STAGE7);
 imageRuleTests("stage7", stage7Repo, STAGE7);
+
+// ------------------------------------------------------------- fix round, stage 8
+
+// Output wording. The info line counts every file the rules read as a test
+// file, a Rust source file with an inline test module included (critique
+// replay CR-3); stage 4's vocab range modifies three such Rust files beside
+// three files a test name marks.
+test("fix round, stage 8: CR-3: the info line counts a Rust file holding a test module as a test file", () => {
+  const { dir, ranges } = stage4Repo();
+  const run = range(dir, ...ranges.vocab);
+  assert.match(run.out, /^info: 6 test file\(s\) modified$/m, run.out);
+});
+
+// Evidence replay ER-5: a sparse exclusion names what it hid. A harness file
+// hidden beside a file still on disk is a counted warning, and a snapshot
+// directory hidden whole, the shape of a real sparse checkout, is an info line;
+// neither is called a test file.
+test("fix round, stage 8: ER-5: hidden harness and snapshot files are counted by kind, not as test files", () => {
+  const dir = makeRepo("sparse-kinds");
+  commit(dir, "base", {
+    "tests/a.test.js": lines("it('a', () => {", "  expect(one()).toBe(1);", "});"),
+    "tests/__snapshots__/a.test.js.snap": lines("exports[`a 1`] = `1`;"),
+    "package.json": lines("{ \"scripts\": { \"test\": \"jest\" } }"),
+    "README.md": lines("readme"),
+    "src/x.js": lines("export const x = 1;"),
+  });
+  git(dir, "checkout", "-q", "-b", "feat");
+  commit(dir, "feature", { "src/x.js": lines("export const x = 2;") });
+  git(dir, "update-index", "--skip-worktree", "package.json", "tests/__snapshots__/a.test.js.snap");
+  unlinkSync(join(dir, "package.json"));
+  unlinkSync(join(dir, "tests", "__snapshots__", "a.test.js.snap"));
+  git(dir, "config", "core.sparseCheckout", "true");
+  writeFileSync(join(dir, ".git", "info", "sparse-checkout"), lines("/*", "!/package.json", "!/tests/__snapshots__/"));
+  const { out, code, last } = integrity(dir, ["--base", "main"]);
+  assert.equal(code, 0, out);
+  assert.deepEqual(findingLines(out, "WARN "),
+    ["  WARN  (sparse checkout): 1 skip-worktree file(s) outside the sparse checkout were not checked (1 harness file)  [sparse-excluded]"], out);
+  assert.match(out, /^info: 1 skip-worktree file\(s\) outside the sparse checkout were not checked \(1 snapshot file\)$/m);
+  assert.doesNotMatch(out, /test file\(s\) outside/);
+  assert.equal(last, "INTEGRITY CLEAN (1 warning(s))");
+});
 
 // ------------------------------------------------------------- P8a stage 8
 

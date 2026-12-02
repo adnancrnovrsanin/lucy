@@ -817,6 +817,25 @@ cases("rows", [
     expect: ["error src/a.test.js:2 skip marker added: { name: 'small', want: 3, skip: true },",
       "error src/b.test.js:2 skip marker added: { name: 'small', want: 4, skip: true },"],
   },
+  {
+    // Fix round, stage 8 (whole-diff-review F15): Rust struct literal rows
+    // pair like Go rows, so a skip turned on is an error and another field of
+    // a skipped row edited is not.
+    name: "F15: a Rust struct row's skip turned on is an error, another field of a skipped row edited is not",
+    files: [
+      { path: "tests/calc.rs",
+        pre: ["#[test]", "fn table() {", "    let cases = [", "        Case { a: 1, want: 1, skip: false },", "        Case { a: 2, want: 4, skip: false },",
+          "    ];", "    for c in cases { if c.skip { continue; } assert_eq!(c.a * c.a, c.want); }", "}"],
+        post: ["#[test]", "fn table() {", "    let cases = [", "        Case { a: 1, want: 1, skip: false },", "        Case { a: 2, want: 4, skip: true },",
+          "    ];", "    for c in cases { if c.skip { continue; } assert_eq!(c.a * c.a, c.want); }", "}"] },
+      { path: "tests/sub.rs",
+        pre: ["#[test]", "fn table() {", "    let cases = [", "        Case { a: 1, want: 0 },", "        Case { a: 2, want: 9, skip: true },",
+          "    ];", "    for c in cases { if c.skip { continue; } assert_eq!(c.a - 1, c.want); }", "}"],
+        post: ["#[test]", "fn table() {", "    let cases = [", "        Case { a: 1, want: 0 },", "        Case { a: 2, want: 1, skip: true },",
+          "    ];", "    for c in cases { if c.skip { continue; } assert_eq!(c.a - 1, c.want); }", "}"] },
+    ],
+    expect: ["error tests/calc.rs:5 skip marker added: Case { a: 2, want: 4, skip: true },"],
+  },
 ]);
 
 const goPaths = (guard) => ["package m", "", "import (", "\t\"runtime\"", "\t\"testing\"", ")", "", "func TestPaths(t *testing.T) {", ...guard,

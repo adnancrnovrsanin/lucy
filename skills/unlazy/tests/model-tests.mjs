@@ -770,6 +770,28 @@ cases("rust", [
     ],
     markers: ["skip/annotation 1 a", "skip/annotation 4 b if not(feature=\"slow\")", "skip/annotation 6 off", "skip/annotation 13 d"],
   },
+  {
+    // Fix round, stage 8 (whole-diff-review F15): a Rust struct literal row
+    // reads like a Go one. A field type, a false value, and a field read in
+    // the loop are no marker.
+    name: "a struct literal row's skip: true is a no-owner data marker, as in Go",
+    path: "tests/calc.rs",
+    lines: [
+      "struct Case { a: i32, want: i32, skip: bool }",
+      "#[test]",
+      "fn table() {",
+      "    let cases = [",
+      "        Case { a: 1, want: 1, skip: false },",
+      "        Case { a: 2, want: 4, skip: true },",
+      "    ];",
+      "    for c in cases {",
+      "        if c.skip { continue; }",
+      "        assert_eq!(c.a * c.a, c.want);",
+      "    }",
+      "}",
+    ],
+    markers: ["skip/data 6 none"],
+  },
 ]);
 
 // ------------------------------------------------------------- JVM
