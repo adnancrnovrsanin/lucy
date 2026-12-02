@@ -314,11 +314,12 @@ cases("js", [
       "f(skip: true);",
       "f({ only: true });",
       "const rows = [{ only: true }];",
-      "rows.forEach((r) => test(r.name, () => {}));",
+      "rows.filter((r) => r.only).forEach((r) => test(r.name, () => {}));",
     ],
     // Line 8 is an expected value (fix round stage 2, FP5); lines 7 and 10
     // are data a test compares or passes to the code under test (final
-    // fixes, stage 1); line 11 is a row of a table the file iterates.
+    // fixes, stage 1); line 11 is a row of a table the file iterates, whose
+    // only key the file reads (closing fixes, stage 2).
     markers: ["focus/data 11 none"],
   },
   {
@@ -1617,14 +1618,15 @@ cases("final1 data keys", [
       "expect(filter(tasks)).toHaveLength(1);",
       "function opts() { return { only: true }; }",
       "const cases = [{ name: 'x', skip: true }];",
-      "for (const c of cases) it(c.name, () => {});",
+      "for (const c of cases.filter((c) => !c.skip)) it(c.name, () => {});",
       "const table = [{ todo: true }];",
-      "it.each(table)('t', () => {});",
+      "it.each(table)('t', ({ todo }) => {});",
       "[{ skip: true }].forEach((c) => it('z', () => {}));",
       "test.describe.configure({ only: true });",
       "describe.each([{ opts: { skip: true } }])('g', () => {});",
     ],
-    markers: ["skip/data 8 none", "todo/data 10 none", "skip/data 12 none", "focus/data 13 none", "skip/data 14 none"],
+    // Line 14's key sits in a row's field, which is data (closing fixes, stage 2).
+    markers: ["skip/data 8 none", "todo/data 10 none", "skip/data 12 none", "focus/data 13 none"],
   },
   {
     name: "Ruby: an expected hash is data, an iterated array of rows is a marker",
@@ -1637,6 +1639,7 @@ cases("final1 data keys", [
       "  end",
       "  cases = [{ name: 'a', skip: true }]",
       "  cases.each do |c|",
+      "    next if c[:skip]",
       "    it(c[:name]) { expect(1).to eq(1) }",
       "  end",
       "end",
@@ -1658,7 +1661,8 @@ cases("final1 data keys", [
       "\t\t\"b\": {only: true},",
       "\t}",
       "\tn := []*Case{&Case{todo: true}}",
-      "\t_, _, _ = tests, m, n",
+      "\tfor _, tc := range tests { if tc.skip || tc.only || tc.todo { continue } }",
+      "\t_, _ = m, n",
       "}",
     ],
     markers: ["skip/data 6 none", "focus/data 9 none", "todo/data 11 none"],
@@ -1682,7 +1686,7 @@ cases("final1 data keys", [
       "    fn table() {",
       "        let want = Opts { skip: true };",
       "        let cases = vec![Case { a: 1, skip: true }];",
-      "        for c in cases { assert_eq!(c.a, 1); }",
+      "        for c in cases { if c.skip { continue; } assert_eq!(c.a, 1); }",
       "        assert_eq!(parse(), want);",
       "    }",
       "}",
@@ -2213,6 +2217,119 @@ test("bindings: a digest keeps each string's value in its place", () => {
   assert.equal(a.bindings.W, c.bindings.W);
   const cond = build("tests/test_c.py", ["@pytest.mark.skipif(f(\"a\", \"b\") and g(\"c\"), reason=\"r\")", "def test_x(): pass"]);
   assert.equal(cond.markers[0].condition, "f(\"a\",\"b\")and g(\"c\")");
+});
+
+// ------------------------------------------------------------- closing fixes, stage 2
+
+// Hunt H9 and replay R3 (lead decision): a skip, only, or todo key in a test
+// table's row is a marker only as a top-level key of the row, and only when
+// the file reads that key (`r.skip`, `c['skip']`, a destructured `skip`,
+// Ruby's `c[:skip]`, Go's `tc.skip`). A key nested in a row's field is data,
+// and so is a key no code reads. A test call's options keep their rule.
+cases("closing2 row keys", [
+  {
+    name: "JS: a nested want key and an unread key are data; a filtered describe.each row and a destructured it.each row are markers",
+    path: "tests/rows.test.js",
+    lines: [
+      "const nested = [{ args: ['--skip'], want: { skip: true } }];",
+      "for (const c of nested) it('n', () => { expect(parse(c.args)).toEqual(c.want); });",
+      "const unread = [{ name: 'u', todo: true }];",
+      "for (const u of unread) it(u.name, () => {});",
+      "const rows = [{ xs: [1], skip: true }];",
+      "describe.each(rows.filter((r) => !r.skip))('g', () => {});",
+      "it.each([{ input: '--x', only: true }])('e', ({ input, only }) => { expect(f(input)).toBe(only); });",
+      "describe.each([{ opts: { only: true } }])('g2', () => {});",
+      "test.describe.configure({ todo: true });",
+    ],
+    markers: ["skip/data 5 none", "focus/data 7 none", "todo/data 9 none"],
+  },
+  {
+    name: "JS: a key read by string index",
+    path: "tests/index.test.js",
+    lines: [
+      "const a = [{ name: 'a', skip: true }];",
+      "for (const c of a) { if (c['skip']) continue; it(c.name, () => {}); }",
+    ],
+    markers: ["skip/data 1 none"],
+  },
+  {
+    name: "JS: a row passed whole as a test's options",
+    path: "tests/whole.test.js",
+    lines: [
+      "const b = [{ name: 'b', only: true }];",
+      "for (const c of b) test(c.name, c, () => {});",
+    ],
+    markers: ["focus/data 1 none"],
+  },
+  {
+    name: "Go: an option struct nested in a row and an unread map row are data; a read top-level key is a marker",
+    path: "pkg/parse_test.go",
+    lines: [
+      "func TestParse(t *testing.T) {",
+      "\ttests := []struct{ args []string; want opts; skip bool }{",
+      "\t\t{[]string{\"--skip\"}, opts{skip: true}, false},",
+      "\t\t{args: nil, skip: true},",
+      "\t}",
+      "\tm := map[string]Case{\"b\": {only: true}}",
+      "\tfor _, tc := range tests {",
+      "\t\tif tc.skip { continue }",
+      "\t}",
+      "\t_ = m",
+      "}",
+    ],
+    markers: ["skip/data 4 none"],
+  },
+  {
+    name: "Ruby: a row key read through c[:skip] is a marker, a key nested in a row's value is data",
+    path: "spec/rows_spec.rb",
+    lines: [
+      "describe Args do",
+      "  cases = [{ name: 'a', skip: true }, { name: 'b', want: { only: true } }]",
+      "  cases.each do |c|",
+      "    next if c[:skip]",
+      "    it(c[:name]) { expect(1).to eq(1) }",
+      "  end",
+      "end",
+    ],
+    markers: ["skip/data 2 none"],
+  },
+  {
+    name: "Rust: a want struct nested in a row is data, a destructured top-level key is a marker",
+    path: "tests/rows.rs",
+    lines: [
+      "#[test]",
+      "fn table() {",
+      "    let cases = vec![Case { a: 1, want: Opts { skip: true }, skip: false }, Case { a: 2, want: Opts::default(), skip: true }];",
+      "    for Case { a, want, skip } in cases {",
+      "        if skip { continue; }",
+      "        assert_eq!(parse(a), want);",
+      "    }",
+      "}",
+    ],
+    markers: ["skip/data 3 none"],
+  },
+  {
+    name: "control: a member of a test call word (it.skip, describe.only) reads no row key",
+    path: "tests/words.test.js",
+    lines: [
+      "const rows = [{ name: 'r', skip: true, only: true }];",
+      "for (const r of rows) it(r.name, () => {});",
+      "it.skip('a', () => {});",
+      "describe.only.each([1])('b', () => {});",
+    ],
+    check(result) {
+      assert.deepEqual(result.markers.filter((m) => m.form === "data").map((m) => showMarker(result, m)), []);
+    },
+  },
+]);
+
+test("closing2 H9: 5,000 rows with a key nested in their want value give no marker, in linear time", () => {
+  const rows = Array.from({ length: 5000 }, (_, k) => "  { id: " + k + ", want: { flag: " + k + ", skip: true } },");
+  const started = Date.now();
+  const result = build("tests/many.test.js", ["const cases = [", ...rows, "];", "for (const c of cases) {",
+    "  if (c.skip) continue;", "  it('case ' + c.id, () => { expect(f(c.id)).toEqual(c.want); });", "}"]);
+  assert.deepEqual(result.markers.filter((m) => m.form === "data"), []);
+  assert.ok(Date.now() - started < 5000, "took " + (Date.now() - started) + " ms");
 });
 
 // ------------------------------------------------------------- runner

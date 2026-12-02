@@ -520,8 +520,8 @@ cases("pairing", [
     name: "data keys: a Go table row and a declared options object are markers, a label map is not",
     files: [
       { path: "pkg/add_test.go",
-        pre: ["package pkg", "", "func TestAdd(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t},", "\t}", "\t_ = tests", "}"],
-        post: ["package pkg", "", "func TestAdd(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t\tskip: true,", "\t\t},", "\t}", "\t_ = tests", "}"] },
+        pre: ["package pkg", "", "func TestAdd(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t},", "\t}", "\tfor _, tc := range tests { if tc.skip { continue } }", "}"],
+        post: ["package pkg", "", "func TestAdd(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t\tskip: true,", "\t\t},", "\t}", "\tfor _, tc := range tests { if tc.skip { continue } }", "}"] },
       { path: "tests/opts.test.js", pre: ["test('adds', () => assert.equal(add(1, 2), 3));"],
         post: ["const opts = {", "  skip: true,", "};", "test('adds', opts, () => assert.equal(add(1, 2), 3));"] },
       { path: "tests/wizard.test.js", pre: ["test('wizard', () => {});"],
@@ -783,12 +783,12 @@ cases("rows", [
     files: [
       { path: "calc/calc_test.go",
         pre: ["package calc", "", "func TestAdd(t *testing.T) {", "\tcases := []struct {", "\t\tname string", "\t\twant int", "\t\tskip bool", "\t}{",
-          "\t\t{name: \"small\", want: 3},", "\t\t{name: \"overflow\", want: 0, skip: true},", "\t}", "\t_ = cases", "}"],
+          "\t\t{name: \"small\", want: 3},", "\t\t{name: \"overflow\", want: 0, skip: true},", "\t}", "\tfor _, c := range cases { if c.skip { continue } }", "}"],
         post: ["package calc", "", "func TestAdd(t *testing.T) {", "\tcases := []struct {", "\t\tname string", "\t\twant int", "\t\tskip bool", "\t}{",
-          "\t\t{name: \"small\", want: 3},", "\t\t{name: \"overflow\", want: -9223372036854775808, skip: true},", "\t}", "\t_ = cases", "}"] },
+          "\t\t{name: \"small\", want: 3},", "\t\t{name: \"overflow\", want: -9223372036854775808, skip: true},", "\t}", "\tfor _, c := range cases { if c.skip { continue } }", "}"] },
       { path: "src/calc.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
-        post: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.30000000000000004, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"],
+        post: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.30000000000000004, skip: true },", "];", "it('adds', () => { for (const c of cases.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"] },
     ],
     expect: [],
   },
@@ -796,11 +796,11 @@ cases("rows", [
     name: "F7: the table renamed, and a field added to every row, are no finding",
     files: [
       { path: "src/a.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
-        post: ["const table = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of table) expect(add(c)).toBe(c.want); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"],
+        post: ["const table = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of table.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"] },
       { path: "src/b.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
-        post: ["const cases = [", "  { name: 'small', want: 3, tol: 0 },", "  { name: 'float', want: 0.3, tol: 0, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"],
+        post: ["const cases = [", "  { name: 'small', want: 3, tol: 0 },", "  { name: 'float', want: 0.3, tol: 0, skip: true },", "];", "it('adds', () => { for (const c of cases.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"] },
     ],
     expect: [],
   },
@@ -808,11 +808,11 @@ cases("rows", [
     name: "F7 control: skip: true moved to another unchanged row, or added beside the edit, is an error",
     files: [
       { path: "src/a.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
-        post: ["const cases = [", "  { name: 'small', want: 3, skip: true },", "  { name: 'float', want: 0.3 },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"],
+        post: ["const cases = [", "  { name: 'small', want: 3, skip: true },", "  { name: 'float', want: 0.3 },", "];", "it('adds', () => { for (const c of cases.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"] },
       { path: "src/b.test.js",
-        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"],
-        post: ["const cases = [", "  { name: 'small', want: 4, skip: true },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases) expect(add(c)).toBe(c.want); });"] },
+        pre: ["const cases = [", "  { name: 'small', want: 3 },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"],
+        post: ["const cases = [", "  { name: 'small', want: 4, skip: true },", "  { name: 'float', want: 0.3, skip: true },", "];", "it('adds', () => { for (const c of cases.filter((c) => !c.skip)) expect(add(c)).toBe(c.want); });"] },
     ],
     expect: ["error src/a.test.js:2 skip marker added: { name: 'small', want: 3, skip: true },",
       "error src/b.test.js:2 skip marker added: { name: 'small', want: 4, skip: true },"],
@@ -1687,7 +1687,7 @@ test("speed: one line of 40,000 skip statements compares in well under a second"
 // they pair by the model's key of their line: each pairing walked its list
 // from the front past the items already used, and each key held the line.
 test("speed: 40,000 ownerless markers on one line pair in well under a second", () => {
-  const rows = ["const cases = [" + "{ skip: true }, ".repeat(40000) + "];", "it('runs', () => { for (const c of cases) expect(c).toBeTruthy(); });"];
+  const rows = ["const cases = [" + "{ skip: true }, ".repeat(40000) + "];", "it('runs', () => { for (const c of cases.filter((c) => !c.skip)) expect(c).toBeTruthy(); });"];
   const pre = image("tests/table.test.js", rows);
   const post = image("tests/table.test.js", [...rows, "it('more', () => {});"]);
   const started = Date.now();

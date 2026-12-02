@@ -62,6 +62,18 @@ it is a known gap, not a bug. Lucy's ADR-0018
 vocabulary and, under "Vocabulary not yet recognized", the forms it does not
 read yet.
 
+A test file is read by name: a basename that follows a test-file naming
+convention of any language (*.test.*, *_test.*, *-spec.*, test_*, *Test.*,
+*Tests.*, *Spec.*, *.bats, runtests.jl, and the like, whatever the extension,
+data and document formats aside) and Lucy's own oracles are errors when
+deleted or renamed out of the pattern, whatever they hold, unless their tests
+moved to another file or their source went with them. A file that is not
+test-named and holds no recognized test or assertion (a helper, __init__.py,
+a README) is no finding, nor is a runner's support file (conftest.py,
+setupTests.ts, test_helper.rb) moved elsewhere. A deleted package's
+__init__.py excuses a deleted Python test only when the package keeps no .py
+file.
+
 Not checked, so do not assume coverage: hardcoding or special-casing test
 inputs, equality overrides, test-environment detection in source,
 monkey-patching outside conftest.py, early exits, matcher or tolerance
@@ -70,9 +82,15 @@ suppressions, CI workflow semantics, submodule contents, skip or only options
 that reach a test call indirectly (built by a function, spread, or merged),
 a skip key in a Python dict, a PHP array, a C# initializer, or a named
 argument (JS, Go, Ruby, and Rust literals are read, as a test call's options
-or a row of a table the file iterates; a skip key in an expected value or an
-argument to the code under test is data), a JS or Ruby table iterated only
-through a helper or another file, markers built at run time or reached through more than one helper level, a
+or a top-level key of a row of a table the file iterates, when the file reads
+that key: r.skip, c['skip'], c[:skip], a destructured skip, or the row passed
+as a test's options; a key nested in a row's field, a row key no code reads,
+a skip key in an expected value, and an argument to the code under test are
+data), a row key read only in another file or through a computed index
+(c[key]), a JS or Ruby table iterated only through a helper or another file,
+a data file named like a test (test_cases.json), or a test-named file in a
+language outside the source extensions and outside a test directory,
+deleted, markers built at run time or reached through more than one helper level, a
 helper in another file or called through an object other than self, this,
 cls, $this, or a Go test's receiver, or a fixture in an unchanged
 conftest.py, a test-call alias, mark alias, or test wrapper defined in
@@ -534,10 +552,26 @@ const TEST_BASENAME = [
 const SPEC_BASENAME = /Spec\.(?:kt|groovy|scala)$/;
 const SOURCE_FILE = new RegExp(String.raw`\.` + SOURCE_EXT + "$");
 // Support files a runner loads around the tests: conftest.py and setup files
-// (jest.setup.js, vitest.setup.ts, setupTests.ts, test-setup.js, setup.js),
-// RSpec's and Minitest's helpers, and ExUnit's test_helper.exs. Moved out of a
-// test directory they stay support files, not tests renamed out of the pattern.
-const SUPPORT_FILE = /^(?:conftest\.py|(?:[\w-]+[._-])?setup(?:[._-]?(?:tests?|env|after[._-]?env|files?))?\.[cm]?[jt]sx?|(?:spec|rails|test)_helper\.rb|test_helper\.exs)$/i;
+// (jest.setup.js, vitest.setup.ts, setupTests.ts, setup-tests.js,
+// test-setup.js, setup.js), RSpec's and Minitest's helpers, and ExUnit's
+// test_helper.exs. Moved out of a test directory they stay support files, not
+// tests renamed out of the pattern. A test file's own name never matches:
+// setup.test.js, account-setup.test.ts, and db_setup_test.js are tests
+// (closing fixes, stage 2).
+const SUPPORT_FILE = /^(?:conftest\.py|(?:[\w-]+[._-])?[Ss]etup(?:Tests?|[-_]tests|[._-]?(?:[Ee]nv|[Aa]fter[._-]?[Ee]nv|[Ff]iles?))?\.[cm]?[jt]sx?|(?:spec|rails|test)_helper\.rb|test_helper\.exs)$/;
+// A basename that follows a test-file naming convention of any language,
+// whatever its extension (closing fixes, stage 2): *.test.*, *.spec.*,
+// *.cy.*, *_test.*, *-test.*, *_spec.*, *-spec.*, test_*, test-*, test.*,
+// *Test.*, *Tests.*, *Spec.*, *IT.*, *.bats, and Julia's runtests.jl. Rule 1's
+// excuses for files that hold nothing it reads never apply to one. A runner's
+// support file (above) is not test-named, and neither is a data or document
+// file (Spring's application-test.yml is a profile, not a test).
+const TEST_NAMED = /[._-](?:tests?|specs?)\.|^(?:tests?|specs?)[._-]|\.cy\.|(?:^|[a-z0-9_])(?:Tests?|Specs?)\.|[a-z0-9]IT\.|\.bats$|^runtests\./;
+const DATA_FILE = /\.(?:json|ya?ml|toml|xml|properties|ini|cfg|conf|env|md|markdown|txt|rst|csv|tsv|lock|snap|golden|log)$/i;
+const testNamed = (path) => {
+  const base = splitPath(path).base;
+  return TEST_NAMED.test(base) && !SUPPORT_FILE.test(base) && !DATA_FILE.test(base);
+};
 const SNAPSHOT_DIRS = new Set(["__snapshots__", "testdata"]);
 
 function splitPath(path) {
@@ -1126,11 +1160,12 @@ function pythonImports(scanned) {
 const dirOf = (path) => splitPath(path).dirs.join("/");
 
 // The deleted source a deleted Python test imports, or null: the module as a
-// file (`a/b/c.py`), as a package (`a/b/c/__init__.py`), a module a `from`
-// import takes by name, or a package directory deleted whole, matched at the
-// end of a deleted path so a `src/` layout counts. A relative import resolves
-// from the test's directory and must match whole. remaining(dir, true) tells
-// whether a file is left under a directory on the head side.
+// file (`a/b/c.py`), as a package (`a/b/c/__init__.py`, only when the
+// package keeps no .py file), a module a `from` import takes by name, or a
+// package directory left with no .py file, matched at the end of a deleted
+// path so a `src/` layout counts. A relative import resolves from the test's
+// directory and must match whole. remaining(dir, true) tells whether a .py
+// file is left under a directory on the head side.
 function pythonSource(testPath, imports, sources, remaining) {
   if (!sources.pyStem.size) return null;
   for (const { module, names } of imports) {
@@ -1146,8 +1181,12 @@ function pythonSource(testPath, imports, sources, remaining) {
     const stems = dots ? sources.pyStem : sources.pyStemEnds;
     const candidates = [base, ...names.map((name) => (base ? base + "/" : "") + name)].filter(Boolean);
     for (const cand of candidates) {
-      const found = firstOf(sources, [[stems, cand], [stems, cand + "/__init__"]]);
+      const found = firstOf(sources, [[stems, cand]]);
       if (found) return found;
+      // A package's __init__.py excuses only when the package keeps no .py
+      // file: without it the modules still import as a namespace package.
+      const init = firstOf(sources, [[stems, cand + "/__init__"]]);
+      if (init && !remaining(dirOf(init), true)) return init;
     }
     if (!base) continue;
     const inPackage = firstOf(sources, [[dots ? sources.pyDir : sources.pyDirEnds, base]]);
@@ -1474,10 +1513,11 @@ function evaluate(range, entries, hunks, notes, summaries) {
   // the head's tracked files (the private index in working-tree mode, which
   // holds untracked files as intent-to-add) less the range's deletions and
   // renames away. Listed once, only when a deletion asks, and indexed: the
-  // directories holding a file at any depth, and each directory's own files.
+  // directories holding a .py file at any depth, and each directory's own
+  // files.
   let head = null;
   const gonePaths = new Set(entries.filter((e) => e.status === "D" || e.status === "R").map((e) => e.oldPath));
-  // remaining(dir, true): any file at any depth; remaining(dir, false,
+  // remaining(dir, true): a .py file at any depth; remaining(dir, false,
   // goSource): a Go source file directly in dir, remembered per directory.
   const answers = new Map();
   const remaining = (dir, recursive, accept = null) => {
@@ -1491,6 +1531,7 @@ function evaluate(range, entries, hunks, notes, summaries) {
           const dirOfPath = dirOf(path);
           if (!head.files.has(dirOfPath)) head.files.set(dirOfPath, []);
           head.files.get(dirOfPath).push(path);
+          if (!path.endsWith(".py")) continue;
           head.under.add("");
           for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) head.under.add(path.slice(0, i));
         }
@@ -1506,19 +1547,23 @@ function evaluate(range, entries, hunks, notes, summaries) {
   };
   for (const entry of entries) {
     // Rule 1 reads source files: a README, a tsconfig, or a YAML resource
-    // under a test directory is never a test file here (Lucy's oracles are).
-    const testLike = isTest(entry.oldPath) && (SOURCE_FILE.test(baseName(entry.oldPath)) || isOracle(entry.oldPath));
+    // under a test directory is never a test file here. A test-named file
+    // (whatever its extension) and Lucy's oracles always are, and the
+    // excuses for files that hold nothing (a non-source file, no recognized
+    // test or assertion, a runner's support file) never apply to them.
+    const excusable = !isOracle(entry.oldPath) && !testNamed(entry.oldPath);
+    const testLike = isTest(entry.oldPath) && (SOURCE_FILE.test(baseName(entry.oldPath)) || !excusable);
     const gone = entry.status === "D" && testLike;
     // A conftest.py or a runner's setup file moved elsewhere is a support
     // file, never a test renamed out of the pattern.
-    const out = entry.status === "R" && testLike && !SUPPORT_FILE.test(baseName(entry.oldPath))
+    const out = entry.status === "R" && testLike && !(excusable && SUPPORT_FILE.test(baseName(entry.oldPath)))
       && ((!isTest(entry.path) && !keepsSpecForm(entry.oldPath, entry.path)) || leavesNameForm(entry.oldPath, entry.path));
     // Still a test by name, but moved where runners commonly do not look.
     if (!out && entry.status === "R" && testLike && inSkippedDir(entry.path) && !inSkippedDir(entry.oldPath)) {
       finding(warnings.deleted, entry.path, null, "test file moved into a directory test runners often skip, from " + entry.oldPath, "test-moved");
     }
     if (!gone && !out) continue;
-    if (holdsNothing(entry)) continue;
+    if (excusable && holdsNothing(entry)) continue;
     if (gone && rehomed(entry)) continue;
     const message = gone ? "test file deleted" : "test file renamed out of the test pattern to " + entry.path;
     const stem = testStem(baseName(entry.oldPath));

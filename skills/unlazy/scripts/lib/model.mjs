@@ -2859,28 +2859,34 @@ class Model {
         const at = img.starts[n] + m.index;
         if (inSpans(covered, at)) continue;
         const open = this.enclosingBracket(at);
-        if (img.flat[open] !== "{" || !this.gatesTest(open)) continue;
+        if (img.flat[open] !== "{" || !this.gatesTest(open, m[1])) continue;
         this.addMarker({ kind: KIND_OF[m[1]], form: "data", line: n, owner: null, at, row: true });
       }
     }
   }
 
-  // Whether the literal opening at `open` can gate a test (final fixes,
-  // stage 1): an options or config argument of a test or group call
-  // (`test.describe.configure({...})`, `it.each([...])`), or a row of a test
-  // table, an array of literals that the file iterates (`for (const c of
-  // cases)`, `cases.forEach(`, `cases.each do`, `it.each(cases)`), and in Go
-  // or Rust any slice, array, or map literal of rows in a test file or test
-  // module. A literal bound to a name for an assertion, passed to the code
-  // under test or to an assertion, or returned, is data.
-  gatesTest(open) {
+  // Whether the literal opening at `open`, holding `key`, can gate a test
+  // (final fixes, stage 1): an options or config argument of a test or group
+  // call (`test.describe.configure({...})`), or a row of a test table, an
+  // array of literals that the file iterates (`for (const c of cases)`,
+  // `cases.forEach(`, `cases.each do`, `it.each(cases)`, `it.each([...])`),
+  // and in Go or Rust any slice, array, or map literal of rows in a test file
+  // or test module. A row's key gates only as a top-level key of the row (the
+  // literal directly in the list) that the file reads (closing fixes, stage
+  // 2): a key nested in a row's field (`want: { skip: true }`) is data, and
+  // so is one no code reads. A literal bound to a name for an assertion,
+  // passed to the code under test or to an assertion, or returned, is data.
+  gatesTest(open, key) {
     const { img, lang } = this;
     const typed = lang === "go" || lang === "rust";
     let cur = open;
+    let prevCur = -1;
     let inList = false;
+    // Whether `open` is the row: the literal directly inside the first list.
+    let isRow = false;
     for (let depth = 0; depth < 64; depth++) {
       const head = this.literalHead(cur);
-      if (head.list) inList = true;
+      if (head.list && !inList) { inList = true; isRow = prevCur === open; }
       const prev = this.prevCode(head.start);
       const pc = prev >= 0 ? img.flat[prev] : "";
       const outer = this.outerBracket(cur);
@@ -2892,12 +2898,18 @@ class Model {
         if (!callee) return false;
         const last = callee[2] ? callee[2].replace(/^[\s\S]*\.\s*/, "") : callee[1];
         if (ASSERT_CALLEE.test(last)) return false;
-        return TEST_CALL_WORD.test(callee[1]);
+        // Options keep their rule; a row of `it.each([...])` is a row.
+        return TEST_CALL_WORD.test(callee[1]) && (!inList || (isRow && this.readsKey(key)));
       }
-      if (oc === "[" && (element || value) && this.arrayLiteral(outer)) { inList = true; cur = outer; continue; }
-      if (oc === "{" && (value || (typed && element))) { cur = outer; continue; }
+      if (oc === "[" && (element || value) && this.arrayLiteral(outer)) {
+        if (!inList) { inList = true; isRow = cur === open; }
+        prevCur = cur;
+        cur = outer;
+        continue;
+      }
+      if (oc === "{" && (value || (typed && element))) { prevCur = cur; cur = outer; continue; }
       // The top literal: rows iterate, anything else is data.
-      if (!inList) return false;
+      if (!inList || !isRow || !this.readsKey(key)) return false;
       if (typed) return true;
       if (img.flat[cur] === "[" && /^\s*\.\s*(?:forEach|each\w*|map|flatMap)\b/.test(img.flat.slice(img.closeOf(cur) + 1, img.closeOf(cur) + 40))) return true;
       const before = img.flat.slice(Math.max(0, head.start - 120), head.start);
@@ -2965,10 +2977,45 @@ class Model {
     if (!this.iteratedMemo) this.iteratedMemo = new Map();
     if (this.iteratedMemo.has(name)) return this.iteratedMemo.get(name);
     const id = name.replace(/\$/g, "\\$");
+    // A filter on the way counts (`.each(rows.filter(...))`,
+    // `rows.filter(...).forEach(`).
     const re = new RegExp(String.raw`(?<![\w$.])(?:of|in)\s+` + id + String.raw`(?![\w$])|(?<![\w$.])` + id
-      + String.raw`\s*\.\s*(?:forEach|each\w*|map|flatMap)\b|\.(?:each|for)\s*\(\s*` + id + String.raw`\s*[,)]`);
+      + String.raw`\s*\.\s*(?:filter\s*\([^;\n]*\)\s*\.\s*)?(?:forEach|each\w*|map|flatMap)\b|\.(?:each|for)\s*\(\s*` + id
+      + String.raw`\s*(?:[,)]|\.\s*filter\s*\()`);
     const found = re.test(this.img.flat);
     this.iteratedMemo.set(name, found);
+    return found;
+  }
+
+  // Whether the file reads a row's `key` (closing fixes, stage 2): a member
+  // (`r.skip`, `r?.skip`, Go's `tc.skip`) that is not called and not a member
+  // of a test call word (`it.skip`, `describe.only.each`), an index by string
+  // or Ruby symbol (`c['skip']`, `c[:skip]`, `c.fetch(:skip)`), a destructured
+  // binding (`({ input, skip }) =>`, `for Case { skip, .. } in`), or a row
+  // passed whole as a test call's options (`test(c.name, c, fn)`), which the
+  // runner reads.
+  readsKey(key) {
+    if (!this.readsMemo) this.readsMemo = new Map();
+    if (this.readsMemo.has(key)) return this.readsMemo.get(key);
+    const { img } = this;
+    const f = img.flat;
+    let found = false;
+    const member = new RegExp(String.raw`(?:([A-Za-z_$][\w$]*)|[)\]])\s*\??\.\s*` + key + String.raw`(?![\w$])(?!\s*\()`, "g");
+    for (let m = member.exec(f); m && !found; m = member.exec(f)) found = !(m[1] && TEST_CALL_WORD.test(m[1]));
+    if (!found) found = new RegExp(String.raw`\[\s*:` + key + String.raw`\s*\]|(?<![\w$])(?:fetch|dig)\s*\(\s*:` + key + String.raw`(?![\w$])`).test(f);
+    if (!found) {
+      const index = /(?:\[|(?<![\w$])(?:fetch|dig)\s*\()\s*""/g;
+      for (let m = index.exec(f); m && !found; m = index.exec(f)) found = img.stringAt(m.index + m[0].length - 2) === key;
+    }
+    if (!found) found = new RegExp(String.raw`[{,]\s*` + key + String.raw`\s*(?=[,}]|=(?![=>]))`).test(f);
+    if (!found) {
+      for (const ident of this.optionIdents.keys()) {
+        const id = ident.replace(/\$/g, "\\$");
+        const bound = new RegExp(String.raw`(?<![\w$.])(?:const|let|var)\s+` + id + String.raw`\s*(?::[^=\n]*)?=\s*\{`);
+        if (!bound.test(f)) { found = true; break; }
+      }
+    }
+    this.readsMemo.set(key, found);
     return found;
   }
 

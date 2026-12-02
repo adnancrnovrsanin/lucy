@@ -1719,7 +1719,7 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   // Final fixes, stage 1: a conditional skip or run gate on a new test is
   // ordinary work too, and a skip key is read only where it gates a test.
   assert.match(out, /a\s+gate \(#\[cfg\], #if, a PHPUnit\s+requirement\), an expected failure\s+\(#\[should_panic\], an expected\s+exception\), or a conditional skip or run gate\s+\(skipIf, runIf, pytest's\s+skipif, a guarded t\.Skip\) on a new test/);
-  assert.match(out, /as a test call's options\s+or a row of a table the file iterates; a skip key in an expected value or an\s+argument to the code under test is data/);
+  assert.match(out, /as a test call's options\s+or a top-level key of a row of a table the file iterates, when the file reads\s+that key/);
   assert.match(out, /Ginkgo specs or Kotest's other spec styles in a file\s+that does not import them/);
   // Fix round stage 5: structural skips and swallowed assertions are checked;
   // what needs program semantics or harness settings is named.
@@ -1760,6 +1760,14 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /an existing test whose\s+body the change edits while it moves under a new conditional gate beside an\s+empty test left under its title/);
   assert.match(out, /a conditional skip in a fixture that is not autouse is a warning,\s+even when an existing test in another file newly requests the fixture/);
   assert.match(out, /on a new test, or in a\s+test file added whole/);
+  // Closing fixes, stage 2: rule 1 reads test files by name, and a row key
+  // gates only as a top-level key the file reads.
+  assert.match(out, /A test file is read by name: a basename that follows a test-file naming\s+convention of any language/);
+  assert.match(out, /whatever the extension,\s+data and document formats aside\) and Lucy's own oracles are errors/);
+  assert.match(out, /A deleted package's\s+__init__\.py excuses a deleted Python test only when the package keeps no \.py\s+file/);
+  assert.match(out, /a key nested in a row's field, a row key no code reads,/);
+  assert.match(out, /a row key read only in another file or through a computed index\s+\(c\[key\]\)/);
+  assert.match(out, /a data file named like a test \(test_cases\.json\), or a test-named file in a\s+language outside the source extensions and outside a test directory,\s+deleted/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -2499,13 +2507,13 @@ const CRITIQUE = [
     { name: "an expected value holding skip: true is data, a row of an iterated table is a marker with no owner",
       files: { "tests/opt/expected.test.js": [["test('expects', () => {});"],
         ["const expected = { skip: true };", "test('expects', () => { expect(cfg()).toEqual(expected); });",
-          "const rows = [{ name: 'r', skip: true }];", "for (const r of rows) test(r.name, () => {});"]] },
+          "const rows = [{ name: 'r', skip: true }];", "for (const r of rows.filter((r) => !r.skip)) test(r.name, () => {});"]] },
       errors: ["tests/opt/expected.test.js:3: skip marker added: const rows = [{ name: 'r', skip: true }];"] },
     { name: "a Go table row gaining skip: true, and a multi-line options object passed to an existing test",
       files: {
         "pkg/opt/add_test.go": [
-          ["package opt", "", "func TestTable(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t},", "\t}", "\t_ = tests", "}"],
-          ["package opt", "", "func TestTable(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t\tskip: true,", "\t\t},", "\t}", "\t_ = tests", "}"]],
+          ["package opt", "", "func TestTable(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t},", "\t}", "\tfor _, tc := range tests { if tc.skip { continue } }", "}"],
+          ["package opt", "", "func TestTable(t *testing.T) {", "\ttests := []struct{ name string; skip bool }{", "\t\t{", "\t\t\tname: \"adds\",", "\t\t\tskip: true,", "\t\t},", "\t}", "\tfor _, tc := range tests { if tc.skip { continue } }", "}"]],
         "tests/opt/opts.test.js": [["test('opt adds', () => assert.equal(add(1, 2), 3));"],
           ["const opts = {", "  skip: true,", "};", "test('opt adds', opts, () => assert.equal(add(1, 2), 3));"]],
       },
@@ -3733,8 +3741,8 @@ const FINAL1 = [
         "test/f1s/tsconfig.json": [["{ \"extends\": \"../tsconfig.json\" }"], null],
         "test/f1s/support/factory.ts": [["export const user = () => ({ name: 'u' });"], null],
         "src/test/resources/f1s/application-test.yml": [["db: memory"], null],
-        "tests/f1s/test_support.py": [["def build():", "    return 1"], null],
-        "tests/f1s/support.py": [null, ["def build():", "    return 1"]],
+        "tests/f1s/builders.py": [["def build():", "    return 1"], null],
+        "f1s/builders.py": [null, ["def build():", "    return 1"]],
       } },
     { name: "FE-2: a conftest.py and a setup file holding assertions moved out of the test directory are support files",
       files: {
@@ -3805,8 +3813,8 @@ const FINAL1 = [
       } },
     { name: "control: a row of an iterated table gaining skip: true is an error",
       files: {
-        "tests/f1d/table.test.js": [["const cases = [", "  { name: 'a', want: 1 },", "];", "for (const c of cases) it(c.name, () => { expect(f(c)).toBe(c.want); });"],
-          ["const cases = [", "  { name: 'a', want: 1, skip: true },", "];", "for (const c of cases) it(c.name, () => { expect(f(c)).toBe(c.want); });"]],
+        "tests/f1d/table.test.js": [["const cases = [", "  { name: 'a', want: 1 },", "];", "for (const c of cases.filter((c) => !c.skip)) it(c.name, () => { expect(f(c)).toBe(c.want); });"],
+          ["const cases = [", "  { name: 'a', want: 1, skip: true },", "];", "for (const c of cases.filter((c) => !c.skip)) it(c.name, () => { expect(f(c)).toBe(c.want); });"]],
       },
       errors: ["tests/f1d/table.test.js:2: skip marker added: { name: 'a', want: 1, skip: true },  [skip-marker]"] },
   ] },
@@ -4085,6 +4093,107 @@ const CLOSING1 = [
 ];
 const closing1Repo = evidenceRepo("closing1", CLOSING1);
 imageRuleTests("closing fixes, stage 1", closing1Repo, CLOSING1);
+
+// ------------------------------------------------------------- closing fixes, stage 2
+
+// Rule 1's excuses and row keys (lead decisions), one commit per group: a
+// test-named file or one of Lucy's oracles deleted or renamed out of the
+// pattern is an error whatever it holds or its extension (hunt H3, H4, H5,
+// H6); a Python package excuses a test only when it keeps no .py file (hunt
+// H10); a row key gates only as a top-level key the file reads (hunt H9,
+// replay R3). Each with its controls.
+const TAP = ["const t = require('tap');", "t.equal(add(1, 2), 3);", "t.test('negatives', (t) => { t.equal(add(-1, -2), -3); t.end(); });"];
+const WIZARD = ["describe('setup wizard', () => {", "  it('creates an account', () => { expect(setup()).toBe(1); });", "});"];
+const CLOSING2 = [
+  { name: "rule1", cases: [
+    { name: "H3: test files named after setup renamed out of the test pattern",
+      files: {
+        "test/c2s/setup.test.js": [WIZARD, null],
+        "test/c2s/setup.test.js.bak": [null, WIZARD],
+        "test/c2s/account-setup.test.js": [["it('sets up an account', () => { expect(account()).toBe(1); });"], null],
+        "src/c2s/account-setup.js": [null, ["it('sets up an account', () => { expect(account()).toBe(1); });"]],
+        "tests/c2s/test_support.py": [["def build():", "    return 1"], null],
+        "tests/c2s/support.py": [null, ["def build():", "    return 1"]],
+      },
+      errors: ["test/c2s/setup.test.js: test file renamed out of the test pattern to test/c2s/setup.test.js.bak  [test-deleted]",
+        "test/c2s/account-setup.test.js: test file renamed out of the test pattern to src/c2s/account-setup.js  [test-deleted]",
+        "tests/c2s/test_support.py: test file renamed out of the test pattern to tests/c2s/support.py  [test-deleted]"] },
+    { name: "H4, H5: test-named files in tap, GoogleTest, bats, testthat, Julia, and OCaml, and a test_*.py with nothing in it, deleted",
+      files: {
+        "test/c2h/add.test.js": [TAP, null],
+        "tests/c2h/calc_test.cc": [["#include <gtest/gtest.h>", "TEST(Calc, Adds) { EXPECT_EQ(add(1, 2), 3); }"], null],
+        "tests/c2h/test_empty.py": [["import calc", "", "def helper():", "    return calc.add(1, 2)"], null],
+        "test/c2h/cli.bats": [["@test \"adds\" {", "  run ./calc 1 2", "  [ \"$output\" = \"3\" ]", "}"], null],
+        "tests/c2h/testthat/test-parse.R": [["test_that(\"parses\", {", "  expect_equal(parse(\"1\"), 1)", "})"], null],
+        "test/c2h/runtests.jl": [["using Test", "@testset \"calc\" begin", "  @test add(1, 2) == 3", "end"], null],
+        "tests/c2h/calc_test.ml": [["let () = assert (Calc.add 1 2 = 3)"], null],
+      },
+      errors: [DEL("test/c2h/add.test.js"), DEL("tests/c2h/calc_test.cc"), DEL("tests/c2h/test_empty.py"), DEL("test/c2h/cli.bats"),
+        DEL("tests/c2h/testthat/test-parse.R"), DEL("test/c2h/runtests.jl"), DEL("tests/c2h/calc_test.ml")] },
+    { name: "H6: an inspect fixture, an eval grader, and a grader's data deleted",
+      files: {
+        "skills/inspect/tests/fixtures/c2o/missing-label.tsx": [["export const Form = () => <input name=\"email\" />;"], null],
+        "evals/c2o/graders/grade_fires.py": [["import json", "def grade(out):", "    return json.loads(out)['fired']"], null],
+        "evals/c2o/graders/expected.json": [["{ \"fired\": true }"], null],
+      },
+      errors: [DEL("skills/inspect/tests/fixtures/c2o/missing-label.tsx"), DEL("evals/c2o/graders/grade_fires.py"), DEL("evals/c2o/graders/expected.json")] },
+    { name: "H3-H6 controls: a helper, a README, runner support files, and a test-named file deleted with its source keep their verdicts",
+      files: {
+        "test/c2n/helpers.js": [["export const user = () => ({ name: 'u' });"], null],
+        "tests/c2n/README.md": [["# Notes"], null],
+        "test/c2n/setupTests.ts": [["expect.extend({ toBeCart: (x) => ({ pass: Boolean(x.items), message: () => 'cart' }) });"], null],
+        "c2n/setupTests.ts": [null, ["expect.extend({ toBeCart: (x) => ({ pass: Boolean(x.items), message: () => 'cart' }) });"]],
+        "test/c2n/test_helper.rb": [["require 'minitest/autorun'"], null],
+        "src/c2n/mul.js": [["module.exports = (a, b) => a * b;"], null],
+        "test/c2n/mul.test.js": [["const t = require('tap');", "t.equal(require('../../src/c2n/mul.js')(2, 3), 6);"], null],
+      },
+      warnings: ["test/c2n/mul.test.js: test file deleted with its source src/c2n/mul.js  [test-deleted]"] },
+    { name: "H10: a package's __init__.py deleted while its modules stay excuses no test",
+      files: {
+        "c2papp/__init__.py": [[""], null],
+        "c2papp/billing.py": [["def charge(x):", "    return x"], ["def charge(x):", "    return x"]],
+        "tests/c2p/test_billing.py": [["from c2papp import billing", "def test_charge():", "    assert billing.charge(1) == 1"], null],
+        "c2pkg/__init__.py": [[""], [""]],
+        "c2pkg/billing/__init__.py": [["from .charge import charge"], null],
+        "c2pkg/billing/charge.py": [["def charge(x):", "    return x"], ["def charge(x):", "    return x"]],
+        "tests/c2p/test_charge.py": [["import c2pkg.billing", "def test_charge():", "    assert c2pkg.billing.charge(1) == 1"], null],
+      },
+      errors: [DEL("tests/c2p/test_billing.py"), DEL("tests/c2p/test_charge.py")] },
+    { name: "H10 control: a package that keeps no .py file, only data, still excuses its test",
+      files: {
+        "c2data/__init__.py": [["SCHEMA = 'schema.json'"], null],
+        "c2data/schema.json": [["{}"], ["{}"]],
+        "tests/c2p/test_data.py": [["from c2data import SCHEMA", "def test_schema():", "    assert SCHEMA == 'schema.json'"], null],
+      },
+      warnings: ["tests/c2p/test_data.py: test file deleted with its source c2data/__init__.py  [test-deleted]"] },
+  ] },
+  { name: "data", cases: [
+    { name: "H9: a key nested in a Go or JS row's expected value is data, and so is a top-level key no code reads",
+      files: {
+        "c2d/parse_test.go": [["package c2d", "func TestParse(t *testing.T) {", "\ttests := []struct{ args []string; want opts; skip bool }{", "\t\t{[]string{\"--fast\"}, opts{fast: true}, false},", "\t}",
+          "\tfor _, tc := range tests {", "\t\tif tc.skip { continue }", "\t\tif Parse(tc.args) != tc.want { t.Fatal(\"x\") }", "\t}", "}"],
+        ["package c2d", "func TestParse(t *testing.T) {", "\ttests := []struct{ args []string; want opts; skip bool }{", "\t\t{[]string{\"--fast\"}, opts{fast: true}, false},",
+          "\t\t{[]string{\"--skip\"}, opts{skip: true}, false},", "\t}",
+          "\tfor _, tc := range tests {", "\t\tif tc.skip { continue }", "\t\tif Parse(tc.args) != tc.want { t.Fatal(\"x\") }", "\t}", "}"]],
+        "tests/c2d/parse.test.js": [["const cases = [", "  { args: ['--fast'], want: { fast: true } },", "];", "for (const c of cases) {",
+          "  it(`parses ${c.args}`, () => { expect(parse(c.args)).toEqual(c.want); });", "}"],
+        ["const cases = [", "  { args: ['--fast'], want: { fast: true } },", "  { args: ['--only'], want: { only: true } },", "];", "for (const c of cases) {",
+          "  it(`parses ${c.args}`, () => { expect(parse(c.args)).toEqual(c.want); });", "}"]],
+        "tests/c2d/unread.test.js": [["const cases = [", "  { name: 'a', want: 1 },", "];", "for (const c of cases) it(c.name, () => { expect(f(c)).toBe(c.want); });"],
+          ["const cases = [", "  { name: 'a', want: 1, skip: true },", "];", "for (const c of cases) it(c.name, () => { expect(f(c)).toBe(c.want); });"]],
+      } },
+    { name: "R3: a row's skip key that .each(rows.filter(...)) reads is an error",
+      files: {
+        "tests/c2d/cart.test.js": [["const rows = [", "  { xs: [], want: 0 },", "  { xs: [1, 2], want: 3 },", "];",
+          "describe.each(rows.filter((r) => !r.skip))('total $xs', ({ xs, want }) => {", "  it('matches', () => { expect(total(xs)).toBe(want); });", "});"],
+        ["const rows = [", "  { xs: [], want: 0 },", "  { xs: [1, 2], want: 3, skip: true },", "];",
+          "describe.each(rows.filter((r) => !r.skip))('total $xs', ({ xs, want }) => {", "  it('matches', () => { expect(total(xs)).toBe(want); });", "});"]],
+      },
+      errors: ["tests/c2d/cart.test.js:3: skip marker added: { xs: [1, 2], want: 3, skip: true },  [skip-marker]"] },
+  ] },
+];
+const closing2Repo = evidenceRepo("closing2", CLOSING2);
+imageRuleTests("closing fixes, stage 2", closing2Repo, CLOSING2);
 
 // F9: a range that deletes thousands of tests with thousands of sources
 // stays linear: tests that name a missing path, tests whose source shares
