@@ -14,8 +14,9 @@
 //            that pytest's usefixtures requests. cases, on a test whose
 //            tables are literals, is how many rows they run. body, on a
 //            test, is a digest of its body's normalized code with its
-//            strings' values. fixture is true on a pytest fixture that is
-//            not autouse (an autouse one is a hook).
+//            strings' values, whatever the line layout, or a value of its
+//            own when it has no body. fixture is true on a pytest fixture
+//            that is not autouse (an autouse one is a hook).
 //   moduleCalls: the helper functions a module-level pytestmark requests.
 //   markers: { kind, form, line, owner, via, conditional, condition, text, key }.
 //            kind is "skip", "focus", or "todo". form is "call", "annotation",
@@ -54,6 +55,8 @@
 import { createHash } from "node:crypto";
 
 const EMPTY = Object.freeze([]);
+// Unread test bodies taken so far: each gets a digest of its own.
+let unreadBodies = 0;
 
 // ------------------------------------------------------------- conditions
 
@@ -547,6 +550,8 @@ class Image {
   }
 
   // Top-level argument ranges of the call whose opening bracket is at `open`.
+  // A trailing comma (Prettier's, on a call broken over lines) adds no
+  // argument.
   args(open) {
     const close = this.closeOf(open);
     const out = [];
@@ -557,7 +562,7 @@ class Image {
       if (c === ",") { out.push(this.trim(from, i)); from = i + 1; }
     }
     const last = this.trim(from, close);
-    if (last[1] > last[0] || out.length) out.push(last);
+    if (last[1] > last[0]) out.push(last);
     return out;
   }
 
@@ -2703,6 +2708,25 @@ class Model {
     return this.branchFrom(img.starts[k] + lead, k);
   }
 
+  // The branch heading the statement that ends at the `;` at `semi`: its
+  // start is found by reading back through closed brackets (so a call broken
+  // over lines counts as one) to a `;`, an open bracket, or a line start.
+  branchEndingAt(semi) {
+    const { img } = this;
+    let i = semi - 1;
+    for (let steps = 0; i >= 0 && steps < 4000; i--, steps++) {
+      const c = img.flat[i];
+      if (c === ")" || c === "]" || c === "}") {
+        const open = img.partner[i];
+        if (open >= 0 && open < i) { i = open; continue; }
+        break;
+      }
+      if (c === "\n" || c === ";" || c === "(" || c === "[" || c === "{") break;
+    }
+    const start = i + 1;
+    return this.branchFrom(start, img.lineOf(start));
+  }
+
   // A branch keyword at the statement starting at `start` on line k.
   branchFrom(start, k) {
     const { img } = this;
@@ -2817,6 +2841,10 @@ class Model {
           break;
         }
       }
+      // A brace-less if body ends at its `;`, on the else's line or on a
+      // line of its own after a call broken over lines: the branch is the
+      // statement that `;` ends, read back through its brackets.
+      if (!prev && i >= 0 && img.flat[i] === ";") prev = this.branchEndingAt(i);
       if (!prev || prev.keyword === "else") break;
       const expr = this.guardExpression(prev.exprAt);
       if (expr !== null) out.unshift(prev.keyword === "unless" ? negate(expr) : expr);
@@ -3090,6 +3118,18 @@ class Model {
       for (let m = index.exec(f); m && !found; m = index.exec(f)) found = img.stringAt(m.index + m[0].length - 2) === key;
     }
     if (!found) found = new RegExp(String.raw`[{,]\s*` + key + String.raw`\s*(?=[,}]|=(?![=>]))`).test(f);
+    // A renamed binding (`{ skip: skipped }`, Rust's `skip: ref ignored`)
+    // is a destructuring only where a pattern stands: before `of`, `in`, `=`,
+    // a parameter list's `) =>` or `) {`, a type annotation's `:`, or a
+    // closure's `|`. An object literal passed to a call is not one.
+    if (!found) {
+      const renamed = new RegExp(String.raw`[{,]\s*` + key + String.raw`\s*:\s*(?:(?:ref|mut)\s+)*[A-Za-z_$][\w$]*\s*(?=[,}=])`, "g");
+      for (let m = renamed.exec(f); m && !found; m = renamed.exec(f)) {
+        const open = this.enclosingBracket(m.index + 1);
+        const close = open >= 0 && f[open] === "{" ? img.partner[open] : -1;
+        if (close > open) found = /^\s*(?:(?:of|in)(?![\w$])|=(?![=>])|\)\s*(?:=>|\{|:)|:|\|(?!\|))/.test(f.slice(close + 1, close + 40));
+      }
+    }
     if (!found) {
       for (const ident of this.optionIdents.keys()) {
         const id = ident.replace(/\$/g, "\\$");
@@ -3290,12 +3330,18 @@ class Model {
   }
 
   // A digest of each test's body, read as normalized code with its strings'
-  // values kept: a call's last argument (the function), a braced body, or
-  // the rest of the declaration after its parameters. Pairing tells
-  // same-titled tests apart by it, so a body that reappears under a new
-  // marker is the test that gained it. A test nested in another (a node:test
-  // subtest) enters its parent's digest as its own digest, so deep nesting
-  // reads each character once.
+  // values kept: a call's last argument that holds code (the function), a
+  // braced body, or the rest of the declaration after its parameters. The
+  // reading ignores line layout: whitespace counts only between two word
+  // characters, and a comma before a closing bracket not at all, so Prettier
+  // breaking a call over lines (`it(`, the title, the callback, `);`) keeps
+  // its digest. A call with no argument past its title has no body to read,
+  // and its digest is its own: it matches no other test's, not even another
+  // unread body, so pairing falls back to marker state for it alone.
+  // Pairing tells same-titled tests apart by the digest, so a body that
+  // reappears under a new marker is the test that gained it. A test nested
+  // in another (a node:test subtest) enters its parent's digest as its own
+  // digest, so deep nesting reads each character once.
   bodyDigests() {
     const { img } = this;
     const span = (d) => {
@@ -3304,8 +3350,9 @@ class Model {
       if (d.bodyOpen >= 0 && d.bodyClose > d.bodyOpen) {
         to = d.bodyClose + 1;
         if (img.flat[d.bodyOpen] === "(") {
-          const args = img.args(d.bodyOpen);
-          if (args.length) [from, to] = args[args.length - 1];
+          const args = img.args(d.bodyOpen).filter((r) => r[1] > r[0]);
+          if (args.length < 2) return [from, from];
+          [from, to] = args[args.length - 1];
         }
       }
       return [from, Math.max(from, to)];
@@ -3323,6 +3370,7 @@ class Model {
     for (let i = this.decls.length - 1; i >= 0; i--) {
       if (!spans.has(i)) continue;
       const [from, to] = spans.get(i);
+      if (to <= from) { out.set(i, "unread:" + ++unreadBodies); continue; }
       const hash = createHash("sha1");
       let at = from;
       for (const c of inner.get(i) || []) {
@@ -3337,12 +3385,13 @@ class Model {
     return out;
   }
 
-  // Code [a, b) with each run of whitespace read as one space, then the
-  // values of the strings whose placeholders it holds.
+  // Code [a, b) with whitespace kept only as one space between two word
+  // characters and no comma before a closing bracket, then the values of
+  // the strings whose placeholders it holds.
   bodyPiece(a, b) {
     const { img } = this;
     if (b <= a) return "";
-    let out = img.flat.slice(a, b).replace(/\s+/g, " ").trim();
+    let out = img.flat.slice(a, b).replace(/\s+/g, " ").replace(/ (?![\w$])|(?<![\w$]) |,(?= ?[)\]}])/g, "");
     const last = img.lineOf(b - 1);
     for (let n = img.lineOf(a); n <= last; n++) {
       const { strings } = img.lines[n];

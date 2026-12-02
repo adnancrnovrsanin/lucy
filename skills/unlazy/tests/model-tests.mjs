@@ -2412,6 +2412,77 @@ test("closing3 H15: 10,000 defs named like pytest's skip and 10,000 calls of it 
   assert.ok(Date.now() - started < 2000, "took " + (Date.now() - started) + " ms");
 });
 
+// ------------------------------------------------------------- layout fixes, stage 1
+
+// Replay V8-1, V8-2, history H8-1 (lead decision): a test's body digest is
+// read from its callback whatever the line layout, so Prettier's broken call
+// (`it(` / title / callback / `);`, trailing commas) keeps it, and a test
+// whose body cannot be read gets a digest no other test shares.
+test("layout1 V8: a body's digest is the same in Prettier's broken-call layout and one line, and differs between bodies", () => {
+  const result = build("test/a.test.ts", [
+    "it('adds', () => { expect(add([1, 2], { a: 1 })).toBe(3); });",
+    "it(", "  'adds',", "  () => {", "    expect(", "      add(", "        [", "          1,", "          2,", "        ],", "        {", "          a: 1,", "        },", "      ),",
+    "    ).toBe(3);", "  },", ");",
+    "it.runIf(process.platform === 'darwin')(", "  'adds',", "  () => { expect(add([1, 2], { a: 1 })).toBe(3); },", ");",
+    "it.each([['one', 1]])(", "  '%s: runs',", "  (_label, n) => {", "    expect(n).toBeGreaterThan(0);", "  },", ");",
+    "it.each([['one', 1]])('%s: runs', (_label, n) => { expect(n).toBeGreaterThan(0); });",
+    "it(", "  'subs',", "  () => {", "    expect(sub(2, 1)).toBe(1);", "  },", ");",
+    "it('types', () => { expect(typeof a).toBe(1); });", "it('types', () => { expect(typeofa).toBe(1); });",
+  ]);
+  const bodies = result.decls.map((d) => d.body);
+  assert.equal(bodies.length, 8);
+  assert.equal(bodies[1], bodies[0]);
+  assert.equal(bodies[2], bodies[0]);
+  assert.equal(bodies[3], bodies[4]);
+  assert.equal(new Set([bodies[0], bodies[3], bodies[5], bodies[6], bodies[7]]).size, 5);
+});
+
+test("layout1 V8: a test with no body past its title has a digest of its own", () => {
+  const result = build("test/a.test.ts", ["it('pending');", "it('pending');", "it.todo(", "  'later',", ");", "it.todo('later');", "it('runs', () => {});"]);
+  const bodies = result.decls.map((d) => d.body);
+  assert.equal(bodies.length, 5);
+  assert.equal(new Set(bodies).size, 5, bodies.join(" "));
+});
+
+cases("layout1", [
+  {
+    // Hunt H8-1: a renamed destructuring (`skip: skipped`, `only: focused`,
+    // Rust's `skip: ignored` in a pattern) reads the row key.
+    name: "H8-1: a row key read through a renamed destructuring in a for-of head, a callback's parameter, or a Rust pattern",
+    path: "test/a.test.js",
+    lines: ["const cases = [{ name: 'one', input: 1 }, { name: 'two', input: 2, skip: true }];",
+      "for (const { name, input, skip: skipped } of cases) {", "  it(name, function () { if (skipped) return this.skip(); expect(double(input)).toBe(input * 2); });", "}",
+      "const rows = [{ name: 'r', input: 1, only: true }];", "rows.forEach(({ name, input, only: focused }) => {", "  (focused ? it.only : it)(name, () => { expect(input).toBe(1); });", "});"],
+    check(result) {
+      assert.deepEqual(result.markers.filter((m) => m.form === "data").map((m) => showMarker(result, m)), ["skip/data 1 none", "focus/data 5 none"]);
+      const rs = build("tests/rows.rs", ["#[test]", "fn doubles() {", "    let cases = vec![Case { a: 1, skip: false }, Case { a: 2, skip: true }];",
+        "    for Case { a, skip: ignored } in cases {", "        if ignored { continue; }", "        assert_eq!(double(a), a * 2);", "    }", "}"]);
+      assert.deepEqual(rs.markers.map((m) => showMarker(rs, m)), ["skip/data 3 none"]);
+    },
+  },
+  {
+    name: "H8-1 controls: a key given a value in a call's argument, or in another row, reads nothing",
+    path: "test/b.test.js",
+    lines: ["const cases = [{ name: 'one', skip: true }];", "for (const c of cases) it(c.name, () => { expect(run({ skip: flag })).toBe(1); });",
+      "const more = [{ name: 'two', only: true, opts: { only: focused } }];", "for (const m of more) it(m.name, () => {});"],
+    check(result) {
+      assert.deepEqual(result.markers.filter((m) => m.form === "data").map((m) => showMarker(result, m)), []);
+    },
+  },
+  {
+    // Hunt H8-2: a brace-less if body on the else's own line, and an if
+    // statement broken over lines before the else, carry the if's negated
+    // condition; a literal never-true if makes the else unconditional.
+    name: "H8-2: an else after a brace-less if body on its line, or after a call broken over lines, carries the negated if conditions",
+    path: "test/e.test.js",
+    lines: ["it('a', function () {", "  if (false) connect(); else this.skip();", "});", "it('b', function () {", "  if (process.env.NEVER) connect(); else this.skip();", "});",
+      "it('c', function () {", "  if (A) x(); else if (B) y(); else this.skip();", "});", "it('d', function () {", "  if (0) connect(); else { this.skip(); }", "});",
+      "if (DB) it(", "  'm',", "  () => undefined,", ");", "else it.skip(", "  'm',", "  () => undefined,", ");"],
+    markers: ["skip/statement 2 a", "skip/statement 5 b if !(process.env.NEVER)", "skip/statement 8 c if (!(A))&&(!(B))", "skip/statement 11 d",
+      "skip/guard 13 m if !(DB)", "skip/call 17 m if !(DB)", "skip/guard 17 m if !(!(DB))"],
+  },
+]);
+
 // ------------------------------------------------------------- runner
 
 const selected = tests.filter((t) => t.name.includes(filter));

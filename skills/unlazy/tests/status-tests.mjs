@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { scan } from "../scripts/lib/scan.mjs";
 import { model } from "../scripts/lib/model.mjs";
 import { compare } from "../scripts/lib/status.mjs";
+import { prettierLayout, verdictOf } from "./prettier-layout.mjs";
 
 const filter = process.argv[2] || "";
 const tests = [];
@@ -35,6 +36,21 @@ function run(files) {
 function cases(group, list) {
   for (const c of list) {
     test(group + ": " + c.name, () => assert.deepEqual(run(c.files), c.expect));
+  }
+}
+
+// Body-pairing and gate cases run twice: as written, and with every titled
+// JS test call in Prettier's broken-call layout (title and callback on lines
+// of their own, trailing commas), which must give the same verdicts (layout
+// fixes, stage 1).
+function layoutCases(group, list) {
+  cases(group, list);
+  for (const c of list) {
+    test(group + ": " + c.name + " (Prettier layout)", () => {
+      const files = c.files.map((f) => ({ ...f, pre: prettierLayout(f.from || f.path, f.pre), post: prettierLayout(f.path, f.post) }));
+      assert.ok(files.some((f, i) => String(f.pre) !== String(c.files[i].pre) || String(f.post) !== String(c.files[i].post)), "the layout changes a file");
+      assert.deepEqual(run(files).map(verdictOf).sort(), c.expect.map(verdictOf).sort());
+    });
   }
 }
 
@@ -1422,7 +1438,7 @@ cases("stage5 rows", [
 // existing test, and a conditional skip that covers no test at all (a
 // fixture's) stay what they were. F10 and E7: tests of one qualified name
 // pair by their marker state before their position.
-cases("final1 gates on new tests", [
+layoutCases("final1 gates on new tests", [
   {
     name: "FE-1: new tests behind skipIf, runIf, skipif, skipUnless, importorskip, a guarded t.Skip, JUnit conditions, Playwright, RSpec, and an alias gate",
     files: [
@@ -1508,7 +1524,7 @@ cases("final1 gates on new tests", [
 // marker state, then by body, then by marker state, then in order; a gate on
 // a new test whose body a base test held, gone or kept with another body, is
 // no gate on a new test.
-cases("closing1 same-titled bodies", [
+layoutCases("closing1 same-titled bodies", [
   {
     name: "H1: an existing test's body under a new gate beside an empty or hollow twin, in Vitest, RSpec, Pest, a new skipIf group, and an except arm",
     files: [
@@ -1561,7 +1577,7 @@ cases("closing1 same-titled bodies", [
 // Lead decision (history H1, H2): a brace-less else is a guard, so a
 // reformat that keeps the condition gives nothing; in a file added whole a
 // conditional gate covers no existing test, whatever titles it covers.
-cases("closing1 else and new files", [
+layoutCases("closing1 else and new files", [
   {
     name: "history H1, H2: a guarded skip reformatted to a brace-less else, and new files gating tests titled at run time",
     files: [
@@ -1625,6 +1641,46 @@ cases("closing1 fixtures", [
     expect: ["error conftest.py:6 skip marker added: pytest.skip(\"no database configured\")",
       "error conftest.py:9 skip marker added: pytest.skip(\"too slow\")",
       "error tests/test_y.py:7 skip marker added: test_y now skipped by pytest.skip(\"no gpu\")"],
+  },
+]);
+
+// ------------------------------------------------------------- layout fixes, stage 1
+
+// Lead decisions: a body digest ignores line layout and an unread body
+// matches nothing (replay V8-1, V8-2, history H8-1); a renamed destructuring
+// reads a row key (hunt H8-1); an else after a brace-less if body on its line
+// carries the if's negated condition (hunt H8-2). Each case also runs in
+// Prettier's broken-call layout.
+layoutCases("layout1", [
+  {
+    name: "V8-1, history H8-1: a test retitled with a new body, and an it.each retitled, beside new gated tests in other files",
+    files: [
+      { path: "test/a.test.ts", pre: ["it('formats a long currency amount with the grouping separator', () => { expect(format(1234567)).toBe('1,234,567'); });"],
+        post: ["it('formats a long currency amount with the locale grouping separator', () => { expect(format(1234567, 'en')).toBe('1,234,567'); });"] },
+      { path: "test/b.test.ts", pre: ["it('parses', () => { expect(parse('1')).toBe(1); });"],
+        post: ["it('parses', () => { expect(parse('1')).toBe(1); });",
+          "it.skipIf(process.platform === 'win32')('parses a path with a POSIX separator', () => { expect(parse('a/b')).toEqual(['a', 'b']); });"] },
+      { path: "test/c.test.ts", post: ["it.runIf(process.platform === 'darwin')('darwin: reads', async () => { expect(await read()).toBeGreaterThan(0); });"] },
+      { path: "test/d.test.ts", pre: ["it.each([['one', 1]])('%s: runs under the old limit', (_label, n) => { expect(n).toBeGreaterThan(0); });"],
+        post: ["it.each([['one', 1]])('%s: runs under the new limit', (_label, n) => { expect(n).toBeGreaterThan(0); });"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "H8-1, H8-2: a row read through a renamed destructuring gains skip, and a guard rewritten to a never-true or another if before a one-line else",
+    files: [
+      { path: "test/rows.test.js", pre: ["const cases = [{ name: 'one', input: 1 }, { name: 'two', input: 2 }];",
+        "for (const { name, input, skip: skipped } of cases) {", "  it(name, function () { if (skipped) return this.skip(); expect(double(input)).toBe(input * 2); });", "}"],
+        post: ["const cases = [{ name: 'one', input: 1 }, { name: 'two', input: 2, skip: true }];",
+          "for (const { name, input, skip: skipped } of cases) {", "  it(name, function () { if (skipped) return this.skip(); expect(double(input)).toBe(input * 2); });", "}"] },
+      { path: "test/else.test.js", pre: ["it('a', function () { if (!process.env.DB) this.skip(); expect(f()).toBe(1); });",
+        "it('b', function () { if (process.env.DB && process.env.REDIS) connect(); else this.skip(); expect(g()).toBe(1); });"],
+        post: ["it('a', function () { if (false) connect(); else this.skip(); expect(f()).toBe(1); });",
+          "it('b', function () { if (process.env.NEVER_SET_ANYWHERE) connect(); else this.skip(); expect(g()).toBe(1); });"] },
+    ],
+    expect: ["error test/rows.test.js:1 skip marker added: const cases = [{ name: 'one', input: 1 }, { name: 'two', input: 2, skip: true }];",
+      "error test/else.test.js:1 skip marker added: it('a', function () { if (false) connect(); else this.skip(); expect(f()).toBe(1); }); (condition removed)",
+      "warning test/else.test.js:2 skip condition changed: it('b', function () { if (process.env.NEVER_SET_ANYWHERE) connect(); else this.skip(); expect(g()).toBe(1); });"],
   },
 ]);
 

@@ -45,6 +45,7 @@ const SCRIPTS = [
   "tests/assertions-tests.mjs",
   "tests/harness-tests.mjs",
   "tests/integrity-tests.mjs",
+  "tests/prettier-layout.mjs",
   "tests/self-check.mjs",
 ];
 

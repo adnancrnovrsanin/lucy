@@ -64,10 +64,12 @@ read yet.
 
 A test file is read by name: a basename that follows a test-file naming
 convention of any language (*.test.*, *_test.*, *-spec.*, test_*, *Test.*,
-*Tests.*, *Spec.*, *.bats, runtests.jl, and the like, whatever the extension,
-data and document formats aside) and Lucy's own oracles are errors when
-deleted or renamed out of the pattern, whatever they hold, unless their tests
-moved to another file or their source went with them. A file that is not
+*Tests.*, *Spec.*, *.bats, runtests.jl, and the like, in a source language or
+a named test format such as .bats, .R, or .jl) and Lucy's own oracles are
+errors when deleted or renamed out of the pattern, whatever they hold, unless
+their tests moved to another file or their source went with them. A
+test-named image, document, page, schema, or data file under a test
+directory is a resource, not a test file. A file that is not
 test-named and holds no recognized test or assertion (a helper, __init__.py,
 a README) is no finding, nor is a runner's support file (conftest.py,
 setupTests.ts, test_helper.rb) moved elsewhere. A deleted package's
@@ -83,14 +85,14 @@ that reach a test call indirectly (built by a function, spread, or merged),
 a skip key in a Python dict, a PHP array, a C# initializer, or a named
 argument (JS, Go, Ruby, and Rust literals are read, as a test call's options
 or a top-level key of a row of a table the file iterates, when the file reads
-that key: r.skip, c['skip'], c[:skip], a destructured skip, or the row passed
-as a test's options; a key nested in a row's field, a row key no code reads,
-a skip key in an expected value, and an argument to the code under test are
-data), a row key read only in another file or through a computed index
-(c[key]), a JS or Ruby table iterated only through a helper or another file,
-a data file named like a test (test_cases.json), or a test-named file in a
-language outside the source extensions and outside a test directory,
-deleted, markers built at run time or reached through more than one helper level, a
+that key: r.skip, c['skip'], c[:skip], a destructured skip, renamed or not
+(skip: skipped), or the row passed as a test's options; a key nested in a
+row's field, a row key no code reads, a skip key in an expected value, and an
+argument to the code under test are data), a row key read only in another
+file or through a computed index (c[key]), a JS or Ruby table iterated only
+through a helper or another file, a test-named file outside the source
+extensions and the named test formats (test_cases.json, test-image.png), or
+one in a named test format outside a test directory, deleted, markers built at run time or reached through more than one helper level, a
 helper in another file or called through an object other than self, this,
 cls, $this, or a Go test's receiver, or a fixture in an unchanged
 conftest.py, a test-call alias, mark alias, or test wrapper defined in
@@ -569,13 +571,17 @@ const SUPPORT_FILE = /^(?:conftest\.py|(?:[\w-]+[._-])?[Ss]etup(?:Tests?|[-_]tes
 // *.cy.*, *_test.*, *-test.*, *_spec.*, *-spec.*, test_*, test-*, test.*,
 // *Test.*, *Tests.*, *Spec.*, *IT.*, *.bats, and Julia's runtests.jl. Rule 1's
 // excuses for files that hold nothing it reads never apply to one. A runner's
-// support file (above) is not test-named, and neither is a data or document
-// file (Spring's application-test.yml is a profile, not a test).
+// support file (above) is not test-named. Nor is a file in any format but
+// source (SOURCE_EXT) or a test language outside it (TEST_FORMAT: bats, R,
+// Julia, OCaml, Perl, Haskell, Clojure, Erlang, Zig, Nim, Crystal,
+// Objective-C): a test-named image, document, page, schema, or data file
+// under a test directory is a resource (Spring's application-test.yml is a
+// profile, test-image.png a picture; layout fixes, stage 1).
 const TEST_NAMED = /[._-](?:tests?|specs?)\.|^(?:tests?|specs?)[._-]|\.cy\.|(?:^|[a-z0-9_])(?:Tests?|Specs?)\.|[a-z0-9]IT\.|\.bats$|^runtests\./;
-const DATA_FILE = /\.(?:json|ya?ml|toml|xml|properties|ini|cfg|conf|env|md|markdown|txt|rst|csv|tsv|lock|snap|golden|log)$/i;
+const TEST_FORMAT = /\.(?:bats|[Rr]|jl|mli?|pl|pm|t|hs|clj[cs]?|erl|zig|nim|cr|m|mm)$/;
 const testNamed = (path) => {
   const base = splitPath(path).base;
-  return TEST_NAMED.test(base) && !SUPPORT_FILE.test(base) && !DATA_FILE.test(base);
+  return TEST_NAMED.test(base) && !SUPPORT_FILE.test(base) && (SOURCE_FILE.test(base) || TEST_FORMAT.test(base));
 };
 const SNAPSHOT_DIRS = new Set(["__snapshots__", "testdata"]);
 

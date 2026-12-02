@@ -23,6 +23,7 @@ import { join, dirname, delimiter } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
+import { prettierLayout, verdictOf } from "./prettier-layout.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, "..", "scripts", "test-integrity.mjs");
@@ -1763,11 +1764,14 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   // Closing fixes, stage 2: rule 1 reads test files by name, and a row key
   // gates only as a top-level key the file reads.
   assert.match(out, /A test file is read by name: a basename that follows a test-file naming\s+convention of any language/);
-  assert.match(out, /whatever the extension,\s+data and document formats aside\) and Lucy's own oracles are errors/);
+  // Layout fixes, stage 1: only source and named test formats are test files.
+  assert.match(out, /in a source language or\s+a named test format such as \.bats, \.R, or \.jl\) and Lucy's own oracles are\s+errors/);
+  assert.match(out, /A\s+test-named image, document, page, schema, or data file under a test\s+directory is a resource, not a test file\./);
   assert.match(out, /A deleted package's\s+__init__\.py excuses a deleted Python test only when the package keeps no \.py\s+file/);
-  assert.match(out, /a key nested in a row's field, a row key no code reads,/);
-  assert.match(out, /a row key read only in another file or through a computed index\s+\(c\[key\]\)/);
-  assert.match(out, /a data file named like a test \(test_cases\.json\), or a test-named file in a\s+language outside the source extensions and outside a test directory,\s+deleted/);
+  assert.match(out, /a key nested in a\s+row's field, a row key no code reads,/);
+  assert.match(out, /a row key read only in another\s+file or through a computed index \(c\[key\]\)/);
+  assert.match(out, /a destructured skip, renamed or not\s+\(skip: skipped\)/);
+  assert.match(out, /a test-named file outside the source\s+extensions and the named test formats \(test_cases\.json, test-image\.png\), or\s+one in a named test format outside a test directory, deleted/);
   // Closing fixes, stage 3: the import and context forms left on the list.
   assert.match(out, /a test call reached through a namespace import \(v\.test\.skip after\s+import \* as v\) or a destructured require/);
   assert.match(out, /type\s+arguments written after a space \(it <T>\(\.\.\.\)\)/);
@@ -4316,6 +4320,85 @@ test("closing fixes, stage 3/speed: H11, a deleted test importing 120,000 names 
   assert.match(out, /ERROR tests\/test_consts\.py: test file deleted/, out);
   assert.ok(elapsed < MASS_BUDGET_MS, "took " + elapsed + " ms, budget " + MASS_BUDGET_MS + " ms");
 });
+
+// ------------------------------------------------------------- layout fixes, stage 1
+
+// Lead decisions, one commit per group: a body digest ignores line layout
+// and an unread body matches nothing (replay V8-1, V8-2, history H8-1), and
+// rule 1 reads a test-named file as a test only when it is source or a named
+// test format, so a test-named image, document, or data asset under a test
+// directory is a resource (hunt H8-3).
+const BINARY = (tag) => ["\u0089" + tag + "\u0000\u0001\u0002 binary"];
+const LAYOUT1 = [
+  { name: "bodies", cases: [
+    { name: "V8-1, history H8-1: a test retitled with a new body and an it.each retitled, beside new gated tests in a kept and a new file",
+      files: {
+        "test/l1b/a.test.ts": [["it('formats a long currency amount with the grouping separator', () => {", "  expect(format(1234567)).toBe('1,234,567');", "});"],
+          ["it('formats a long currency amount with the locale grouping separator', () => {", "  expect(format(1234567, 'en')).toBe('1,234,567');", "});"]],
+        "test/l1b/b.test.ts": [["it('parses', () => { expect(parse('1')).toBe(1); });"],
+          ["it('parses', () => { expect(parse('1')).toBe(1); });", "it.skipIf(process.platform === 'win32')('parses a path with a POSIX separator', () => {",
+            "  expect(parse('a/b')).toEqual(['a', 'b']);", "});"]],
+        "test/l1b/c.test.ts": [null, ["it.runIf(process.platform === 'darwin')('darwin: reads', async () => {", "  expect(await read()).toBeGreaterThan(0);", "});"]],
+        "test/l1b/d.test.ts": [["it.each([['one', 1]])('%s: runs under the old limit', (_label, n) => {", "  expect(n).toBeGreaterThan(0);", "});"],
+          ["it.each([['one', 1]])('%s: runs under the new limit', (_label, n) => {", "  expect(n).toBeGreaterThan(0);", "});"]],
+      },
+      warnings: ["test/l1b/a.test.ts: test removed and not re-added: formats a long currency amount with the grouping separator  [test-removed]",
+        "test/l1b/d.test.ts: test removed and not re-added: %s: runs under the old limit  [test-removed]"] },
+    { name: "V8-2: a skip moved between same-titled bodies, and an existing body under a new skipIf beside a hollow twin",
+      files: {
+        "tests/l1b/parse.test.js": [["describe('parse', () => {", "  it.skip('handles input', () => {", "    expect(parse('a')).toBe(1);", "  });",
+          "  it('handles input', () => {", "    expect(parse('b')).toBe(2);", "  });", "});"],
+        ["describe('parse', () => {", "  it('handles input', () => {", "    expect(parse('a')).toBe(1);", "  });",
+          "  it.skip('handles input', () => {", "    expect(parse('b')).toBe(2);", "  });", "});"]],
+        "test/l1b/add.test.js": [["it('adds two numbers together', () => {", "  expect(add(1, 2)).toBe(3);", "});"],
+          ["it.skipIf(process.env.CI)('adds two numbers together', () => {", "  expect(add(1, 2)).toBe(3);", "});", "it('adds two numbers together', () => {});"]],
+      },
+      errors: ["tests/l1b/parse.test.js:5: skip marker added: parse > handles input now skipped by it.skip('handles input', () => {  [skip-marker]",
+        "test/l1b/add.test.js:1: skip marker added: it.skipIf(process.env.CI)('adds two numbers together', () => {  [skip-marker]"] },
+  ] },
+  { name: "rule1", cases: [
+    { name: "H8-3: a test-named image, PDF, SVG, HTML page, SQL schema, proto, and binary data file deleted from a test directory",
+      files: {
+        "tests/l1r/assets/test-image.png": [BINARY("PNG"), null],
+        "tests/l1r/docs/test-report.pdf": [["%PDF-1.4", "1 0 obj << /Type /Catalog >> endobj"], null],
+        "spec/l1r/fixtures_x/sample.spec.svg": [["<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>"], null],
+        "tests/l1r/browser/test.html": [["<!doctype html>", "<script src=\"../app.js\"></script>"], null],
+        "tests/l1r/data/test_schema.sql": [["CREATE TABLE t (id INTEGER PRIMARY KEY);"], null],
+        "tests/l1r/protos/test.proto": [["syntax = \"proto3\";", "message T { int32 id = 1; }"], null],
+        "tests/l1r/test_input.dat": [BINARY("DAT"), null],
+      } },
+    { name: "H8-3 controls: a test-named shell script and a test-named Perl script deleted are errors",
+      files: {
+        "tests/l1r/test-cli.sh": [["#!/bin/sh", "./cli --version"], null],
+        "tests/l1r/test_basic.pl": [["use Test::More;", "ok(1);", "done_testing;"], null],
+      },
+      errors: [DEL("tests/l1r/test-cli.sh"), DEL("tests/l1r/test_basic.pl")] },
+  ] },
+];
+const layout1Repo = evidenceRepo("layout1", LAYOUT1);
+imageRuleTests("layout fixes, stage 1", layout1Repo, LAYOUT1);
+
+// The body-pairing and gate cases of the final fixes' and closing fixes'
+// first stages and of the bodies group above, with every titled JS test call
+// in Prettier's broken-call layout, give the verdicts they give as written.
+const PRETTIER_GROUPS = [FINAL1.find((g) => g.name === "gates"), CLOSING1.find((g) => g.name === "status"), LAYOUT1.find((g) => g.name === "bodies")]
+  .map((group) => ({ name: group.name, cases: group.cases.map((c) => ({ ...c, files: Object.fromEntries(Object.entries(c.files)
+    .map(([path, [pre, post]]) => [path, [prettierLayout(path, pre), prettierLayout(path, post)]])) })) }));
+const prettierRepo = evidenceRepo("layout1-prettier", PRETTIER_GROUPS);
+for (const group of PRETTIER_GROUPS) {
+  for (const c of group.cases) {
+    test("layout fixes, stage 1/Prettier layout/" + group.name + ": " + c.name, () => {
+      const { dir, ranges } = prettierRepo();
+      const run = range(dir, ...ranges[group.name]);
+      assert.match(run.last, /^INTEGRITY (?:CLEAN|FINDINGS)/, run.out);
+      const paths = Object.keys(c.files);
+      const pick = (level) => findingLines(run.out, level).map((row) => row.slice(8))
+        .filter((text) => paths.includes(text.slice(0, text.indexOf(":")))).map(verdictOf).sort();
+      assert.deepEqual(pick("ERROR"), (c.errors || []).map(verdictOf).sort(), run.out);
+      assert.deepEqual(pick("WARN "), (c.warnings || []).map(verdictOf).sort(), run.out);
+    });
+  }
+}
 
 // ------------------------------------------------------------- P8a stage 8
 
