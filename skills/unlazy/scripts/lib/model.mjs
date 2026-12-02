@@ -166,23 +166,44 @@ function evaluate(text) {
   }
 }
 
-// "always", "never", or "conditional". A condition with no identifier, or one
-// joined at top level to a literal true by || or or, is always true; one made
-// only of literals that evaluates to false never holds, and so does one whose
-// every part joined by || or or is joined to such a literal false by && or
-// and (`false && x`, `x and False`).
+// "always", "never", or "conditional". A condition with no identifier is
+// always true unless it evaluates to false. Otherwise its literal parts fold
+// through ||, or, &&, and, and a negated group, with every other part unknown
+// (layout fixes, stage 2): `true || x` and `1 < 2 || x` are always true,
+// `false && x` and `x and 1 > 2` never hold, `!(false && x)` (a runIf's
+// skip) is always true, and anything an unknown part decides is conditional.
+const literalOnly = (term) => !(term.match(/[A-Za-z_$][\w$]*/g) || []).some((w) => !LITERAL_WORDS.has(w));
+function fold(text, depth = 0) {
+  const code = stripParens(text);
+  if (depth > 40) return null;
+  const any = splitTop(code, /\|\||or(?![\w$])/y);
+  if (any.length > 1) {
+    const values = any.map((part) => fold(part, depth + 1));
+    return values.includes(true) ? true : values.every((v) => v === false) ? false : null;
+  }
+  const all = splitTop(code, /&&|and(?![\w$])/y);
+  if (all.length > 1) {
+    const values = all.map((part) => fold(part, depth + 1));
+    return values.includes(false) ? false : values.every((v) => v === true) ? true : null;
+  }
+  if (TRUE_WORDS.has(code) || code === "notFalse") return true;
+  if (literalOnly(code)) return evaluate(code);
+  // A negation of one group or one word: `!(a && b)`, `not x`.
+  const not = /^(?:!|not(?![\w$]))\s*/.exec(code);
+  if (not) {
+    const rest = code.slice(not[0].length);
+    if (not[0][0] === "n" || /^[\w$]+$/.test(rest) || (rest[0] === "(" && closeOf(rest, 0) === rest.length - 1)) {
+      const v = fold(rest, depth + 1);
+      return v === null ? null : !v;
+    }
+  }
+  return null;
+}
 export function classifyCondition(condition) {
   const code = String(condition).replace(JSON_STRING, "\"\"");
-  const parts = splitTop(stripParens(code), /\|\||or(?![\w$])/y);
-  for (const part of parts) {
-    const bare = stripParens(part);
-    if (TRUE_WORDS.has(bare) || bare === "!false" || bare === "!False" || bare === "not False" || bare === "notFalse") return "always";
-  }
-  const identifiers = (code.match(/[A-Za-z_$][\w$]*/g) || []).filter((w) => !LITERAL_WORDS.has(w));
-  if (!identifiers.length) return evaluate(code) === false ? "never" : "always";
-  const literalFalse = (term) => !(term.match(/[A-Za-z_$][\w$]*/g) || []).some((w) => !LITERAL_WORDS.has(w)) && evaluate(term) === false;
-  if (parts.every((part) => splitTop(stripParens(part), /&&|and(?![\w$])/y).some(literalFalse))) return "never";
-  return "conditional";
+  if (literalOnly(code)) return evaluate(code) === false ? "never" : "always";
+  const v = fold(code);
+  return v === true ? "always" : v === false ? "never" : "conditional";
 }
 
 const negate = (c) => "!(" + c + ")";
@@ -1406,6 +1427,8 @@ class Model {
     if (img.flat[i] === "<") {
       i = typeArgsEnd(img.flat, i);
       if (i < 0) return null;
+      // A tagged template may follow the type arguments after a space.
+      if (img.flat.startsWith("\"\"", img.skipSpace(i))) i = img.skipSpace(i);
     }
     let open;
     let curried = false;
@@ -2204,37 +2227,62 @@ class Model {
 
   // Whether a bare call of a name imported from pytest on line n, after
   // `before` on its line, calls a function the file defines under that name
-  // instead: the def's own head, or a call in the scope a def of that name
-  // sits in (the module, or the function around it). A method of that name
-  // shadows nothing, since a class body is no enclosing scope of its methods.
+  // instead: the def's own head, or a call that a def of that name binds,
+  // in binding order (layout fixes, stage 2). The scope that binds the name
+  // decides: the call's own function or module, else the nearest enclosing
+  // function or the module that binds it. In the call's own scope the last
+  // binding before the call counts; in an enclosing scope, which a nested
+  // function reads when it runs, after the module has loaded, the scope's
+  // last binding counts. A def binds the name to the file's function, a
+  // `from pytest import` of it binds it back. A binding inside an if, try,
+  // with, or loop block may not run and counts for nothing, and a class body
+  // is no enclosing scope of its methods, so a method of that name shadows
+  // nothing.
   pyShadowed(name, n, before) {
     if (/(?:^|[^\w.])def\s+$/.test(before)) return true;
     if (!this.pyShadows) this.pyShadows = new Map();
-    let shadowed = this.pyShadows.get(name);
-    if (!shadowed) {
+    let index = this.pyShadows.get(name);
+    if (!index) {
       // Each line's enclosing line is found once, from its previous sibling,
-      // and each def's scope is marked through a difference array, so many
-      // defs and calls stay linear.
+      // and the bindings are listed per scope, so many defs and calls stay
+      // linear.
       const { img } = this;
       const head = new RegExp(String.raw`^\s*(?:async\s+)?def\s+${name}\s*\(`);
-      const { prev, end } = this.indentIndex();
+      const imports = new Set(this.pyImports.pytestBinds.get(name) || []);
+      const { prev } = this.indentIndex();
       const parent = new Int32Array(img.N).fill(-1);
-      const delta = new Int32Array(img.N + 1);
+      const scope = new Int32Array(img.N).fill(-1);
+      const kind = new Uint8Array(img.N);
+      const bindings = new Map();
       for (let k = 0; k < img.N; k++) {
         const column = img.lines[k].column;
         if (column < 0) continue;
         const p = prev[k];
-        parent[k] = p < 0 ? -1 : img.lines[p].column < column ? p : parent[p];
-        if (!img.lines[k].code.includes(name) || !head.test(img.lines[k].code)) continue;
-        const scope = parent[k];
-        if (scope < 0) { delta[0]++; delta[img.N]--; }
-        else if (!/^\s*class\b/.test(img.lines[scope].code)) { delta[scope]++; delta[end[scope] + 1]--; }
+        const q = parent[k] = p < 0 ? -1 : img.lines[p].column < column ? p : parent[p];
+        scope[k] = q < 0 ? -1 : kind[q] ? q : scope[q];
+        const code = img.lines[k].code;
+        if (/^\s*(?:async\s+)?def\s/.test(code)) kind[k] = 1;
+        else if (/^\s*class\s/.test(code)) kind[k] = 2;
+        const shadows = code.includes(name) && head.test(code) ? true : imports.has(k) ? false : null;
+        if (shadows === null || q !== scope[k]) continue;
+        if (!bindings.has(q)) bindings.set(q, []);
+        bindings.get(q).push([k, shadows]);
       }
-      shadowed = new Uint8Array(img.N);
-      for (let k = 0, sum = 0; k < img.N; k++) { sum += delta[k]; shadowed[k] = sum > 0 ? 1 : 0; }
-      this.pyShadows.set(name, shadowed);
+      index = { scope, kind, bindings };
+      this.pyShadows.set(name, index);
     }
-    return shadowed[n] === 1;
+    const { scope, kind, bindings } = index;
+    for (let s = scope[n], own = true; ; s = scope[s], own = false) {
+      const list = own || s < 0 || kind[s] === 1 ? bindings.get(s) : null;
+      if (list) {
+        if (!own) return list[list.length - 1][1];
+        let lo = 0;
+        let hi = list.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid][0] < n) lo = mid + 1; else hi = mid; }
+        return lo > 0 && list[lo - 1][1];
+      }
+      if (s < 0) return false;
+    }
   }
 
   // Collection opt-outs: a test the runner no longer collects is skipped for
@@ -2350,9 +2398,13 @@ class Model {
           if (this.inAnnotation(at)) continue;
           if (rule.pyFns && !m[0].includes(".") && this.pyShadowed(m[0].slice(0, -1), n, code.slice(0, m.index))) continue;
           if (rule.reference) {
-            // test.skip<T>(...) is a call, read with its head.
+            // test.skip<T>(...) and test.skip<T>`table`(...) are calls, read
+            // with their heads.
             const after = img.starts[n] + m.index + m[0].length;
-            if (img.flat[after] === "<" && img.flat[img.skipSpace(Math.max(after, typeArgsEnd(img.flat, after)))] === "(") continue;
+            if (img.flat[after] === "<") {
+              const next = img.skipSpace(Math.max(after, typeArgsEnd(img.flat, after)));
+              if (img.flat[next] === "(" || img.flat.startsWith("\"\"", next)) continue;
+            }
             this.addMarker({ kind: m[1] === "only" ? "focus" : "skip", form: "reference", line: n, owner: null, at, condition: joinAll(this.sameLineGuards(n, at)) });
             continue;
           }
@@ -2947,12 +2999,10 @@ class Model {
   dataMarkers() {
     const { img, lang } = this;
     // Options objects bound to an identifier that a test call passes.
+    const bound = this.objectBindings();
     for (const [ident, users] of this.optionIdents) {
-      const re = new RegExp(String.raw`(?<![\w$.])(?:const|let|var)\s+` + ident.replace(/\$/g, "\\$") + String.raw`\s*(?::[^=\n]*)?=\s*\{`, "g");
-      const m = re.exec(img.flat);
-      if (!m) continue;
-      const open = m.index + m[0].length - 1;
-      if (img.partner[open] < 0) continue;
+      const open = bound.get(ident);
+      if (open === undefined || img.partner[open] < 0) continue;
       for (const found of this.options(open)) {
         for (const user of users) this.addMarker({ ...found, form: "data", owner: user });
       }
@@ -3131,14 +3181,23 @@ class Model {
       }
     }
     if (!found) {
-      for (const ident of this.optionIdents.keys()) {
-        const id = ident.replace(/\$/g, "\\$");
-        const bound = new RegExp(String.raw`(?<![\w$.])(?:const|let|var)\s+` + id + String.raw`\s*(?::[^=\n]*)?=\s*\{`);
-        if (!bound.test(f)) { found = true; break; }
-      }
+      const bound = this.objectBindings();
+      for (const ident of this.optionIdents.keys()) if (!bound.has(ident)) { found = true; break; }
     }
     this.readsMemo.set(key, found);
     return found;
+  }
+
+  // Each name a `const`, `let`, or `var` binds to an object literal, with the
+  // offset of its first such literal's `{`, read in one pass over the file
+  // (layout fixes, stage 2), so a file of many options objects stays linear.
+  objectBindings() {
+    if (this.objectBindingsMemo) return this.objectBindingsMemo;
+    const out = new Map();
+    const re = /(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]*)?=\s*\{/g;
+    for (let m = re.exec(this.img.flat); m; m = re.exec(this.img.flat)) if (!out.has(m[1])) out.set(m[1], m.index + m[0].length - 1);
+    this.objectBindingsMemo = out;
+    return out;
   }
 
   // The offset of the innermost bracket enclosing `at`, or -1.
@@ -3611,6 +3670,14 @@ function pythonImports(img) {
   const unittest = new Map();
   const markNames = new Set();
   const pytestFns = new Map();
+  // The lines of the from-imports that bind each local name to pytest's
+  // function, for pyShadowed's binding order.
+  const pytestBinds = new Map();
+  const bind = (local, fn, k) => {
+    pytestFns.set(local, fn);
+    if (!pytestBinds.has(local)) pytestBinds.set(local, []);
+    pytestBinds.get(local).push(k);
+  };
   const pytestNames = new Set(["pytest"]);
   const unittestNames = new Set(["unittest"]);
   const lines = img.lines;
@@ -3629,10 +3696,10 @@ function pythonImports(img) {
         if (!m) continue;
         const local = m[2] || m[1];
         if (from[1] === "unittest") unittest.set(local, m[1]);
-        else if (from[1] === "_pytest.outcomes") { if (PYTEST_FNS.has(m[1])) pytestFns.set(local, m[1]); }
-        else if (m[1] === "*") { markNames.add("mark"); for (const w of PYTEST_FNS) pytestFns.set(w, w); }
+        else if (from[1] === "_pytest.outcomes") { if (PYTEST_FNS.has(m[1])) bind(local, m[1], k); }
+        else if (m[1] === "*") { markNames.add("mark"); for (const w of PYTEST_FNS) bind(w, w, k); }
         else if (m[1] === "mark") markNames.add(local);
-        else if (PYTEST_FNS.has(m[1])) pytestFns.set(local, m[1]);
+        else if (PYTEST_FNS.has(m[1])) bind(local, m[1], k);
       }
     }
     const i = /^\s*import\s+(.+)$/.exec(code);
@@ -3644,7 +3711,7 @@ function pythonImports(img) {
     }
   }
   if (unittest.has("*")) for (const w of ["skip", "skipIf", "skipUnless", "expectedFailure"]) unittest.set(w, w);
-  return { unittest, markNames, pytestFns, pytestNames, unittestNames };
+  return { unittest, markNames, pytestFns, pytestBinds, pytestNames, unittestNames };
 }
 
 // The pytest mark a decorator path names (`pytest.mark.skip`, `pt.mark.skip`,

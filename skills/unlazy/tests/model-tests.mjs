@@ -2483,6 +2483,72 @@ cases("layout1", [
   },
 ]);
 
+// ------------------------------------------------------------- layout fixes, stage 2
+
+// Hunt H8-7 (lead decision): a comparison of two whole number literals folds
+// inside || and && the way true and false do, and so does a negated group,
+// which is how a runIf's condition becomes its skip.
+test("layout2 H8-7: number comparisons and negated groups fold through ||, &&, and !", () => {
+  const table = [["1<2||process.env.X", "always"], ["(1<2)||X", "always"], ["X||1<2", "always"], ["X or 2 > 1", "always"], ["!(1>2)||X", "always"],
+    ["!(false&&process.env.X)", "always"], ["!(0>=1&&X)", "always"], ["not (1 > 2 and x)", "always"], ["x&&(1>2||false)", "never"], ["!(true||X)", "never"],
+    ["X&&(1<2||Y)", "conditional"], ["!(X)", "conditional"], ["!x||1>2", "conditional"], ["!x==1||false", "conditional"], ["(a||1>2)&&b", "conditional"]];
+  for (const [condition, expected] of table) assert.equal(classifyCondition(condition), expected, condition);
+});
+
+cases("layout2", [
+  {
+    name: "H8-7: a skipIf joined to a true number comparison, and a runIf joined to a false one, are unconditional",
+    path: "test/b.test.js",
+    lines: ["it.skipIf(1 < 2 || process.env.X)('one', () => { expect(f()).toBe(1); });", "it.runIf(false && process.env.X)('two', () => { expect(f()).toBe(1); });",
+      "it.runIf(0 >= 1 && process.env.X)('three', () => { expect(f()).toBe(1); });", "it.skipIf(process.env.X || 1 > 2)('four', () => { expect(f()).toBe(1); });"],
+    markers: ["skip/call 1 one", "skip/call 2 two", "skip/call 3 three", "skip/call 4 four if process.env.X||1>2"],
+  },
+  {
+    // Hunt H8-9 (lead decision): a tagged-template skip with type arguments
+    // is one call marker, with or without a space before the template.
+    name: "H8-9: a tagged-template skip or only with type arguments is one call marker",
+    path: "test/a.test.ts",
+    lines: ["test.skip<Case>`a | b`('t12', () => {});", "test.skip<Case> `a | b`('t13', () => {});", "test.only<Case>`a`('t14', () => {});",
+      "const skipped = test.skip<Case>;", "test.skip<Case>`a ${x} b`('t15', () => {});"],
+    markers: ["skip/call 1 t12", "skip/call 2 t13", "focus/call 3 t14", "skip/reference 4 none", "skip/call 5 t15"],
+  },
+  {
+    // Hunt H8-8 (lead decision): shadowing follows binding order. A def
+    // counts only after it, and a later from-import binds pytest's skip back.
+    name: "H8-8: a def before a later import of pytest's skip shadows nothing",
+    path: "tests/test_s.py",
+    lines: ["def skip(reason):", "    print(reason)", "", "", "from pytest import skip", "", "", "def test_a():", "    skip(\"later\")", "    assert f() == 1"],
+    markers: ["skip/statement 9 test_a"],
+  },
+  {
+    name: "H8-8: an import of pytest's skip inside the test rebinds a module-level def from its line on",
+    path: "tests/test_t.py",
+    lines: ["def skip(items, n):", "    return items[n:]", "", "", "def test_a():", "    x = 1", "    from pytest import skip", "    skip(\"later\")",
+      "", "def test_b():", "    assert skip([1, 2], 1) == [2]"],
+    markers: ["skip/statement 8 test_a"],
+  },
+  {
+    name: "H8-8: a def after the import, or after the test, shadows; a module-level call before the def does not; a def in an except block counts for nothing",
+    path: "tests/test_u.py",
+    lines: ["from pytest import skip", "", "skip(\"module\", allow_module_level=True)", "", "def test_a():", "    assert skip([1, 2], 1) == [2]", "",
+      "def skip(items, n):", "    return items[n:]", "", "try:", "    from pytest import importorskip", "except ImportError:", "    def importorskip(name):",
+      "        return None", "", "def test_b():", "    importorskip(\"numpy\")"],
+    markers: ["skip/module 3 module", "skip/statement 18 test_b if importorskip(\"numpy\")"],
+  },
+]);
+
+// Hunt H8-11 (lead decision): which identifiers a const, let, or var binds to
+// an object literal is read in one pass, so a file of many options objects
+// passed to tests, beside a row whose skip key decides on that, stays linear.
+test("layout2 H8-11: 20,000 options objects beside an iterated row model in well under two seconds", () => {
+  const lines = ["const rows = [{ name: 'a', skip: true }];", "for (const r of rows) it(r.name, () => { expect(1).toBe(1); });"];
+  for (let k = 0; k < 20000; k++) lines.push("const opts" + k + " = { timeout: " + k + " };", "it('t" + k + "', opts" + k + ", () => { expect(f(" + k + ")).toBe(" + k + "); });");
+  const started = Date.now();
+  const result = build("test/many.test.js", lines);
+  assert.equal(result.markers.filter((m) => m.row).length, 0);
+  assert.ok(Date.now() - started < 2000, "took " + (Date.now() - started) + " ms");
+});
+
 // ------------------------------------------------------------- runner
 
 const selected = tests.filter((t) => t.name.includes(filter));

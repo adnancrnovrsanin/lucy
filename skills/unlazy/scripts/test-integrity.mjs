@@ -88,7 +88,9 @@ or a top-level key of a row of a table the file iterates, when the file reads
 that key: r.skip, c['skip'], c[:skip], a destructured skip, renamed or not
 (skip: skipped), or the row passed as a test's options; a key nested in a
 row's field, a row key no code reads, a skip key in an expected value, and an
-argument to the code under test are data), a row key read only in another
+argument to the code under test are data; a key read anywhere in the file
+counts for every row, so a new unrelated read such as opts.skip makes an
+unchanged row's unread skip key a marker), a row key read only in another
 file or through a computed index (c[key]), a JS or Ruby table iterated only
 through a helper or another file, a test-named file outside the source
 extensions and the named test formats (test_cases.json, test-image.png), or
@@ -107,13 +109,18 @@ tag-based deselection (a test gaining a tag a harness setting already
 excludes), a skip carried between two tests retitled together (their bodies
 swapped) or onto a table row the same change edits, an existing test whose
 body the change edits while it moves under a new conditional gate beside an
-empty test left under its title, which tests a changed conftest.py fixture
-reaches (a conditional skip in a fixture that is not autouse is a warning,
-even when an existing test in another file newly requests the fixture), a
-gate (#[cfg], #if, a PHPUnit requirement), an expected failure
+empty test left under its title, or whose body moves under a new title
+behind a guard (an if, cond && it(...), an early return) beside it,
+which tests a changed conftest.py fixture reaches
+(a conditional skip in a fixture that is not autouse is a warning,
+even when an existing test in another file newly requests the fixture
+or one in its file reaches it through another fixture or its name= alias),
+a gate (#[cfg], #if, a PHPUnit requirement), an expected failure
 (#[should_panic], an expected exception), or a conditional skip or run gate
 (skipIf, runIf, pytest's skipif, a guarded t.Skip) on a new test, or in a
-test file added whole, Ginkgo specs or Kotest's other spec styles in a file
+test file added whole (a test file moved by a rewrite that git does not pair
+as a rename is added whole),
+Ginkgo specs or Kotest's other spec styles in a file
 that does not import them, a dropped await, an assertion moved into a
 callback that never runs, failures swallowed by a helper or decorator rather
 than in the test's own body, failures swallowed by a form other than a
@@ -122,7 +129,8 @@ pytest.raises(Exception), runCatching, catch_unwind, a return in finally,
 the else of a literal true), an if whose condition is an empty string (falsy
 in JS and Python, truthy in Ruby) or compares anything but two whole number
 literals (if 1.5 > 2, if MAX < 0), pytest's skip rebound other than by a def
-of the same name, a handler or never-run block left by a deleted test and
+or a from-import of the same name at a function's or the module's top level
+(read in binding order), a handler or never-run block left by a deleted test and
 taken up by a new test in its file (read as a retitle), marks a test class inherits from a base class, a Python test class defined
 again or a test name assigned another value later in its module, runner rules
 that drop a test: a private JUnit 5 test method, tests registered after an

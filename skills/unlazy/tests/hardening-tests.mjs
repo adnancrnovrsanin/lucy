@@ -901,7 +901,20 @@ test("win32 integration: a timed-out shell and nested descendant are both reaped
       if (!existsSync(s.path("shell.pid")) || !existsSync(s.path("descendant.pid"))) return false;
       pids.push(Number(s.read("shell.pid")), Number(s.read("descendant.pid")));
       assert(pids.every((pid) => Number.isInteger(pid) && pid > 0), "invalid captured PIDs: " + pids.join(","));
-      await Promise.all(pids.map((pid) => waitForProcessExit(pid)));
+      // On a machine with every core busy, taskkill can outrun its own
+      // budget and the processes it ends take seconds to exit. The wait
+      // scales with this run's overshoot past its timeout, which the same
+      // load stretches: at least 5 s, ten times the overshoot, and always
+      // over 10 s before the descendant's own 60 s exit, so only cleanup
+      // passes it. The shell never exits on its own while its child runs.
+      const overshoot = Math.max(0, elapsed - seconds * 1000);
+      const deadline = Math.min(Date.now() + Math.max(5000, 10 * overshoot), started + 50000);
+      try {
+        await Promise.all(pids.map((pid) => waitForProcessExit(pid, deadline - Date.now())));
+      } catch (error) {
+        const line = (result.out.match(/timed out after.*/) || [""])[0];
+        throw new Error(error.message + " (waited until " + (deadline - started) + " ms after the run started, overshoot " + overshoot + " ms)\n" + line);
+      }
       return true;
     } finally {
       for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }

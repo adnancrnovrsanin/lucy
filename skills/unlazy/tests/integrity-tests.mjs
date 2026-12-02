@@ -1777,7 +1777,12 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /type\s+arguments written after a space \(it <T>\(\.\.\.\)\)/);
   assert.match(out, /helper that destructures the test context a test passes it \(\{ skip \}\)/);
   assert.match(out, /or compares anything but two whole number\s+literals/);
-  assert.match(out, /pytest's skip rebound other than by a def\s+of the same name/);
+  assert.match(out, /pytest's skip rebound other than by a def\s+or a from-import of the same name at a function's or the module's top level\s+\(read in binding order\)/);
+  // Layout fixes, stage 2: the limits recorded for this stage's minors.
+  assert.match(out, /a key read anywhere in the file\s+counts for every row, so a new unrelated read such as opts\.skip makes an\s+unchanged row's unread skip key a marker/);
+  assert.match(out, /or whose body moves under a new title\s+behind a guard \(an if, cond && it\(\.\.\.\), an early return\) beside it/);
+  assert.match(out, /reaches\s+it\s+through\s+another\s+fixture\s+or\s+its\s+name=\s+alias/);
+  assert.match(out, /a test file moved by a rewrite that git does not pair\s+as a rename is added whole/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
