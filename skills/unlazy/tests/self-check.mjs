@@ -30,6 +30,7 @@ const SCRIPTS = [
   "scripts/lib/scan.mjs",
   "scripts/lib/model.mjs",
   "scripts/lib/status.mjs",
+  "scripts/lib/assertions.mjs",
   "tests/run-tests.mjs",
   "tests/dispatch-tests.mjs",
   "tests/hardening-tests.mjs",
@@ -40,6 +41,7 @@ const SCRIPTS = [
   "tests/scan-tests.mjs",
   "tests/model-tests.mjs",
   "tests/status-tests.mjs",
+  "tests/assertions-tests.mjs",
   "tests/integrity-tests.mjs",
   "tests/self-check.mjs",
 ];

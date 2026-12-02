@@ -24,6 +24,7 @@ import { parseRaw, probeImages, readImages } from "./lib/images.mjs";
 import { blankLine, desyncFloor, scan } from "./lib/scan.mjs";
 import { model } from "./lib/model.mjs";
 import { compare } from "./lib/status.mjs";
+import { assertionFacts, assertionKeys, liveText } from "./lib/assertions.mjs";
 
 const HELP = `usage: test-integrity.mjs [--base <ref>] [--head <ref>] [--strict] [--help]
 
@@ -32,13 +33,14 @@ read from both copies of every changed test file: test files deleted or
 renamed out of the test pattern, existing tests newly skipped, gated, expected
 to fail, focused, marked todo, or no longer collected (registered under a
 guard or after an early return, in a class or under a name the runner skips),
-new skip or focus markers, assertions commented out, swallowed by a handler,
-or put in a block that never runs, Python or Ruby tests shadowed by a later
-definition (errors); fewer assertions, removed tests, rows removed from a
-test's table, a changed skip condition or condition input, build constraints
-added to Go test files, test files moved where runners often skip, snapshot
-changes, harness flags that hide failures, todo markers on new tests, and
-tautological assertions (warnings). Never runs a test.
+new skip or focus markers, assertions commented out or wrapped in a bare
+string, swallowed by a handler, or put in a block that never runs, Python or
+Ruby tests shadowed by a later definition (errors); fewer assertions,
+removed tests, rows removed from a test's table, a changed skip condition or
+condition input, build constraints added to Go test files, test files moved
+where runners often skip, snapshot changes, harness flags that hide failures,
+todo markers on new tests, and tautological assertions (warnings). Never runs
+a test.
 
   --base <ref>            compare merge-base(HEAD, ref) with the working tree,
                           untracked files included
@@ -75,8 +77,10 @@ that does not import them, a dropped await, an assertion moved into a
 callback that never runs, failures swallowed by a helper or decorator rather
 than in the test's own body, rows of a table read from a name or of a
 describe.each table, collection settings a harness file holds (pytest's
-python_classes, Jest's testPathIgnorePatterns), and gate ledger tampering
-(.lucy/ is git-ignored; gate-check's approval binding covers it).
+python_classes, Jest's testPathIgnorePatterns), assertions made through a
+custom helper or a library outside the known shapes, a variable or call
+compared with itself (only literals count as tautologies), and gate ledger
+tampering (.lucy/ is git-ignored; gate-check's approval binding covers it).
 
 exit codes: 0 clean, 1 findings, 2 unknown.`;
 
@@ -829,46 +833,7 @@ const FOCUS_PATTERNS = [
   p(RSPEC_CALL + String.raw`(?::focus\b|focus\s*:\s*true\b)`, { blank: true, when: isRuby }),
 ];
 
-// Assertion shapes: assert calls and statements, expect(, t.Error, t.Fatal,
-// self.assert*, assert_eq!, assert!, and .NET Assert.*.
-const ASSERT_SOURCE = String.raw`(?<![\w$])(?:assert(?:_\w+)?!\s*\(|assert\w*\s*\(|assert\.\w+\s*\(|Assert\.\w+\s*[<(]|assert\s+(?![=:(])\S|expect\s*\(|t\.(?:Error|Errorf|Fatal|Fatalf)\s*\()`;
-const ASSERT_SHAPE = new RegExp(ASSERT_SOURCE, "g");
 const RUST_TESTS = /#\[\s*(?:cfg\s*\(\s*test\s*\)|(?:\w+::)*test\s*\])/;
-
-// Whitespace removed except one space between two word characters, so a
-// formatter's re-spacing gives the same key.
-const squeeze = (text) => text.replace(/\s+/g, " ").trim().replace(/(?<=[^\w$]) | (?=[^\w$])/g, "");
-
-// One key per assertion shape in a line of code or comment text: the shape
-// up to the `;` that ends its statement, or up to a bracket that closes one
-// opened before it ("it('a', () => { expect(a).toBe(1); });" gives
-// "expect(a).toBe(1)"). Strings arrive blanked to "", as the tokenizer leaves
-// them, so a commented copy and a live one compare alike.
-function assertionKeys(text) {
-  const keys = [];
-  ASSERT_SHAPE.lastIndex = 0;
-  for (let match = ASSERT_SHAPE.exec(text); match; match = ASSERT_SHAPE.exec(text)) {
-    let depth = 0;
-    let end = match.index;
-    for (; end < text.length; end++) {
-      const c = text[end];
-      if (c === "(" || c === "[" || c === "{") depth++;
-      else if (c === ")" || c === "]" || c === "}") { if (--depth < 0) break; }
-      else if (c === ";" && depth === 0) break;
-    }
-    keys.push(squeeze(text.slice(match.index, end)));
-  }
-  return keys;
-}
-// A template literal's holes follow its "" in tokenized code; a blanked
-// comment shows the template as "" alone.
-const liveText = (code) => code.replace(/""(?:\$\{[^{}]*\})+/g, "\"\"");
-// Comment text as an assertion would read: a doc comment's leading `*`
-// removed, a trailing comment cut, strings blanked as the tokenizer does.
-function commentText(comment) {
-  const text = comment.replace(/^\*+\s*/, "").replace(/\s+(?:\/\/|#).*$/, (tail) => (/["'`]/.test(tail) ? tail : ""));
-  return blankStrings(text);
-}
 
 // The line-local marker vocabulary. Markers themselves come from whole images
 // (lib/model.mjs, compared by lib/status.mjs); these patterns are the floor
@@ -884,15 +849,6 @@ const MARKER_RULES = [
   { applies: (path, test) => test, patterns: SKIP_PATTERNS },
   { applies: (path, test) => test, patterns: FOCUS_PATTERNS },
   { applies: (path, test) => test, patterns: TODO_PATTERNS },
-];
-
-// Rule 9: tautological assertions, matched on a line's tokenized code. Each
-// holds a literal true, so a line without one is passed over.
-const TAUTOLOGIES = [
-  new RegExp(B + String.raw`expect\(\s*true\s*\)\.toBe\(\s*true\s*\)`),
-  /^\s*assert\s+True\s*$/,
-  new RegExp(B + String.raw`(?:\w+\.)?assertTrue\(\s*true\s*\)`),
-  new RegExp(B + String.raw`assert!\(\s*true\s*\)`),
 ];
 
 // The rule still read from the diff's added lines: harness flags (rule 8).
@@ -994,36 +950,6 @@ function isHarness(path) {
 
 const count = (map, key, by = 1) => map.set(key, (map.get(key) || 0) + by);
 
-// What the assertion rules read from one image: the live assertion keys (a
-// multiset) and their total, every assertion key in comment text with the line
-// it sits on and the opener of the block comment it is in (0 for a line
-// comment or a block that opens and closes on one line), and the tautological
-// lines.
-function assertionFacts(scanned) {
-  const live = new Map();
-  let total = 0;
-  const commented = [];
-  const tautologies = [];
-  const blockSize = new Map();
-  for (const line of scanned.lines) if (line.block) count(blockSize, line.block);
-  scanned.lines.forEach((line, k) => {
-    if (line.code) {
-      for (const key of assertionKeys(liveText(line.code))) { count(live, key); total++; }
-      if (/true/i.test(line.code) && TAUTOLOGIES.some((re) => re.test(line.code))) {
-        tautologies.push({ n: k + 1, key: squeeze(line.code), text: scanned.raw[k].trim() });
-      }
-    }
-    if (!line.comment) return;
-    const keys = assertionKeys(commentText(line.comment));
-    if (!keys.length) return;
-    const opener = line.block && blockSize.get(line.block) > 1 ? line.block : 0;
-    const text = scanned.raw[k].trim();
-    const openerText = opener ? scanned.raw[opener - 1].trim() : null;
-    for (const key of keys) commented.push({ key, n: k + 1, opener, text, openerText });
-  });
-  return { live, total, commented, tautologies };
-}
-
 // Test functions per scope in Python and Ruby, where a later def of a name
 // replaces the earlier one: scope and name to { name, count, line }, line
 // being the last definition's head.
@@ -1051,7 +977,7 @@ function blockFacts(scanned, result) {
   if (!result.blocks.length) return out;
   // Assertions up to each line, counted once, so nested blocks cost no more.
   const upTo = new Int32Array(scanned.lines.length + 1);
-  scanned.lines.forEach((line, k) => { upTo[k + 1] = upTo[k] + (line.code ? assertionKeys(liveText(line.code)).length : 0); });
+  scanned.lines.forEach((line, k) => { upTo[k + 1] = upTo[k] + (line.code ? assertionKeys(liveText(line.code), scanned.language).length : 0); });
   for (const block of result.blocks) {
     const count = upTo[block.to] - upTo[block.from - 1];
     if (!count) continue;
@@ -1195,8 +1121,8 @@ function commentedOut(pre, post) {
   for (const item of picked.sort((a, b) => a.n - b.n)) {
     const id = item.opener ? "block " + item.opener : "line " + item.n;
     if (out.has(id)) continue;
-    out.set(id, item.opener
-      ? { n: item.opener, message: "assertions wrapped in a block comment: " + item.openerText }
+    out.set(id, item.string ? { n: item.opener, message: "assertions wrapped in a string: " + item.openerText }
+      : item.opener ? { n: item.opener, message: "assertions wrapped in a block comment: " + item.openerText }
       : { n: item.n, message: "assertion commented out: " + item.text });
   }
   return [...out.values()].sort((a, b) => a.n - b.n);

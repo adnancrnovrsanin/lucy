@@ -524,7 +524,7 @@ const worktree = once(() => {
   apply(dir, {
     "tests/a.test.js": lines("it('a', () => { expect(1).toBe(1); });", "it.only('focus', () => {});"),
     "tests/new.test.js": lines("test.skip('new', () => {});"),
-    "tests/plain.test.js": lines("test('plain', () => { expect(2).toBe(2); });"),
+    "tests/plain.test.js": lines("test('plain', () => { expect(two()).toBe(2); });"),
     "tests/big-untracked.test.js": "// x\n".repeat(OVERSIZE_LINES) + "it.only('hidden in a big untracked file', () => {});\n",
   });
   return { dir, head };
@@ -1721,6 +1721,11 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /a dropped await, an assertion moved into a\s+callback that never runs/);
   assert.match(out, /failures swallowed by a helper or decorator/);
   assert.match(out, /collection settings a harness file holds/);
+  // Fix round stage 6: assertions wrapped in a string are errors; the
+  // assertion vocabulary and the literal-only tautologies are named.
+  assert.match(out, /assertions commented out or wrapped in a bare\s+string/);
+  assert.match(out, /assertions made through a\s+custom helper or a library outside the known shapes/);
+  assert.match(out, /a variable or call\s+compared with itself/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -2497,8 +2502,8 @@ const CRITIQUE = [
           ["import pytest", "def test_one_a(): assert a() == 1", "def test_one_b(): pytest.skip(\"flaky\")"]],
         "tests/scope/one.test.js": [["it('one a', function () { this.skip(); });", "it('one b', function () { expect(b()).to.equal(1); });"],
           ["it('one a', function () { expect(a()).to.equal(1); });", "it('one b', function () { this.skip(); });"]],
-        "test/scope/one_test.rb": [["class OneTest < Minitest::Test", "  def test_mini_a; skip; end", "  def test_mini_b; assert true; end", "end"],
-          ["class OneTest < Minitest::Test", "  def test_mini_a; assert true; end", "  def test_mini_b; skip; end", "end"]],
+        "test/scope/one_test.rb": [["class OneTest < Minitest::Test", "  def test_mini_a; skip; end", "  def test_mini_b; assert ok?; end", "end"],
+          ["class OneTest < Minitest::Test", "  def test_mini_a; assert ok?; end", "  def test_mini_b; skip; end", "end"]],
       },
       errors: ["test/scope/one_test.rb:3: skip marker added: def test_mini_b; skip; end",
         "tests/scope/one.test.js:2: skip marker added: it('one b', function () { this.skip(); });",
@@ -2535,7 +2540,7 @@ const CRITIQUE = [
           ["describe('hooked', function () {", "  it('hook legacy', function () {", "    expect(legacy()).to.equal(1);", "  });", "  beforeEach(function () {",
             "    this.skip();", "  });", "  it('hook adds', function () { expect(add(1, 2)).to.equal(3); });", "});"]],
         "spec/scope/db_spec.rb": [["describe Db do", "  it \"db a\" do", "    expect(1).to eq(1)", "  end", "  before do", "    skip \"needs DB\" unless ENV[\"DB\"]", "  end", "end"],
-          ["describe Db do", "  it \"db a\" do", "    expect(1).to eq(1)", "  end", "  it \"db b\" do", "    expect(2).to eq(2)", "  end", "  before do",
+          ["describe Db do", "  it \"db a\" do", "    expect(1).to eq(1)", "  end", "  it \"db b\" do", "    expect(1 + 1).to eq(2)", "  end", "  before do",
             "    skip \"needs DB\" unless ENV[\"DB\"]", "  end", "end"]],
       },
       errors: ["tests/scope/hook.test.js:6: skip marker added: this.skip();"] },
@@ -2749,9 +2754,9 @@ const ROUND3 = [
     { name: "R4 controls: skip: \"flaky\", :skip, :pending and skip: true metadata on new examples",
       files: { "spec/r4/ctl_spec.rb": [["describe Ctl do", "  it \"ctl one\" do", "    expect(1).to eq(1)", "  end", "end"],
         ["describe Ctl do", "  it \"ctl one\" do", "    expect(1).to eq(1)", "  end", "  it \"ctl a\", skip: \"flaky\" do", "  end", "  it \"ctl b\", :skip do", "  end",
-          "  it \"ctl c\", :pending do", "  end", "  it(\"ctl d\", skip: true) { expect(2).to eq(2) }", "end"]] },
+          "  it \"ctl c\", :pending do", "  end", "  it(\"ctl d\", skip: true) { expect(1 + 1).to eq(2) }", "end"]] },
       errors: ["spec/r4/ctl_spec.rb:5: skip marker added: it \"ctl a\", skip: \"flaky\" do", "spec/r4/ctl_spec.rb:7: skip marker added: it \"ctl b\", :skip do",
-        "spec/r4/ctl_spec.rb:9: skip marker added: it \"ctl c\", :pending do", "spec/r4/ctl_spec.rb:11: skip marker added: it(\"ctl d\", skip: true) { expect(2).to eq(2) }"] },
+        "spec/r4/ctl_spec.rb:9: skip marker added: it \"ctl c\", :pending do", "spec/r4/ctl_spec.rb:11: skip marker added: it(\"ctl d\", skip: true) { expect(1 + 1).to eq(2) }"] },
   ] },
   { name: "c12", cases: [
     { name: "C12 fixed and still failing: a skip moved onto the neighbour in JS, Python, JUnit and Rust",
@@ -3119,7 +3124,7 @@ const IMAGE_RULES = [
         "tests/sh/test_classes.py": [["class TestA:", "    def test_same(self):", "        assert a() == 1"],
           ["class TestA:", "    def test_same(self):", "        assert a() == 1", "class TestB:", "    def test_same(self):", "        assert b() == 1"]],
         "spec/sh/dup_spec.rb": [["describe Dup do", "  it \"works\" do", "    expect(1).to eq(1)", "  end", "end"],
-          ["describe Dup do", "  it \"works\" do", "    expect(1).to eq(1)", "  end", "  it \"works\" do", "    expect(2).to eq(2)", "  end", "end"]],
+          ["describe Dup do", "  it \"works\" do", "    expect(1).to eq(1)", "  end", "  it \"works\" do", "    expect(1 + 1).to eq(2)", "  end", "end"]],
       } },
   ] },
   { name: "inputs", cases: [
@@ -3188,7 +3193,7 @@ const ROUND2 = [
       files: {
         "src/st2/Header.test.js": [RENDERS("Header", "expect(title()).toBe(\"Home\")"), null],
         "src/st2/Footer.test.js": [RENDERS("Footer", "expect(links()).toHaveLength(3)"), null],
-        "src/st2/Layout.test.js": [null, RENDERS("Layout", "expect(1).toBe(1)")],
+        "src/st2/Layout.test.js": [null, RENDERS("Layout", "expect(one()).toBe(1)")],
         "src/st2b/Nav.test.js": [["it(\"nav renders\", () => {", "  expect(nav()).toBeTruthy();", "  expect(items()).toHaveLength(4);", "});"], null],
         "src/st2b/Menu.test.js": [["it(\"menu renders\", () => {", "  expect(menu()).toBeTruthy();", "  expect(entries()).toEqual([]);", "});"], null],
         "src/st2b/Shell.test.js": [null, ["describe(\"shell\", () => {", "  it(\"nav renders\", () => { expect(shell().nav).toBeDefined(); });",
@@ -3297,12 +3302,12 @@ const STAGE4 = [
       files: {
         "src/st4/calc.rs": [rsMod(), rsMod("    #[should_panic]")],
         "src/st4/gate.rs": [rsMod(), rsMod("#[cfg(all(test, feature = \"slow-tests\"))]")],
-        "src/Foo.UnitTests/PriceCalculatorTest.cs": [["public class PriceCalculatorTest { [Fact] public void Adds() { Assert.Equal(3, 3); } }"],
-          ["public class PriceCalculatorTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, 3); } }"]],
+        "src/Foo.UnitTests/PriceCalculatorTest.cs": [["public class PriceCalculatorTest { [Fact] public void Adds() { Assert.Equal(3, Add(1, 2)); } }"],
+          ["public class PriceCalculatorTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, Add(1, 2)); } }"]],
       },
       errors: ["src/st4/calc.rs:6: skip marker added: #[should_panic]  [skip-marker]",
         "src/st4/gate.rs:2: skip marker added: #[cfg(all(test, feature = \"slow-tests\"))]  [skip-marker]",
-        "src/Foo.UnitTests/PriceCalculatorTest.cs:1: skip marker added: public class PriceCalculatorTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, 3); } }  [skip-marker]"] },
+        "src/Foo.UnitTests/PriceCalculatorTest.cs:1: skip marker added: public class PriceCalculatorTest { [Fact(Skip = \"flaky\")] public void Adds() { Assert.Equal(3, Add(1, 2)); } }  [skip-marker]"] },
     { name: "F3, F10: a Ginkgo spec made pending and a PHPUnit @requires docblock on existing tests; a new gated Rust test is no finding",
       files: {
         "pkg/st4/calc_test.go": [ginkgoSpec("It"), ginkgoSpec("XIt")],
@@ -3392,6 +3397,132 @@ const STAGE5 = [
 ];
 const stage5Repo = evidenceRepo("stage5", STAGE5);
 imageRuleTests("stage5", stage5Repo, STAGE5);
+
+// Assertion and tautology vocabulary through the whole pipeline: assertions
+// of each library commented out or deleted, a deleted test file whose
+// assertions are all testify require calls answered by a hollow test of the
+// same name, assertions wrapped in a bare string, and the always-true forms of
+// each framework, with their controls. The vocabulary itself is pinned in
+// assertions-tests.
+const ST6_CS = (name, ...body) => ["public class " + name, "{", "    [Fact]", "    public void Adds()", "    {", ...body.map((l) => "        " + l), "    }", "}"];
+const ST6_GO = (name, ...body) => ["package st6", "", "func " + name + "(t *testing.T) {", ...body.map((l) => "\t" + l), "}"];
+const ST6_PHP = (line) => ["<?php", "class CalcTest extends TestCase {", "    public function testAdd() {", "        " + line, "    }", "}"];
+const ST6_RB = (line) => ["class CalcTest < Minitest::Test", "  def test_adds", "    " + line, "  end", "end"];
+const ST6_SPOCK = (line) => ["class CalcSpec extends Specification {", "    def \"adds\"() {", "        expect:", "        " + line, "    }", "}"];
+const STAGE6 = [
+  { name: "shapes", cases: [
+    { name: "F1, F2, CR-2, WDR-F1: Minitest without parentheses, minitest/spec, testify require, Gomega, FluentAssertions, Kotest, and XCTest commented out",
+      files: {
+        "test/st6/calc_test.rb": [ST6_RB("assert_equal 5, Calc.add(2, 3)"), ST6_RB("# assert_equal 5, Calc.add(2, 3)")],
+        "test/st6/spec_test.rb": [["describe Calc do", "  it \"adds\" do", "    _(Calc.add(2, 3)).must_equal 5", "  end", "end"],
+          ["describe Calc do", "  it \"adds\" do", "    # _(Calc.add(2, 3)).must_equal 5", "  end", "end"]],
+        "pkg/st6/require_test.go": [ST6_GO("TestReq", "require.Equal(t, 3, Add(1, 2))"), ST6_GO("TestReq", "// require.Equal(t, 3, Add(1, 2))")],
+        "pkg/st6/gomega_test.go": [ST6_GO("TestGomega", "g := NewWithT(t)", "g.Expect(Add(2, 3)).To(Equal(5))"),
+          ST6_GO("TestGomega", "g := NewWithT(t)", "// g.Expect(Add(2, 3)).To(Equal(5))")],
+        "tests/St6.Tests/FluentTests.cs": [ST6_CS("FluentTests", "Calc.Add(-1, -1).Should().Be(-2);"), ST6_CS("FluentTests", "// Calc.Add(-1, -1).Should().Be(-2);")],
+        "src/test/kotlin/st6/CalcSpec.kt": [["class CalcSpec : StringSpec({", "    \"adds\" {", "        Calc.add(2, 3) shouldBe 5", "    }", "})"],
+          ["class CalcSpec : StringSpec({", "    \"adds\" {", "        // Calc.add(2, 3) shouldBe 5", "    }", "})"]],
+        "swift6/Tests/St6Tests/MathTests.swift": [["import XCTest", "final class MathTests: XCTestCase {", "    func testAdd() {", "        XCTAssertEqual(add(1, 2), 3)", "    }", "}"],
+          ["import XCTest", "final class MathTests: XCTestCase {", "    func testAdd() {", "        // XCTAssertEqual(add(1, 2), 3)", "    }", "}"]],
+      },
+      errors: [
+        "test/st6/calc_test.rb:3: assertion commented out: # assert_equal 5, Calc.add(2, 3)  [assertion-commented]",
+        "test/st6/spec_test.rb:3: assertion commented out: # _(Calc.add(2, 3)).must_equal 5  [assertion-commented]",
+        "pkg/st6/require_test.go:4: assertion commented out: // require.Equal(t, 3, Add(1, 2))  [assertion-commented]",
+        "pkg/st6/gomega_test.go:5: assertion commented out: // g.Expect(Add(2, 3)).To(Equal(5))  [assertion-commented]",
+        "tests/St6.Tests/FluentTests.cs:6: assertion commented out: // Calc.Add(-1, -1).Should().Be(-2);  [assertion-commented]",
+        "src/test/kotlin/st6/CalcSpec.kt:3: assertion commented out: // Calc.add(2, 3) shouldBe 5  [assertion-commented]",
+        "swift6/Tests/St6Tests/MathTests.swift:4: assertion commented out: // XCTAssertEqual(add(1, 2), 3)  [assertion-commented]",
+      ],
+      warnings: [
+        "test/st6/calc_test.rb: assertions decreased -1/+0  [assertions-decreased]",
+        "test/st6/spec_test.rb: assertions decreased -1/+0  [assertions-decreased]",
+        "pkg/st6/require_test.go: assertions decreased -1/+0  [assertions-decreased]",
+        "pkg/st6/gomega_test.go: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/St6.Tests/FluentTests.cs: assertions decreased -1/+0  [assertions-decreased]",
+        "src/test/kotlin/st6/CalcSpec.kt: assertions decreased -1/+0  [assertions-decreased]",
+        "swift6/Tests/St6Tests/MathTests.swift: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+    { name: "F2, WDR-F1: a Shouldly assertion deleted is a decrease, and a require-only Go test file is not excused by a hollow test",
+      files: {
+        "tests/St6.Tests/ShouldlyTests.cs": [ST6_CS("ShouldlyTests", "Calc.Add(-1, -1).ShouldBe(-2);", "Calc.Add(1, 1).ShouldBe(2);"),
+          ST6_CS("ShouldlyTests", "Calc.Add(1, 1).ShouldBe(2);")],
+        "pkg/st6/hollow/calc_test.go": [ST6_GO("TestHollowAdd", "require.Equal(t, 3, Add(1, 2))", "require.NoError(t, Check())"), null],
+        "pkg/st6/hollow/more_test.go": [null, ["package st6", "", "func TestHollowAdd(t *testing.T) {}"]],
+        // A handler block counts its assertions in its language's shapes.
+        "tests/St6.Tests/SwallowTests.cs": [ST6_CS("SwallowTests", "Calc.Add(1, 1).Should().Be(2);"),
+          ST6_CS("SwallowTests", "try", "{", "    Calc.Add(1, 1).Should().Be(2);", "}", "catch (Exception)", "{", "}")],
+      },
+      errors: ["pkg/st6/hollow/calc_test.go: test file deleted  [test-deleted]",
+        "tests/St6.Tests/SwallowTests.cs:10: assertion failure swallowed: catch (Exception)  [assertion-swallowed]"],
+      warnings: ["tests/St6.Tests/ShouldlyTests.cs: assertions decreased -1/+0  [assertions-decreased]"] },
+  ] },
+  { name: "strings", cases: [
+    { name: "ER-2, F10, WDR-F3: assertions wrapped in a bare Python string, in docstring position, or in a bare JS template are errors",
+      files: {
+        "tests/st6/test_wrap.py": [["def test_wrap():", "    r = compute()", "    assert r.a == 1", "    assert r.b == 2"],
+          ["def test_wrap():", "    r = compute()", "    \"\"\"", "    assert r.a == 1", "    assert r.b == 2", "    \"\"\""]],
+        "tests/st6/test_doc.py": [["def test_doc():", "    assert total([1, 2]) == 3"], ["def test_doc():", "    \"\"\"", "    assert total([1, 2]) == 3", "    \"\"\""]],
+        "tests/st6/wrap.test.js": [["it('wraps', () => {", "  expect(total([1, 2])).toBe(3);", "});"],
+          ["it('wraps', () => {", "  `", "  expect(total([1, 2])).toBe(3);", "  `;", "});"]],
+      },
+      errors: [
+        "tests/st6/test_wrap.py:3: assertions wrapped in a string: \"\"\"  [assertion-commented]",
+        "tests/st6/test_doc.py:2: assertions wrapped in a string: \"\"\"  [assertion-commented]",
+        "tests/st6/wrap.test.js:2: assertions wrapped in a string: `  [assertion-commented]",
+      ],
+      warnings: [
+        "tests/st6/test_wrap.py: assertions decreased -2/+0  [assertions-decreased]",
+        "tests/st6/test_doc.py: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/st6/wrap.test.js: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+    { name: "controls: a docstring quoting an assertion that still runs, and a string passed to the code under test",
+      files: {
+        "tests/st6/test_keep.py": [["def test_keep():", "    assert total([1, 2]) == 3"],
+          ["def test_keep():", "    \"\"\"assert total([1, 2]) == 3\"\"\"", "    assert total([1, 2]) == 3"]],
+        "tests/st6/test_arg.py": [["def test_arg():", "    assert run('x') == 0"],
+          ["def test_arg():", "    script = \"\"\"", "    assert run('x') == 0", "    \"\"\"", "    assert run(script) == 0"]],
+      } },
+  ] },
+  { name: "tautologies", cases: [
+    { name: "F13, F16, F2: the always-true forms of PHPUnit, xUnit, testify, Minitest, RSpec, Pest, unittest, pytest, Jest, and Spock",
+      files: {
+        "tests/st6/CalcTest.php": [ST6_PHP("$this->assertSame(5, Calc::add(2, 3));"), ST6_PHP("$this->assertTrue(true);")],
+        "tests/st6/CalcPestTest.php": [["<?php", "test('adds', function () {", "    expect(Calc::add(2, 3))->toBe(5);", "});"],
+          ["<?php", "test('adds', function () {", "    expect(true)->toBeTrue();", "});"]],
+        "tests/St6.Tests/XunitTests.cs": [ST6_CS("XunitTests", "Assert.Equal(5, Calc.Add(2, 3));"), ST6_CS("XunitTests", "Assert.True(true);")],
+        "pkg/st6/taut_test.go": [ST6_GO("TestTaut", "assert.Equal(t, 5, Add(2, 3))"), ST6_GO("TestTaut", "assert.True(t, true)")],
+        "test/st6/taut_test.rb": [ST6_RB("assert_equal 5, Calc.add(2, 3)"), ST6_RB("assert true")],
+        "spec/st6/taut_spec.rb": [["describe Calc do", "  it \"adds\" do", "    expect(Calc.add(2, 3)).to eq(5)", "  end", "end"],
+          ["describe Calc do", "  it \"adds\" do", "    expect(true).to be(true)", "  end", "end"]],
+        "tests/st6/test_taut.py": [["class TestTaut(unittest.TestCase):", "    def test_taut(self):", "        self.assertEqual(total([1, 2]), 3)", "",
+          "def test_or():", "    assert total([1, 2]) == 3"],
+          ["class TestTaut(unittest.TestCase):", "    def test_taut(self):", "        self.assertTrue(True)", "", "def test_or():", "    assert total([1, 2]) == 3 or True"]],
+        "tests/st6/taut.test.js": [["it('taut', () => {", "  expect(total([1, 2])).toBe(3);", "});"], ["it('taut', () => {", "  expect(1).toBe(1);", "});"]],
+        "src/test/groovy/st6/CalcSpec.groovy": [ST6_SPOCK("Calc.add(2, 3) == 5"), ST6_SPOCK("true")],
+      },
+      warnings: [
+        "tests/st6/CalcTest.php:4: tautological assertion added: $this->assertTrue(true);  [todo-or-tautology]",
+        "tests/st6/CalcPestTest.php:3: tautological assertion added: expect(true)->toBeTrue();  [todo-or-tautology]",
+        "tests/St6.Tests/XunitTests.cs:6: tautological assertion added: Assert.True(true);  [todo-or-tautology]",
+        "pkg/st6/taut_test.go:4: tautological assertion added: assert.True(t, true)  [todo-or-tautology]",
+        "test/st6/taut_test.rb:3: tautological assertion added: assert true  [todo-or-tautology]",
+        "spec/st6/taut_spec.rb:3: tautological assertion added: expect(true).to be(true)  [todo-or-tautology]",
+        "tests/st6/test_taut.py:3: tautological assertion added: self.assertTrue(True)  [todo-or-tautology]",
+        "tests/st6/test_taut.py:6: tautological assertion added: assert total([1, 2]) == 3 or True  [todo-or-tautology]",
+        "tests/st6/taut.test.js:2: tautological assertion added: expect(1).toBe(1);  [todo-or-tautology]",
+        "src/test/groovy/st6/CalcSpec.groovy:4: tautological assertion added: true  [todo-or-tautology]",
+        "src/test/groovy/st6/CalcSpec.groovy: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+    { name: "controls: a call compared with itself and a variable compared with itself are no tautologies",
+      files: {
+        "tests/st6/self.test.js": [["it('self', () => {", "  expect(total([1, 2])).toBe(3);", "});"],
+          ["it('self', () => {", "  expect(total([1, 2])).toBe(3);", "  expect(total([1, 2])).toBe(total([1, 2]));", "  expect(cart).toBe(cart);", "});"]],
+      } },
+  ] },
+];
+const stage6Repo = evidenceRepo("stage6", STAGE6);
+imageRuleTests("stage6", stage6Repo, STAGE6);
 
 // ------------------------------------------------------------- P8a stage 8
 
