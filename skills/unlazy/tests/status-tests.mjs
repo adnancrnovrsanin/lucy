@@ -1231,6 +1231,170 @@ cases("round4 .NET, PHP, Rust gates", [
   },
 ]);
 
+// ------------------------------------------------------------- fix round, stage 5
+
+// Structural ways to stop an existing test from running without a marker:
+// a guard or an early return around its registration (F5), a collection
+// opt-out (F3, F13, F14, and F19's nested def), and rows taken out of its
+// table (F6, a warning). Each counts only on an existing test: a new test
+// under a guard or in a helper class is ordinary work.
+const CART_JS = (...sums) => ["describe('cart', () => {", "  it('empty', () => {", "    expect(total([])).toBe(0);", "  });", ...sums, "});"];
+const SUMS_JS = ["it('sums', () => {", "  expect(total([1, 2])).toBe(3);", "});"];
+const CART_PY = (...sums) => ["import sys", "", "def test_empty():", "    assert total([]) == 0", "", ...sums];
+const SUMS_PY = ["def test_sum():", "    assert total([1, 2]) == 3"];
+const CLASS_PY = (head, ...body) => [head, ...body.map((b) => "    " + b), "    def test_empty(self):", "        assert total([]) == 0", "    def test_sum(self):",
+  "        assert total([1, 2]) == 3"];
+const MSTEST = (...attrs) => [...attrs, "public class CalcTests", "{", "    [TestMethod]", "    public void Adds()", "    {", "        Assert.AreEqual(3, Calc.Add(1, 2));", "    }", "}"];
+
+cases("stage5 guards", [
+  {
+    name: "F5: an if around an existing test's registration is a conditional skip of it",
+    files: [{ path: "tests/a.test.js", pre: CART_JS(...SUMS_JS.map((l) => "  " + l)),
+      post: CART_JS("  if (!process.env.CI) {", ...SUMS_JS.map((l) => "    " + l), "  }") }],
+    expect: ["error tests/a.test.js:5 skip marker added: if (!process.env.CI) {"],
+  },
+  {
+    name: "F5: an early return in a describe callback skips the tests after it, reported once",
+    files: [{ path: "tests/a.test.js", pre: CART_JS(...SUMS_JS.map((l) => "  " + l)),
+      post: ["describe('cart', () => {", "  it('empty', () => {", "    expect(total([])).toBe(0);", "  });", "  if (process.env.CI) return;",
+        ...SUMS_JS.map((l) => "  " + l), "});"] }],
+    expect: ["error tests/a.test.js:5 skip marker added: if (process.env.CI) return;"],
+  },
+  {
+    name: "F5: an early return before several existing tests is one finding at its line",
+    files: [{ path: "tests/a.test.js", pre: CART_JS(...SUMS_JS.map((l) => "  " + l)),
+      post: ["describe('cart', () => {", "  if (process.env.CI) {", "    return;", "  }", "  it('empty', () => {", "    expect(total([])).toBe(0);", "  });",
+        ...SUMS_JS.map((l) => "  " + l), "});"] }],
+    expect: ["error tests/a.test.js:3 skip marker added: return;"],
+  },
+  {
+    name: "F5: a Python test defined only under an if, and a class under one",
+    files: [
+      { path: "tests/test_a.py", pre: CART_PY(...SUMS_PY), post: CART_PY("if sys.platform == 'win32':", ...SUMS_PY.map((l) => "    " + l)) },
+      { path: "tests/test_b.py", pre: CLASS_PY("class TestCart:"), post: ["if not os.environ.get('CI'):", ...CLASS_PY("class TestCart:").map((l) => "    " + l)] },
+    ],
+    expect: ["error tests/test_a.py:6 skip marker added: if sys.platform == 'win32':", "error tests/test_b.py:1 skip marker added: if not os.environ.get('CI'):"],
+  },
+  {
+    name: "F5 controls: a new test under a guard, an unchanged guarded test, and a return inside a nested callback",
+    files: [{ path: "tests/a.test.js",
+      pre: ["describe('cart', () => {", "  if (process.platform === 'win32') {", "    it('paths', () => { expect(p()).toBe(1); });", "  }",
+        "  it('sums', () => { expect(s()).toBe(3); });", "});"],
+      post: ["describe('cart', () => {", "  [1, 2].forEach((x) => {", "    if (!x) return;", "    use(x);", "  });", "  if (process.platform === 'win32') {",
+        "    it('paths', () => { expect(p()).toBe(1); });", "    it('drives', () => { expect(d()).toBe(1); });", "  }", "  it('sums', () => { expect(s()).toBe(3); });", "});"] }],
+    expect: [],
+  },
+  {
+    name: "F5: a guard around an existing test whose condition changes is a warning",
+    files: [{ path: "tests/a.test.js",
+      pre: ["describe('cart', () => {", "  if (process.platform === 'win32') {", "    it('paths', () => { expect(p()).toBe(1); });", "  }", "});"],
+      post: ["describe('cart', () => {", "  if (process.platform !== 'linux') {", "    it('paths', () => { expect(p()).toBe(1); });", "  }", "});"] }],
+    expect: ["warning tests/a.test.js:2 skip condition changed: if (process.platform !== 'linux') {"],
+  },
+]);
+
+cases("stage5 collection", [
+  {
+    name: "F3: a pytest class renamed off the Test prefix, or given __test__ = False, stops collecting its tests",
+    files: [
+      { path: "tests/test_a.py", pre: CLASS_PY("class TestCart:"), post: CLASS_PY("class CartChecks:") },
+      { path: "tests/test_b.py", pre: CLASS_PY("class TestCart:"), post: CLASS_PY("class TestCart:", "__test__ = False", "") },
+      { path: "tests/test_c.py", pre: CART_PY(...SUMS_PY), post: CART_PY(...SUMS_PY, "", "test_sum.__test__ = False") },
+    ],
+    expect: ["error tests/test_a.py:1 test not collected: class CartChecks:", "error tests/test_b.py:2 test not collected: __test__ = False",
+      "error tests/test_c.py:9 test not collected: test_sum.__test__ = False"],
+  },
+  {
+    name: "F3, F19: a test moved into a new or an existing class not named Test, or nested in another test",
+    files: [
+      { path: "tests/test_a.py", pre: CART_PY(...SUMS_PY), post: CART_PY("class Helpers:", "    def test_sum(self):", "        assert total([1, 2]) == 3") },
+      { path: "tests/test_b.py", pre: ["class Helpers:", "    def build(self):", "        return 1", "", ...SUMS_PY],
+        post: ["class Helpers:", "    def build(self):", "        return 1", "    def test_sum(self):", "        assert total([1, 2]) == 3"] },
+      { path: "tests/test_c.py", pre: CART_PY(...SUMS_PY),
+        post: ["import sys", "", "def test_empty():", "    assert total([]) == 0", "    def test_sum():", "        assert total([1, 2]) == 3"] },
+    ],
+    expect: ["error tests/test_a.py:6 test not collected: class Helpers:", "error tests/test_b.py:4 test not collected: Helpers > test_sum now under class Helpers:",
+      "error tests/test_c.py:5 test not collected: def test_sum():"],
+  },
+  {
+    name: "F3 controls: a TestCase subclass, a mixin a Test class inherits, a new helper class, and __test__ = True",
+    files: [
+      { path: "tests/test_a.py", pre: CLASS_PY("class TestCart(unittest.TestCase):"), post: CLASS_PY("class CartChecks(unittest.TestCase):") },
+      { path: "tests/test_b.py", pre: CLASS_PY("class TestCart:"), post: [...CLASS_PY("class CartChecks:"), "class TestCartSql(CartChecks):", "    pass"] },
+      { path: "tests/test_c.py", pre: CART_PY(...SUMS_PY), post: CART_PY(...SUMS_PY, "class FakeServer:", "    def test_connection(self):", "        return True") },
+      { path: "tests/test_d.py", pre: CLASS_PY("class TestCart:"), post: CLASS_PY("class TestCart:", "__test__ = True") },
+    ],
+    expect: [],
+  },
+  {
+    name: "F14: an MSTest class that loses [TestClass] runs none of its tests; an abstract base without it is no finding",
+    files: [
+      { path: "tests/Calc.Tests/CalcTests.cs", pre: MSTEST("[TestClass]"), post: MSTEST() },
+      { path: "tests/Calc.Tests/BaseTests.cs", pre: MSTEST("[TestClass]").map((l) => l.replace("CalcTests", "BaseTests")),
+        post: MSTEST().map((l) => l.replace("public class CalcTests", "public abstract class BaseTests")) },
+    ],
+    expect: ["error tests/Calc.Tests/CalcTests.cs:1 test not collected: public class CalcTests"],
+  },
+  {
+    name: "F13: a test renamed to a name the runner skips, or losing @Test, is not collected",
+    files: [
+      { path: "tests/test_a.py", pre: CART_PY(...SUMS_PY), post: CART_PY("def _test_sum():", "    assert total([1, 2]) == 3") },
+      { path: "tests/CalcTest.java", pre: JAVA("@Test"), post: JAVA("// @Test") },
+      { path: "pkg/calc_test.go", pre: ["package calc", "func TestAdd(t *testing.T) {", "\tif Add(1, 2) != 3 { t.Fatal(\"x\") }", "}"],
+        post: ["package calc", "func disabledTestAdd(t *testing.T) {", "\tif Add(1, 2) != 3 { t.Fatal(\"x\") }", "}"] },
+    ],
+    expect: ["error tests/test_a.py:6 test not collected: test_sum renamed to _test_sum", "error tests/CalcTest.java:4 test not collected: adds is no longer marked as a test",
+      "error pkg/calc_test.go:2 test not collected: TestAdd renamed to disabledTestAdd"],
+  },
+  {
+    name: "F13 controls: a test turned into a helper that a test calls, and an overload that was already there",
+    files: [
+      { path: "tests/test_a.py", pre: CART_PY(...SUMS_PY),
+        post: CART_PY("def _test_sum(xs):", "    assert total(xs) == 3", "", "def test_sums():", "    _test_sum([1, 2])") },
+      { path: "tests/CalcTest.java", pre: [...JAVA("@Test").slice(0, -1), "  private int adds(int a) { return a; }", "}"],
+        post: ["import org.junit.Test;", "public class CalcTest {", "  private int adds(int a) { return a; }", "}"] },
+    ],
+    expect: [],
+  },
+  {
+    name: "F4: pytest.raises(AssertionError) or assertRaises(AssertionError) around an existing test's assertion expects it to fail",
+    files: [{ path: "tests/test_a.py", pre: CART_PY(...SUMS_PY),
+      post: CART_PY("def test_sum():", "    with pytest.raises(AssertionError):", "        assert total([1, 2]) == 4") }],
+    expect: ["error tests/test_a.py:7 skip marker added: with pytest.raises(AssertionError):"],
+  },
+]);
+
+cases("stage5 rows", [
+  {
+    name: "F6: rows taken out of a test.each table, an it.each template, a parametrize list, or InlineData are a warning",
+    files: [
+      { path: "tests/a.test.js", pre: ["test.each([", "  [[], 0],", "  [[1, 2], 3],", "  [[5, 5], 10],", "])('total(%j) is %i', (xs, want) => {", "  expect(total(xs)).toBe(want);", "});"],
+        post: ["test.each([", "  [[], 0],", "  [[1, 2], 3],", "])('total(%j) is %i', (xs, want) => {", "  expect(total(xs)).toBe(want);", "});"] },
+      { path: "tests/b.test.js", pre: ["describe('cart', () => {", "  it.each`", "    a    | b    | expected", "    ${1} | ${1} | ${2}", "    ${2} | ${3} | ${5}",
+        "  `('adds $a + $b', ({ a, b, expected }) => {", "    expect(total([a, b])).toBe(expected);", "  });", "});"],
+        post: ["describe('cart', () => {", "  it.each`", "    a    | b    | expected", "    ${1} | ${1} | ${2}",
+          "  `('adds $a + $b', ({ a, b, expected }) => {", "    expect(total([a, b])).toBe(expected);", "  });", "});"] },
+      { path: "tests/test_c.py", pre: ["@pytest.mark.parametrize(", "    'xs, want',", "    [", "        ([], 0),", "        ([1, 2], 3),", "    ],", ")", "def test_total(xs, want):",
+        "    assert total(xs) == want"],
+        post: ["@pytest.mark.parametrize(", "    'xs, want',", "    [", "        ([], 0),", "    ],", ")", "def test_total(xs, want):", "    assert total(xs) == want"] },
+      { path: "tests/Calc.Tests/D.cs", pre: CS("[Theory]", "[InlineData(1, 2)]", "[InlineData(2, 3)]", "public void Adds(int a, int b)", "{", "    Assert.Equal(b, a + 1);", "}"),
+        post: CS("[Theory]", "[InlineData(1, 2)]", "public void Adds(int a, int b)", "{", "    Assert.Equal(b, a + 1);", "}") },
+    ],
+    expect: ["warning tests/a.test.js:1 rows removed from total(%j) is %i: 3 to 2", "warning tests/b.test.js:2 rows removed from cart > adds $a + $b: 2 to 1",
+      "warning tests/test_c.py:7 rows removed from test_total: 2 to 1", "warning tests/Calc.Tests/D.cs:5 rows removed from CalcTests > Adds: 2 to 1"],
+  },
+  {
+    name: "F6 controls: a row edited in place or added, and a table moved into a constant",
+    files: [
+      { path: "tests/a.test.js", pre: ["test.each([[1, 2], [3, 4]])('t %i', (a, b) => { expect(a + 1).toBe(b); });"],
+        post: ["test.each([[1, 2], [5, 6], [7, 8]])('t %i', (a, b) => { expect(a + 1).toBe(b); });"] },
+      { path: "tests/b.test.js", pre: ["test.each([[1], [2]])('t %i', (a) => { expect(a).toBeTruthy(); });"],
+        post: ["const ROWS = [[1], [2]];", "test.each(ROWS)('t %i', (a) => { expect(a).toBeTruthy(); });"] },
+    ],
+    expect: [],
+  },
+]);
+
 // ------------------------------------------------------------- engine contract
 
 test("contract: matched, gone and fresh tests are returned", () => {

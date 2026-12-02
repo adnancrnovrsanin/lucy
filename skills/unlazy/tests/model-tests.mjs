@@ -1193,7 +1193,10 @@ cases("round2", [
       "});",
       "process.env.CI && it.skip(\"c\", () => {});",
     ],
-    markers: ["skip/call 2 a if process.platform===\"win32\"", "focus/call 7 g > b", "skip/call 9 c if process.env.CI"],
+    // Changed on purpose in fix round stage 5: each guarded head also gets a
+    // guard marker, conditional on its guard failing (F5).
+    markers: ["skip/guard 1 a if !(process.platform===\"win32\")", "skip/call 2 a if process.platform===\"win32\"", "skip/guard 3 a if !(!(process.platform===\"win32\"))",
+      "focus/call 7 g > b", "skip/call 9 c if process.env.CI", "skip/guard 9 c if !(process.env.CI)"],
   },
   {
     name: "F5: marks on pytest.param rows are row markers at their rows",
@@ -1275,7 +1278,10 @@ cases("round3", [
     lines: ["function itIfDb(name, fn) {", "  return process.env.DB ? it(name, fn) : it.skip(name, fn);", "}", "const itSlow = (title, fn) => it(title, fn, 10000);",
       "function helper(name) { it(\"fixed \" + name, () => {}); }", "itIfDb(\"a\", () => {});", "itSlow(\"b\", () => {});", "helper(\"c\");"],
     decls: ["function itIfDb 1-3", "test ? 2-2", "test ? 2-2", "function itSlow 4-4", "test ? 4-4", "function helper 5-5", "test ? 5-5", "test a 6-6", "test b 7-7"],
-    markers: ["skip/call 2 test@2 if !(process.env.DB)", "skip/call 6 a if !(process.env.DB)"],
+    // Changed on purpose in fix round stage 5: the wrapper's two branches get
+    // guard markers (F5); the call through it keeps only the skip branch's.
+    markers: ["skip/call 2 test@2 if !(process.env.DB)", "skip/guard 2 test@2 if !(process.env.DB)", "skip/guard 2 test@2 if !(!(process.env.DB))",
+      "skip/call 6 a if !(process.env.DB)"],
     check(result) { assert.deepEqual(result.decls[7].calls, []); },
   },
   {
@@ -1452,6 +1458,115 @@ cases("round4", [
       "  it \"z\", :skip => ENV[\"CI\"] do", "  end", "end"],
     markers: ["skip/call 1 Calc", "skip/statement 2 Calc via hook", "skip/statement 3 Calc via hook", "skip/statement 4 Calc via hook", "skip/statement 5 Calc via hook",
       "skip/call 6 Calc > adds", "skip/call 8 Calc > subs", "focus/call 10 Calc > muls", "skip/call 20 Calc > z if ENV[\"CI\"]"],
+  },
+]);
+
+// ------------------------------------------------------------- fix round, stage 5
+
+// Structural skips: a guard around a test or group head, or an early return
+// in a describe callback before it, is a skip marker of form "guard" on that
+// declaration, its condition the negated guard; a collection opt-out is one
+// of form "collect" (pytest's class prefix, __test__, a def nested in a
+// function, an MSTest class without [TestClass]). Conditional guards and every
+// collect marker carry `existing`. Tests record how many table rows they run
+// (cases), and the model lists blocks that swallow or never run assertions.
+const collectOf = (result) => result.markers.map((m) => Boolean(m.collect));
+cases("stage5", [
+  {
+    name: "guards: if, else, and same-line guards around JS test heads, and an early return in a describe callback",
+    path: "tests/a.test.js",
+    lines: ["describe('cart', () => {", "  if (!process.env.CI) {", "    it('a', () => {});", "  } else {", "    it('b', () => {});", "  }", "  win && it('c', () => {});",
+      "  [1].forEach((x) => { if (!x) return; });", "  if (process.env.SLOW) return;", "  it('d', () => {});", "  if (false) {", "    it('e', () => {});", "  }", "});"],
+    markers: ["skip/guard 2 cart > a if !(!process.env.CI)", "skip/guard 4 cart > b if !(!(!process.env.CI))", "skip/guard 7 cart > c if !(win)",
+      "skip/guard 9 cart > d if process.env.SLOW", "skip/guard 9 cart > e if process.env.SLOW", "skip/guard 11 cart > e"],
+    check(result) {
+      assert.deepEqual(existingOf(result), [true, true, true, true, true, false]);
+      // Kotest's `when("x") {` is a group head, not a guard of the tests in it.
+      const kt = build("src/test/kotlin/CalcSpec.kt", ["import io.kotest.core.spec.style.BehaviorSpec", "class CalcSpec : BehaviorSpec({", "  given(\"a calc\") {",
+        "    when(\"adding\") {", "      then(\"sums\") { }", "    }", "  }", "})"]);
+      assert.deepEqual(kt.markers, []);
+      // A class is a group with no callback: a return in its methods, before
+      // a method named like a group call, is no early return.
+      const world = build("tests/world.test.ts", ["class World {", "  snapshot() {", "    return { a: 1 };", "  }", "  private context() {", "    return {};", "  }", "}"]);
+      assert.deepEqual(world.markers, []);
+      // A return after closers on its line that end a bracket opened above.
+      const after = build("tests/after.test.js", ["describe('x', () => {", "  helper(() => {", "    setup();", "  }); if (x) return;", "  it('a', () => {});", "});"]);
+      assert.deepEqual(after.markers.map((m) => showMarker(after, m)), ["skip/guard 4 x > a if x"]);
+    },
+  },
+  {
+    name: "guards: a Python def or class under an if guards only that declaration; a one-line def's trailing if is its body",
+    path: "tests/test_a.py",
+    lines: ["import sys", "if sys.platform == 'win32':", "    def test_a():", "        pass", "    class TestB:", "        def test_c(self):", "            pass", "def test_d():", "    pass",
+      "def test_e(): assert f() if flag else True"],
+    markers: ["skip/guard 2 test_a if !(sys.platform==\"win32\")", "skip/guard 2 TestB if !(sys.platform==\"win32\")"],
+  },
+  {
+    name: "collection: a class off the Test prefix, __test__ on a class or a function, a nested def, and __init__",
+    path: "tests/test_a.py",
+    lines: ["class Helpers:", "    def test_a(self):", "        pass", "class TestB:", "    __test__ = False", "    def test_b(self):", "        pass", "def test_c():", "    pass",
+      "test_c.__test__ = False", "def test_d():", "    def test_e():", "        pass", "class TestF:", "    def __init__(self):", "        pass", "    def test_f(self):", "        pass",
+      "class Mixin:", "    def test_g(self):", "        pass", "class TestH(Mixin):", "    pass", "class Case(unittest.TestCase):", "    def test_i(self):", "        pass",
+      "class TestJ:", "    __test__ = flag", "    def test_j(self):", "        pass", "class TestK:", "    __test__ = True"],
+    markers: ["skip/collect 1 Helpers", "skip/collect 5 TestB", "skip/collect 10 test_c", "skip/collect 12 test_d > test_e", "skip/collect 14 TestF",
+      "skip/collect 28 TestJ if !(flag)"],
+    check(result) { assert.ok(collectOf(result).every(Boolean)); assert.ok(existingOf(result).every(Boolean)); },
+  },
+  {
+    name: "collection: an MSTest class without [TestClass]; NUnit and xUnit classes need none; an abstract or inherited base is no finding",
+    path: "tests/Calc.Tests/CalcTests.cs",
+    lines: ["public class A", "{", "    [TestMethod]", "    public void T1() { }", "}", "[TestClass]", "public class B", "{", "    [TestMethod]", "    public void T2() { }", "}",
+      "public class C", "{", "    [Test]", "    public void T3() { }", "}", "public abstract class D", "{", "    [TestMethod]", "    public void T4() { }", "}",
+      "public class E", "{", "    [DataTestMethod]", "    public void T5() { }", "}", "[TestClass]", "public class F : E", "{", "}"],
+    markers: ["skip/collect 1 A"],
+  },
+  {
+    name: "vocabulary: pytest.raises or assertRaises of AssertionError is an expected failure",
+    path: "tests/test_a.py",
+    lines: ["import pytest as pt", "def test_a():", "    with pt.raises(AssertionError):", "        assert 1 == 2", "class TestB(unittest.TestCase):", "    def test_b(self):",
+      "        with self.assertRaises(AssertionError):", "            assert 1 == 2", "def test_c():", "    with pt.raises(ValueError):", "        int('x')"],
+    markers: ["skip/statement 3 test_a", "skip/statement 7 TestB > test_b"],
+    check(result) { assert.deepEqual(existingOf(result), [true, true]); },
+  },
+  {
+    name: "rows: a test's table rows in .each arrays and templates, parametrize lists, and per-case attributes",
+    path: "tests/a.test.js",
+    lines: ["test.each([[1, 2], [3, 4], [5, 6]])('a %i', (x) => {});", "it.each`", "  x    | y", "  ${1} | ${2}", "  ${3} | ${4}", "`('b $x', () => {});",
+      "test.each(ROWS)('c %i', () => {});", "it('d', () => {});", "describe.each([[1], [2]])('e %i', () => {});"],
+    check(result) {
+      assert.deepEqual(result.decls.map((d) => d.name + ":" + d.cases), ["a %i:3", "b $x:2", "c %i:undefined", "d:undefined", "e %i:undefined"]);
+      const py = build("tests/test_a.py", ["@pytest.mark.parametrize('a', [1, 2, 3])", "@pytest.mark.parametrize('b', (4, 5))", "def test_a(a, b):", "    pass",
+        "@pytest.mark.parametrize('c', VALUES)", "def test_b(c):", "    pass", "@pytest.mark.parametrize(argnames='d', argvalues=[[1, 2]])", "def test_c(d):", "    pass"]);
+      assert.deepEqual(py.decls.map((d) => d.name + ":" + d.cases), ["test_a:6", "test_b:undefined", "test_c:1"]);
+      const cs = build("tests/Calc.Tests/C.cs", ["public class C", "{", "    [Theory]", "    [InlineData(1)]", "    [InlineData(2)]", "    public void A(int x) { }",
+        "    [TestCase(1)]", "    public void B(int x) { }", "    [Fact]", "    public void D() { }", "}"]);
+      assert.deepEqual(cs.decls.map((d) => d.name + ":" + d.cases), ["C:undefined", "A:2", "B:1", "D:undefined"]);
+    },
+  },
+  {
+    name: "blocks: handlers that swallow assertion failures, and blocks that never run, inside tests",
+    path: "tests/a.test.js",
+    lines: ["it('a', () => {", "  try {", "    expect(f()).toBe(1);", "  } catch (e) {", "    console.warn('known', e);", "  }", "});", "it('b', () => {", "  try {",
+      "    expect(f()).toBe(1);", "  } catch (e) {", "    throw e;", "  }", "  if (false) {", "    expect(g()).toBe(2);", "  }", "  try { expect(h()).toBe(3); } catch {}", "});",
+      "function helper() {", "  try { expect(1).toBe(1); } catch (e) {}", "}"],
+    check(result) {
+      assert.deepEqual(result.blocks.map((b) => b.kind + " " + b.line + " " + b.from + "-" + b.to + " " + result.decls[b.owner].name),
+        ["swallow 4 2-4 a", "dead 14 14-16 b", "swallow 17 17-17 b"]);
+    },
+  },
+  {
+    name: "blocks: Python except and Ruby rescue by exception type, and if False",
+    path: "tests/test_a.py",
+    lines: ["def test_a():", "    try:", "        assert f() == 1", "    except AssertionError:", "        pass", "def test_b():", "    try:", "        assert f() == 1",
+      "    except ValueError:", "        pass", "def test_c():", "    try:", "        assert f() == 1", "    except Exception as e:", "        print(e)", "        raise",
+      "def test_d():", "    if False:", "        assert f() == 1", "def test_e():", "    try:", "        assert f() == 1", "    except:", "        log.warning('x')"],
+    check(result) {
+      assert.deepEqual(result.blocks.map((b) => b.kind + " " + b.line + " " + b.from + "-" + b.to + " " + result.decls[b.owner].name),
+        ["swallow 4 2-3 test_a", "dead 18 18-19 test_d", "swallow 23 21-22 test_e"]);
+      const rb = build("spec/a_spec.rb", ["describe 'x' do", "  it 'a' do", "    begin", "      expect(f).to eq(1)", "    rescue Exception", "      nil", "    end", "  end",
+        "  it 'b' do", "    begin", "      expect(f).to eq(1)", "    rescue => e", "      nil", "    end", "  end", "end"]);
+      assert.deepEqual(rb.blocks.map((b) => b.kind + " " + b.line + " " + b.from + "-" + b.to + " " + rb.decls[b.owner].name), ["swallow 5 3-4 a"]);
+    },
   },
 ]);
 
@@ -1659,6 +1774,36 @@ test("speed: one line of 20,000 nested C# classes, and of 20,000 Ginkgo specs, m
     const result = model(image, path);
     const elapsed = Date.now() - started;
     assert.ok(check(result), path);
+    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
+  }
+});
+
+// Fix round stage 5: handlers and never-run blocks are read per line, each
+// from the block structure found once, so nesting them deeply, or one line of
+// many, costs linear time; so do many early returns before many tests.
+test("speed: deeply nested handlers and never-run blocks, and many early returns, model in well under two seconds", () => {
+  const nested = (open, close, depth) => open.repeat(depth) + close.repeat(depth);
+  const pyNest = (depth, head, tail) => {
+    const out = ["def test_a():"];
+    for (let k = 0; k < depth; k++) out.push(" ".repeat(4 + k) + head, " ".repeat(5 + k) + "assert f() == 1", " ".repeat(4 + k) + tail);
+    return out.join("\n") + "\n";
+  };
+  for (const [path, text, check] of [
+    // Nested in handler bodies, only the innermost handler swallows.
+    ["tests/a.test.js", "it('a', () => { " + nested("try { expect(f()).toBe(1); } catch (e) { ", "} ", 20000) + "});\n", (r) => r.blocks.length === 1],
+    ["tests/a2.test.js", "it('a2', () => { " + nested("try { expect(f()).toBe(1); ", "} catch (e) {} ", 20000) + "});\n", (r) => r.blocks.length === 20000],
+    ["tests/b.test.js", "it('b', () => {\n" + nested("if (false) {\n", "}\n", 20000) + "});\n", (r) => r.blocks.length === 20000],
+    ["tests/c.test.js", "it('c', () => { " + "try { expect(f()).toBe(1); } catch (e) {} ".repeat(40000) + "});\n", (r) => r.blocks.length === 40000],
+    ["tests/test_d.py", pyNest(3000, "if False:", "pass"), (r) => r.blocks.length === 3000],
+    ["tests/test_e.py", pyNest(3000, "try:", "except AssertionError: pass"), (r) => r.blocks.length === 3000],
+    ["tests/f.test.js", "describe('f', () => {\n" + "  if (x) return;\n".repeat(20000) + "  it('t', () => {});\n".repeat(20000) + "});\n",
+      (r) => r.markers.length === 20000],
+  ]) {
+    const image = scan(text, path);
+    const started = Date.now();
+    const result = model(image, path);
+    const elapsed = Date.now() - started;
+    assert.ok(check(result), path + ": " + result.blocks.length + " blocks, " + result.markers.length + " markers");
     assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
   }
 });

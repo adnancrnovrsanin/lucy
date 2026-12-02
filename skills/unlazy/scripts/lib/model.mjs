@@ -11,7 +11,8 @@
 //            name ("TestCart > test_empty"), null for a nameless declaration.
 //            calls (tests and hooks) lists the names of this image's helper
 //            functions that the body mentions or, for tests and groups,
-//            that pytest's usefixtures requests.
+//            that pytest's usefixtures requests. cases, on a test whose
+//            tables are literals, is how many rows they run.
 //   moduleCalls: the helper functions a module-level pytestmark requests.
 //   markers: { kind, form, line, owner, via, conditional, condition, text, key }.
 //            kind is "skip", "focus", or "todo". form is "call", "annotation",
@@ -29,8 +30,14 @@
 //            existing is true for a gate or an expected failure (a Rust
 //            #[cfg] or #[should_panic], a C# #if region, a PHPUnit
 //            requirement, JUnit's expected exception): it counts only as a
-//            rise in an existing test's status, never as a new marker.
+//            rise in an existing test's status, never as a new marker; so
+//            do a guard or early return around a head (form "guard") and a
+//            collection opt-out (form "collect", which also carries
+//            collect: true).
 //   rows:    the code, read as bare, of the unmarked rows beside row markers.
+//   blocks:  { kind, line, from, to, owner, text }: a handler that
+//            swallows assertion failures ("swallow") or an if block that never
+//            runs ("dead") inside test `owner`, covering lines [from, to].
 //   constraints: Go build constraints other than ignore, as { line, text }.
 //   bindings: module-level bindings, name to a digest of their code.
 //
@@ -246,6 +253,9 @@ const STATEMENTS = [
   { langs: "python", re: /(?<![\w.])raise\s+(?:unittest\.)?SkipTest\b/g, kind: "skip" },
   { langs: "python", re: /(?<![\w.])pytest\.importorskip\(/g, kind: "skip", whole: true },
   { langs: "python", re: /(?<![\w.])pytest\.mark\.(?:skip|skipif|xfail)\b/g, kind: "skip", pyMark: true },
+  // Expecting an assertion error inverts the assertions inside: an expected
+  // failure, as JUnit's assertThrows(AssertionError.class) is.
+  { langs: "python", re: /(?<![\w.])(?:pytest\.raises|(?:self|cls)\.assertRaises)\(\s*(?:\w+\.)*AssertionError\b/g, kind: "skip", existing: true },
   { langs: "go", re: /(?<![\w$])(?:[A-Za-z_]\w*\.T\(\)|t|b|tb)\.Skip(?:f|Now)?\(/g, kind: "skip" },
   { langs: "go", re: /(?<![\w$.])(?:ginkgo\.)?Skip\(/g, kind: "skip", ginkgo: true },
   { langs: "java kotlin groovy scala", re: /(?<![\w$.])(?:(?:[A-Za-z_]\w*\.)*(?:Assumptions|Assume)\.)?assume(True|False|That|NotNull|NoException)?\s*\(/g, kind: "skip", assume: true },
@@ -269,6 +279,28 @@ const DATA_LANGS = new Set(["js", "go", "ruby", "coffee", null]);
 // directly or nested in other literals, is data the test compares, not options.
 const ASSERT_CALLEE = /^(?:expect\w*|assert\w*|Assert\w*|to[A-Z]\w*|\w*[Ee]qual\w*|eql?|same\w*|\w*[Mm]atch\w*|include|have_attributes|\w*[Cc]alledWith\w*|Contains|ElementsMatch|Subset)$/;
 const GO_IGNORE = /^\s*\/\/(?:go:build|\s*\+build)\s+ignore\b/;
+// Table rows: attributes that each add one case, and JUnit sources whose
+// array argument lists the cases.
+const PER_CASE = new Set(["InlineData", "TestCase", "DataRow", "test_case", "case"]);
+const JVM_SOURCES = new Set(["ValueSource", "CsvSource"]);
+// Handlers that catch an assertion failure, by language, read from the
+// caught type's text; JS catches everything, and a bare C# catch does too.
+// Ruby's assertion errors are Exceptions, not StandardErrors, so a bare
+// rescue (and `rescue nil`) lets them through.
+const CATCHES = {
+  java: /(?<![\w$])(?:Throwable|Error|AssertionError|AssertionFailedError|ComparisonFailure|MultipleFailuresError)\b/,
+  csharp: /^\s*$|(?<![\w$])(?:Exception|XunitException|AssertionException|AssertFailedException|UnitTestAssertException|ResultStateException)\b/,
+  php: /(?<![\w$])(?:Throwable|Exception|AssertionFailedError|ExpectationFailedException)\b/,
+  python: /^\s*$|(?<![\w.])(?:\w+\.)*(?:Exception|BaseException|AssertionError)\b/,
+  ruby: /(?<![\w:])(?:\w+::)*(?:Exception|Assertion|ExpectationNotMetError|AssertionFailedError)\b/,
+};
+CATCHES.kotlin = CATCHES.groovy = CATCHES.scala = CATCHES.java;
+// A handler body that swallows: nothing, pass, nil, a log or print call, or
+// a jump out of the test (return, continue, break, next).
+// A handler body longer than this is not read as swallowing: a swallowing
+// body is a line or two, and the cap keeps nested handlers linear.
+const SWALLOW_LIMIT = 2000;
+const SWALLOW_STATEMENT = /^(?:|pass|\.\.\.|nil|null|None|continue|break|next|return\b.*|(?:console|logger|log|logging|LOG|LOGGER|Log|warnings|System\.(?:out|err)|Console|Debug|Trace|Rails\.logger|fmt)\b[\w.]*\s*\(.*\)|\w+\.printStackTrace\s*\(\s*\)|(?:print|println|printf|puts|p|pp|warn|echo|error_log|var_dump|NSLog|debugPrint)\b.*)$/s;
 const KIND_OF = { skip: "skip", only: "focus", todo: "todo" };
 
 const BRACKET_ONLY = /^[\s{}()[\];,]*(?:(?:end|fi|done|esac)\b[\s{}()[\];,.]*)*$/;
@@ -465,6 +497,11 @@ class Image {
     return out;
   }
 
+  // How many elements the literal at `open` lists, a trailing comma aside.
+  elements(open) {
+    return this.args(open).filter((r) => r[1] > r[0]).length;
+  }
+
   trim(a, b) {
     let x = a;
     let y = b;
@@ -593,6 +630,7 @@ class Model {
       for (const index of added) {
         const d = this.decls[index];
         if (this.gates(index)) {
+          this.headGuard(index, n);
           for (const region of regions) {
             // A region whose code never compiles (#if false) skips the test
             // for good; another one skips it where its condition fails.
@@ -621,6 +659,9 @@ class Model {
     }
     if (run) { run.target = -1; this.annotationMarkers(run, img.N); }
     for (const index of stack) this.decls[index].end = this.lastInside(this.decls[index], img.N);
+    this.earlyReturns();
+    this.collection();
+    this.blocks = this.findBlocks();
     this.statementMarkers();
     this.dataMarkers();
     this.qualify();
@@ -1073,7 +1114,7 @@ class Model {
     return {
       kind: alias.kind, name: img.stringAt(args[0][0]), at, n, bodyOpen: open, bodyClose: close,
       open: this.opensPast(n, at) || close < 0 || img.lineOf(close) > n,
-      markers: alias.markers.map((mk, k) => ({ kind: mk.kind, condition: mk.condition, dup: k })),
+      markers: alias.markers.map((mk, k) => ({ kind: mk.kind, condition: mk.condition, dup: k, existing: mk.existing })),
       ctx: alias.kind === "test" ? this.callbackContext(args, close) : null,
     };
   }
@@ -1107,12 +1148,14 @@ class Model {
       return param.get(f);
     };
     const kinds = new Map();
+    const registrations = new Map();
     for (let t = 0; t < decls.length; t++) {
       const d = decls[t];
       const f = within[t];
       if ((d.kind !== "test" && d.kind !== "group") || !d.titleArg || f < 0 || firstParam(f) !== d.titleArg) continue;
       if (!kinds.has(f)) kinds.set(f, new Set());
       kinds.get(f).add(d.kind);
+      registrations.set(f, (registrations.get(f) || 0) + 1);
     }
     const found = new Map();
     for (const [f, set] of kinds) if (set.size === 1) found.set(f, { kind: [...set][0], markers: [] });
@@ -1120,7 +1163,11 @@ class Model {
     for (const mk of this.markers) {
       if (mk.row || typeof mk.owner !== "number") continue;
       const f = decls[mk.owner].kind === "function" ? mk.owner : within[mk.owner];
-      if (found.has(f)) found.get(f).markers.push({ kind: mk.kind, condition: mk.condition });
+      // Guards around a wrapper's one registration make its calls
+      // conditional; around several (`DB ? it(n, f) : it.skip(n, f)`) they
+      // pick a branch, whose call markers already carry them.
+      if (mk.form === "guard" && registrations.get(f) > 1) continue;
+      if (found.has(f)) found.get(f).markers.push({ kind: mk.kind, condition: mk.condition, existing: mk.existing });
     }
     return [...found].map(([f, alias]) => [decls[f].name, alias]);
   }
@@ -1188,7 +1235,9 @@ class Model {
     let open;
     let curried = false;
     const calls = [];
+    let template = -1;
     if (img.flat.startsWith("\"\"", i)) {
+      template = i;
       i += 2;
       for (;;) {
         i = img.skipSpace(i);
@@ -1286,11 +1335,26 @@ class Model {
     const bareTodo = js || (lang === "php" && (core === "it" || core === "test"));
     if (bareTodo && kind === "test" && !curried && args.length === 1 && firstIsString && !markers.length) markers.push({ kind: "todo" });
     const ident = markers.find((mk) => mk.pendingIdent);
+    // A .each or .for table's rows: an array literal's elements, or a tagged
+    // template's lines that hold a ${} value (its first line is the header).
+    let cases;
+    const each = chain.findIndex((member) => member === "each" || member === "for");
+    if (kind === "test" && each >= 0 && curried) {
+      if (template >= 0) {
+        cases = 0;
+        for (let k = img.lineOf(template); k <= img.lineOf(calls[0]); k++) if ((img.raw[k] || "").includes("${")) cases++;
+      } else {
+        const consumed = chain.slice(0, each).filter((member) => member === "skipIf" || member === "runIf" || member === "each" || member === "for").length;
+        const tableArgs = calls[consumed] !== undefined && calls[consumed] !== last ? img.args(calls[consumed]) : [];
+        const table = tableArgs.length === 1 ? tableArgs[0] : null;
+        if (table && img.flat[table[0]] === "[" && img.partner[table[0]] + 1 === table[1]) cases = img.elements(table[0]);
+      }
+    }
     const head = {
       kind, name, at, n, bodyOpen: last, bodyClose: close, open: this.opensPast(n, at) || close < 0 || img.lineOf(close) > n,
       markers: markers.filter((mk) => !mk.pendingIdent), optionIdent: ident ? ident.pendingIdent : null,
       titleArg: !firstIsString && /^[A-Za-z_$][\w$]*$/.test(first) ? first : null,
-      ctx: js && kind === "test" ? this.callbackContext(args, close) : null,
+      ctx: js && kind === "test" ? this.callbackContext(args, close) : null, cases,
     };
     return head;
   }
@@ -1519,6 +1583,14 @@ class Model {
       parent, bodyOpen: head.bodyOpen, bodyClose: head.bodyClose, open: head.open, params: head.params === undefined ? -1 : head.params,
       receiver: head.receiver || null, titleArg: head.titleArg || null, ctx: head.ctx || null,
     };
+    // How many table rows the test runs, when its tables are literals.
+    const cases = kind === "test" ? (head.cases !== undefined ? head.cases : this.rowCount(items)) : undefined;
+    if (cases !== undefined) decl.cases = cases;
+    // MSTest runs a [TestMethod] only in a class marked [TestClass].
+    if (lang === "csharp" && items.length) {
+      if (kind === "test" && items.some((item) => item.name === "TestMethod" || item.name === "DataTestMethod")) decl.mstest = true;
+      if (kind === "group" && items.some((item) => /TestClass$/.test(item.name))) decl.testClass = true;
+    }
     this.decls.push(decl);
     if (!this.headsOn.has(n)) this.headsOn.set(n, []);
     this.headsOn.get(n).push(index);
@@ -1527,6 +1599,41 @@ class Model {
       this.optionIdents.get(head.optionIdent).push(index);
     }
     return index;
+  }
+
+  // How many cases a test's literal tables give, the product over its
+  // tables: a pytest parametrize list, a JUnit source array, or a run of
+  // per-case attributes ([InlineData], [TestCase], [DataRow], #[case],
+  // #[test_case]). Undefined when the test has none, or when a parametrize
+  // table is read from a name.
+  rowCount(items) {
+    if (!items.length) return undefined;
+    const { img } = this;
+    let product = 1;
+    let found = false;
+    const perCase = new Map();
+    for (const item of items) {
+      if (PER_CASE.has(item.name)) { perCase.set(item.name, (perCase.get(item.name) || 0) + 1); found = true; continue; }
+      if (item.args === null || item.args === undefined) continue;
+      if (item.name === "parametrize" && this.lang === "python") {
+        const args = img.args(item.args);
+        const keyword = args.find((r) => /^argvalues\s*=/.test(img.slice(r)));
+        let values = keyword ? [keyword[0] + /^argvalues\s*=\s*/.exec(img.slice(keyword))[0].length, keyword[1]] : args[1];
+        if (!keyword && values && /^\w+\s*=/.test(img.slice(values))) values = undefined;
+        if (!values) continue;
+        const open = values[0];
+        if ((img.flat[open] !== "[" && img.flat[open] !== "(") || img.partner[open] + 1 !== values[1]) return undefined;
+        product *= img.elements(open);
+        found = true;
+      } else if (JVM_SOURCES.has(item.name)) {
+        const close = img.closeOf(item.args);
+        const brace = img.flat.indexOf("{", item.args);
+        if (brace >= 0 && brace < close) product *= img.elements(brace);
+        found = true;
+      }
+    }
+    for (const count of perCase.values()) product *= count;
+    return found ? product : undefined;
   }
 
   // PHPUnit's @requires in the doc comment above a test or a class head: the
@@ -1594,7 +1701,375 @@ class Model {
       kind: marker.kind, form: marker.form, line, owner: marker.owner === undefined ? null : marker.owner, via: marker.via || null,
       condition: marker.condition === undefined ? null : marker.condition, at, target: marker.target === undefined ? -1 : marker.target,
       row: Boolean(marker.row), dup: marker.dup === undefined ? null : marker.dup, existing: Boolean(marker.existing),
+      collect: Boolean(marker.collect),
     });
+  }
+
+  // -------------------------------------------------------- structural skips
+
+  // A test or group head under a guard within its parent (`if (!CI) {
+  // it(...) }`, a Python def under an if, `win && it(...)`) is registered
+  // only where the guard holds: a skip marker of form "guard", conditional on
+  // the guard failing, at the innermost guard line. A guard that never holds
+  // (`if (false) {`) skips for good; one that always holds, such as Kotest's
+  // `when("adding") {` read as a guard on a string, is none.
+  headGuard(index, n) {
+    const d = this.decls[index];
+    const stopLine = d.parent >= 0 ? this.decls[d.parent].line : -1;
+    const entries = stopLine >= n ? EMPTY : this.lineGuards(n, stopLine);
+    const same = this.sameLineGuards(n, d.at, false);
+    if (!entries.length && !same.length) return;
+    const guard = joinAll([...entries.map((entry) => entry.cond), ...same]);
+    if (guard === null) return;
+    const skip = negate(guard);
+    const strength = classifyCondition(skip);
+    const line = same.length ? n : entries[entries.length - 1].line;
+    this.addMarker({ kind: "skip", form: "guard", line, owner: index, condition: skip, existing: strength === "conditional", at: d.at });
+  }
+
+  // A return directly in a JS group's callback, or in an if or else block
+  // there, stops the callback before it registers the tests and groups after
+  // it: each of them gets a skip marker of form "guard" at the last such
+  // return before it, conditional on any of those returns' guards. A return
+  // in a nested function or callback is not one.
+  earlyReturns() {
+    const { img } = this;
+    if ((this.lang !== "js" && this.lang !== null) || !/(?<![\w$.])return\b/.test(img.flat)) return;
+    const byGroup = new Map();
+    const re = /(?<![\w$.])return\b/g;
+    for (let n = 0; n < img.N; n++) {
+      const code = img.lines[n].code;
+      if (img.lines[n].column < 0 || !code.includes("return")) continue;
+      // The innermost open bracket at each return, from one scan of the line.
+      const at = [];
+      re.lastIndex = 0;
+      for (let m = re.exec(code); m; m = re.exec(code)) at.push(m.index);
+      if (!at.length) continue;
+      const inner = [];
+      const stack = [];
+      let base = img.openAt[n]; // the innermost bracket open before the line
+      let k = 0;
+      for (let i = 0; i <= code.length && k < at.length; i++) {
+        if (i === at[k]) { inner.push(stack.length ? img.starts[n] + stack[stack.length - 1] : base); k++; }
+        const c = code[i];
+        if (c === "(" || c === "[" || c === "{") stack.push(i);
+        else if (c === ")" || c === "]" || c === "}") {
+          if (stack.length) stack.pop();
+          else if (base >= 0) base = this.outerBracket(base);
+        }
+      }
+      at.forEach((col, j) => {
+        const offset = img.starts[n] + col;
+        const g = this.containerAt(n, offset);
+        // Only a group made by a call (describe(..., () => { })) has a
+        // callback to return from; a class's methods are no such callback.
+        if (g < 0 || this.decls[g].kind !== "group" || img.flat[this.decls[g].bodyOpen] !== "(" || !this.directlyIn(inner[j], g)) return;
+        const guard = joinAll(this.guards(n, offset, g));
+        const strength = guard === null ? "always" : classifyCondition(guard);
+        if (strength === "never") return;
+        if (!byGroup.has(g)) byGroup.set(g, []);
+        byGroup.get(g).push({ line: n, at: offset, cond: strength === "always" ? null : guard });
+      });
+    }
+    if (!byGroup.size) return;
+    const children = new Map();
+    this.decls.forEach((d, i) => {
+      if (byGroup.has(d.parent) && (d.kind === "test" || d.kind === "group")) {
+        if (!children.has(d.parent)) children.set(d.parent, []);
+        children.get(d.parent).push(i);
+      }
+    });
+    for (const [g, returns] of byGroup) {
+      let r = 0;
+      let combined = null;
+      let always = false;
+      for (const i of children.get(g) || EMPTY) {
+        const d = this.decls[i];
+        for (; r < returns.length && returns[r].at < d.at; r++) {
+          const { cond } = returns[r];
+          if (cond === null) { always = true; continue; }
+          combined = combined === null ? cond : combined + "||" + cond;
+          if (combined.length > LINE_KEY) combined = "#" + createHash("sha1").update(combined).digest("hex").slice(0, 16);
+        }
+        if (!r) continue;
+        const last = returns[r - 1];
+        this.addMarker({ kind: "skip", form: "guard", line: last.line, owner: i, condition: always ? null : combined, existing: !always, at: last.at });
+      }
+    }
+  }
+
+  // Whether the bracket `b` enclosing a return is group g's callback body, or
+  // an if or else block nested only in such blocks inside it.
+  directlyIn(b, g) {
+    const { img } = this;
+    const call = this.decls[g].bodyOpen;
+    for (let step = 0; step < 64 && b >= 0; step++) {
+      if (img.flat[b] !== "{") return false;
+      const outer = this.outerBracket(b);
+      if (outer === call) return true;
+      if (!this.branchBefore(b)) return false;
+      b = outer;
+    }
+    return false;
+  }
+
+  // Blocks inside a test that keep an assertion from failing it: a handler
+  // that catches assertion failures and swallows them (a body of nothing,
+  // pass, a log or print call, or a jump out), and an if or unless block
+  // whose condition never holds. Each is { kind: "swallow" | "dead", line,
+  // from, to, owner }: the handler's or the if's line, the lines [from, to]
+  // it covers (the try block, or the if block), and the test it is in.
+  // test-integrity.mjs counts the assertions those lines hold.
+  findBlocks() {
+    const { img, lang } = this;
+    const brace = lang === "js" || lang === null || lang === "csharp" || lang === "php" || Boolean(CATCHES[lang] && lang !== "python" && lang !== "ruby");
+    if (!brace && lang !== "python" && lang !== "ruby") return EMPTY;
+    const out = [];
+    const testAt = (n, at) => {
+      let k = this.containerAt(n, at);
+      while (k >= 0 && this.decls[k].kind !== "test") k = this.decls[k].parent;
+      return k;
+    };
+    const handler = brace ? /(?<![\w$.])catch\b/g : lang === "python" ? /^except\b/ : /^rescue\b(?!\s*nil\s*$)/;
+    for (let n = 0; n < img.N; n++) {
+      const line = img.lines[n];
+      if (line.column < 0) continue;
+      const code = line.code;
+      if (/\b(?:if|unless)\b/.test(code)) {
+        const block = this.deadBlock(n);
+        if (block) {
+          const owner = testAt(n, img.starts[n] + line.column);
+          if (owner >= 0) out.push({ kind: "dead", line: n, from: block[0], to: block[1], owner });
+        }
+      }
+      if (!/\b(?:catch|except|rescue)\b/.test(code)) continue;
+      if (brace) {
+        handler.lastIndex = 0;
+        for (let m = handler.exec(code); m; m = handler.exec(code)) {
+          const at = img.starts[n] + m.index;
+          const span = this.braceHandler(at);
+          if (!span) continue;
+          const owner = testAt(n, at);
+          if (owner >= 0) out.push({ kind: "swallow", line: n, from: span[0], to: span[1], owner });
+        }
+      } else if (handler.test(code.trim())) {
+        const span = this.indentHandler(n);
+        if (!span) continue;
+        const owner = testAt(n, img.starts[n] + line.column);
+        if (owner >= 0) out.push({ kind: "swallow", line: n, from: span[0], to: span[1], owner });
+      }
+    }
+    return out;
+  }
+
+  // The try block's lines [from, to] of a brace-language catch at `at` that
+  // catches assertion failures and swallows them, or null.
+  braceHandler(at) {
+    const { img, lang } = this;
+    const f = img.flat;
+    const back = (i) => { let j = i; while (j >= 0 && /\s/.test(f[j])) j--; return j; };
+    // Walk back over earlier catch blocks to the try block.
+    let close = back(at - 1);
+    let tryOpen = -1;
+    for (let step = 0; step < 16 && close >= 0 && f[close] === "}"; step++) {
+      const open = img.partner[close];
+      if (open < 0) return null;
+      let j = back(open - 1);
+      if (f[j] === ")" && img.partner[j] >= 0) j = back(img.partner[j] - 1);
+      if (/(?<![\w$.])try$/.test(f.slice(Math.max(0, j - 3), j + 1))) { tryOpen = open; break; }
+      if (!/(?<![\w$.])catch$/.test(f.slice(Math.max(0, j - 5), j + 1))) return null;
+      close = back(j - 5);
+    }
+    if (tryOpen < 0) return null;
+    let k = img.skipSpace(at + 5);
+    let types = "";
+    if (f[k] === "(") {
+      if (img.partner[k] < 0) return null;
+      types = f.slice(k + 1, img.partner[k]);
+      k = img.skipSpace(img.partner[k] + 1);
+    }
+    if (f[k] !== "{" || img.partner[k] < 0) return null;
+    const caught = CATCHES[lang];
+    if (caught && !caught.test(types)) return null;
+    if (img.partner[k] - k > SWALLOW_LIMIT || !this.swallows(f.slice(k + 1, img.partner[k]))) return null;
+    return [img.lineOf(tryOpen), img.lineOf(img.partner[tryOpen])];
+  }
+
+  // For indentation languages, found once per image: prev[k], the nearest
+  // code line above k at or left of its column, and end[k], the last code
+  // line of the block that k heads (k itself when nothing deeper follows).
+  indentIndex() {
+    if (this.indentCache) return this.indentCache;
+    const { img } = this;
+    const prev = new Int32Array(img.N).fill(-1);
+    const end = new Int32Array(img.N).fill(-1);
+    const stack = [];
+    let last = -1;
+    const top = () => stack[stack.length - 1];
+    for (let k = 0; k < img.N; k++) {
+      const column = img.lines[k].column;
+      if (column < 0) continue;
+      while (stack.length && img.lines[top()].column > column) end[stack.pop()] = last;
+      if (stack.length && img.lines[top()].column === column) { prev[k] = top(); end[stack.pop()] = last; }
+      else if (stack.length) prev[k] = top();
+      stack.push(k);
+      last = k;
+    }
+    while (stack.length) end[stack.pop()] = last;
+    this.indentCache = { prev, end };
+    return this.indentCache;
+  }
+
+  // The try lines [from, to] of a Python except or Ruby rescue on line n that
+  // catches assertion failures and swallows them, or null. The try block is
+  // the lines between the try (Python), the begin or block head at the
+  // handler's column (Ruby), and the first handler.
+  indentHandler(n) {
+    const { img, lang } = this;
+    const col = img.lines[n].column;
+    const text = img.lines[n].code.trim();
+    const keyword = lang === "python" ? "except" : "rescue";
+    let rest = text.slice(keyword.length);
+    let body = null;
+    if (lang === "python") {
+      let depth = 0;
+      let colon = -1;
+      for (let i = 0; i < rest.length; i++) {
+        const c = rest[i];
+        if (c === "(" || c === "[" || c === "{") depth++;
+        else if (c === ")" || c === "]" || c === "}") depth--;
+        else if (c === ":" && depth === 0) { colon = i; break; }
+      }
+      if (colon < 0) return null;
+      const after = rest.slice(colon + 1).trim();
+      rest = rest.slice(0, colon).replace(/\s+as\s+\w+\s*$/, "");
+      if (after) body = after;
+    } else {
+      rest = rest.replace(/=>.*$/, "").replace(/\bthen\b.*$/, "");
+    }
+    if (!CATCHES[lang].test(rest)) return null;
+    const { prev, end } = this.indentIndex();
+    if (body === null) {
+      if (img.starts[end[n] + 1] - img.starts[n + 1] > SWALLOW_LIMIT) return null;
+      body = img.flat.slice(img.starts[n + 1], img.lineEnd(end[n]));
+    }
+    if (body.length > SWALLOW_LIMIT || !this.swallows(body)) return null;
+    let first = n;
+    for (let k = prev[n]; k >= 0; k = prev[k]) {
+      if (img.lines[k].column < col) return null;
+      const code = img.lines[k].code.trim();
+      if (/^(?:except|rescue|else|ensure)\b/.test(code)) { first = k; continue; }
+      if (lang === "python" && !/^try\s*:/.test(code)) return null;
+      return [k, first - 1];
+    }
+    return null;
+  }
+
+  // Whether a handler body only swallows: every top-level statement is empty,
+  // pass, nil, a log or print call, or a jump out of the test.
+  swallows(body) {
+    const parts = [];
+    let depth = 0;
+    let from = 0;
+    for (let i = 0; i <= body.length; i++) {
+      const c = body[i];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") depth--;
+      else if (i === body.length || (depth === 0 && (c === ";" || c === "\n"))) { parts.push(body.slice(from, i).trim()); from = i + 1; }
+    }
+    return parts.every((part) => SWALLOW_STATEMENT.test(part));
+  }
+
+  // The lines [from, to] of an if or unless block on line n whose condition
+  // never holds (`if (false) {`, `if False:`), or null.
+  deadBlock(n) {
+    const { img, lang } = this;
+    const branch = this.branchAtLine(n);
+    if (!branch || (branch.keyword !== "if" && branch.keyword !== "unless")) return null;
+    if (/^\s*[)\]}]/.test(img.lines[n].code)) return null;
+    const own = this.guardExpression(branch.exprAt);
+    if (own === null) return null;
+    if (classifyCondition(branch.keyword === "unless" ? negate(own) : own) !== "never") return null;
+    if (INDENT_BODIES.has(lang)) return [n, this.indentIndex().end[n]];
+    const end = img.lineEnd(n);
+    let i = img.skipSpace(branch.exprAt, end);
+    if (img.flat[i] === "(" && img.partner[i] > i) i = img.skipSpace(img.partner[i] + 1);
+    if (img.flat[i] !== "{" || img.partner[i] < 0) return null;
+    return [n, img.lineOf(img.partner[i])];
+  }
+
+  // Collection opt-outs: a test the runner no longer collects is skipped for
+  // good, a skip marker of form "collect" on the declaration that opts out.
+  // pytest collects test methods only in classes named Test* (or classes
+  // with bases, which may be unittest.TestCase), never in a Test* class with
+  // an __init__, never one whose class or function sets __test__ to false,
+  // and never a def nested in a function. MSTest runs a [TestMethod] only in
+  // a [TestClass]. A class that another class in the image inherits (a mixin
+  // or a base), an abstract or partial C# class, is no finding.
+  collection() {
+    const { img, lang } = this;
+    if (lang !== "python" && lang !== "csharp") return;
+    const mark = (owner, line, at, condition = null) =>
+      this.addMarker({ kind: "skip", form: "collect", line, owner, condition, existing: true, collect: true, at });
+    const classes = [];
+    const inherited = new Set();
+    this.decls.forEach((d, i) => {
+      if (d.kind !== "group" || !d.name) return;
+      const head = img.flat.slice(d.at, Math.min(img.lineEnd(d.line), d.at + 400));
+      if (!/^(?:\w+\s+)*class\b/.test(head)) return;
+      let bases = [];
+      if (lang === "python") {
+        const open = d.at + head.indexOf("(");
+        if (open >= d.at && /^class\s+\w+\s*$/.test(img.flat.slice(d.at, open))) {
+          bases = img.args(open).map((r) => img.slice(r)).filter((text) => !/^\w+\s*=/.test(text) && text !== "object");
+        }
+      } else {
+        const m = /^[^:{]*?\bclass\s+\w+(?:<[^>]*>)?\s*:\s*([^{]*)/.exec(head);
+        if (m) bases = m[1].split(/\bwhere\b/)[0].split(",").map((text) => text.trim()).filter(Boolean);
+      }
+      for (const base of bases) inherited.add(base.replace(/<.*$/, "").split(".").pop());
+      classes.push({ i, d, head, bases });
+    });
+    // Classes with an __init__ (pytest) or a [TestMethod] (MSTest) directly in them.
+    const holds = new Set();
+    for (const c of this.decls) if (c.parent >= 0 && (lang === "python" ? c.name === "__init__" : c.mstest)) holds.add(c.parent);
+    for (const { i, d, head, bases } of classes) {
+      if (inherited.has(d.name)) continue;
+      if (lang === "python") {
+        if (!/^Test/.test(d.name)) { if (!bases.length) mark(i, d.line, d.at); continue; }
+        if (!bases.length && holds.has(i)) mark(i, d.line, d.at);
+      } else if (!d.testClass && !/\b(?:abstract|partial|static)\b/.test(head) && holds.has(i)) {
+        mark(i, d.line, d.at);
+      }
+    }
+    if (lang !== "python") return;
+    // A def nested in a function, a test, or a hook.
+    this.decls.forEach((d, i) => {
+      if ((d.kind === "test" || d.kind === "group") && d.parent >= 0 && this.decls[d.parent].kind !== "group") mark(i, d.line, d.at);
+    });
+    // __test__ = <value> in a class body, or NAME.__test__ = <value> beside
+    // the def or class it names.
+    if (!img.flat.includes("__test__")) return;
+    for (let n = 0; n < img.N; n++) {
+      const code = img.lines[n].code;
+      if (!code.includes("__test__")) continue;
+      const lead = code.length - code.trimStart().length;
+      const m = /^(?:([A-Za-z_]\w*)\.)?__test__\s*=\s*/.exec(code.slice(lead));
+      if (!m) continue;
+      const scope = this.innermost[n];
+      let owner = -1;
+      if (!m[1]) {
+        if (scope >= 0 && this.decls[scope].kind === "group") owner = scope;
+      } else {
+        owner = this.decls.findIndex((d) => d.name === m[1] && d.parent === scope && (d.kind === "test" || d.kind === "group"));
+      }
+      if (owner < 0) continue;
+      const value = img.condition(img.starts[n] + lead + m[0].length, img.lineEnd(n));
+      const skip = negate(value);
+      const strength = classifyCondition(skip);
+      if (strength === "never") continue;
+      mark(owner, n, img.starts[n] + lead, strength === "always" ? null : skip);
+    }
   }
 
   constraint(n, text) {
@@ -1852,14 +2327,15 @@ class Model {
   // every enclosing guard line within its container, then same-line guards.
   guards(n, at, container) {
     const stopLine = container >= 0 ? this.decls[container].line : -1;
-    const out = [...this.lineGuards(n, stopLine)];
+    const out = this.lineGuards(n, stopLine).map((entry) => entry.cond);
     out.push(...this.sameLineGuards(n, at));
     return out;
   }
 
-  // The enclosing guard lines of line n, up to stopLine. A line at n's column
-  // passed on the way up has the same answer, so answers are remembered and a
-  // block of many sibling statements costs linear time.
+  // The enclosing guard lines of line n, up to stopLine, outermost first, as
+  // { cond, line }. A line at n's column passed on the way up has the same
+  // answer, so answers are remembered and a block of many sibling statements
+  // costs linear time.
   lineGuards(n, stopLine) {
     const { img } = this;
     if (!this.guardMemo) this.guardMemo = new Map();
@@ -1892,7 +2368,7 @@ class Model {
       limit = img.lines[target].column;
       initial = false;
       const guard = this.guardAt(target);
-      if (guard !== null) out.unshift(guard);
+      if (guard !== null) out.unshift({ cond: guard, line: target });
       k = target;
     }
     for (const k of siblings) memo.set(key(k), out);
@@ -2085,8 +2561,9 @@ class Model {
 
   // Same-line guards: an if or else block opened earlier on the line, an if
   // or unless, &&, ||, or ternary ? (not ?. or ??) before the marker in its
-  // statement, or a trailing Ruby or Python if or unless after it.
-  sameLineGuards(n, at) {
+  // statement, or a trailing Ruby or Python if or unless after it (unless
+  // trailing is false: after a declaration head, it is in the body).
+  sameLineGuards(n, at, trailing = true) {
     const { img, lang } = this;
     const out = [];
     const lineStart = img.starts[n];
@@ -2124,7 +2601,7 @@ class Model {
       const c = img.condition(base, base + last.i);
       if (c) out.push(last.op === "||" ? negate(c) : c);
     }
-    if (lang === "ruby" || lang === "python") {
+    if (trailing && (lang === "ruby" || lang === "python")) {
       const lineEnd = img.lineEnd(n);
       for (let j = at; j < lineEnd; j++) {
         const c = img.flat[j];
@@ -2325,10 +2802,14 @@ class Model {
 
   result() {
     const { img } = this;
-    const decls = this.decls.map((d) => ({
-      kind: d.kind, name: d.name, qname: d.qname, line: d.line + 1, end: d.end + 1, column: img.lines[d.line].column,
-      parent: d.parent, calls: d.calls,
-    }));
+    const decls = this.decls.map((d) => {
+      const out = {
+        kind: d.kind, name: d.name, qname: d.qname, line: d.line + 1, end: d.end + 1, column: img.lines[d.line].column,
+        parent: d.parent, calls: d.calls,
+      };
+      if (d.cases !== undefined) out.cases = d.cases;
+      return out;
+    });
     const markers = [];
     const seen = new Set();
     const rowLines = new Set();
@@ -2352,6 +2833,7 @@ class Model {
         text: (img.raw[mk.line] || "").trim(), key, row: mk.row,
       };
       if (mk.existing) out.existing = true;
+      if (mk.collect) out.collect = true;
       if (mk.row) {
         out.bare = this.rowText(mk.line);
         out.scope = this.scopeName(typeof mk.owner === "number" ? mk.owner : this.innermost[mk.line]);
@@ -2364,6 +2846,9 @@ class Model {
       language: img.language, family: img.family, decls, markers, constraints: this.constraints, bindings: bindings(img, this),
       moduleCalls: this.moduleCalls,
       rows: this.unmarkedRows(rowLines),
+      blocks: this.blocks.map((b) => ({
+        kind: b.kind, line: b.line + 1, from: b.from + 1, to: b.to + 1, owner: b.owner, text: (img.raw[b.line] || "").trim(),
+      })),
     };
   }
 

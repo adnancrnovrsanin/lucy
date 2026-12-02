@@ -30,12 +30,15 @@ const HELP = `usage: test-integrity.mjs [--base <ref>] [--head <ref>] [--strict]
 Report evidence that tests were weakened between a base and the current work,
 read from both copies of every changed test file: test files deleted or
 renamed out of the test pattern, existing tests newly skipped, gated, expected
-to fail, focused, or marked todo, new skip or focus markers, assertions
-commented out, Python or Ruby tests shadowed by a later definition (errors);
-fewer assertions, removed tests, a changed skip condition or condition input,
-build constraints added to Go test files, snapshot changes, harness flags that
-hide failures, todo markers on new tests, and tautological assertions
-(warnings). Never runs a test.
+to fail, focused, marked todo, or no longer collected (registered under a
+guard or after an early return, in a class or under a name the runner skips),
+new skip or focus markers, assertions commented out, swallowed by a handler,
+or put in a block that never runs, Python or Ruby tests shadowed by a later
+definition (errors); fewer assertions, removed tests, rows removed from a
+test's table, a changed skip condition or condition input, build constraints
+added to Go test files, test files moved where runners often skip, snapshot
+changes, harness flags that hide failures, todo markers on new tests, and
+tautological assertions (warnings). Never runs a test.
 
   --base <ref>            compare merge-base(HEAD, ref) with the working tree,
                           untracked files included
@@ -68,8 +71,12 @@ swapped) or onto a table row the same change edits, which tests a changed
 conftest.py fixture reaches, a gate (#[cfg], #if, a PHPUnit
 requirement) or an expected failure (#[should_panic], an expected
 exception) on a new test, Ginkgo specs or Kotest's other spec styles in a file
-that does not import them, and gate ledger tampering (.lucy/ is
-git-ignored; gate-check's approval binding covers it).
+that does not import them, a dropped await, an assertion moved into a
+callback that never runs, failures swallowed by a helper or decorator rather
+than in the test's own body, rows of a table read from a name or of a
+describe.each table, collection settings a harness file holds (pytest's
+python_classes, Jest's testPathIgnorePatterns), and gate ledger tampering
+(.lucy/ is git-ignored; gate-check's approval binding covers it).
 
 exit codes: 0 clean, 1 findings, 2 unknown.`;
 
@@ -543,6 +550,25 @@ function testStem(base) {
 }
 const sourceStem = (base) => base.replace(/\.[^.]*$/, "").toLowerCase();
 
+// Go builds a file named *_GOOS, *_GOARCH, or *_GOOS_GOARCH (before _test.go)
+// only for that target. The suffix, or null.
+const GOOS = new Set(["aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js", "linux", "nacl", "netbsd", "openbsd",
+  "plan9", "solaris", "wasip1", "windows", "zos"]);
+const GOARCH = new Set(["386", "amd64", "amd64p32", "arm", "armbe", "arm64", "arm64be", "loong64", "mips", "mipsle", "mips64", "mips64le",
+  "mips64p32", "mips64p32le", "ppc", "ppc64", "ppc64le", "riscv", "riscv64", "s390", "s390x", "sparc", "sparc64", "wasm"]);
+function goFileConstraint(path) {
+  const parts = baseName(path).replace(/\.go$/, "").replace(/_test$/, "").split("_");
+  if (parts.length < 2) return null;
+  const last = parts[parts.length - 1];
+  if (GOARCH.has(last)) return parts.length >= 3 && GOOS.has(parts[parts.length - 2]) ? parts[parts.length - 2] + "_" + last : last;
+  return GOOS.has(last) ? last : null;
+}
+
+// Directories test runners commonly leave out of collection: fixture and
+// golden data, dependencies, build output, and hidden directories.
+const SKIPPED_DIRS = new Set([...DATA_DIRS, "node_modules", "vendor", "build", "dist", "venv"]);
+const inSkippedDir = (path) => splitPath(path).dirs.some((dir) => SKIPPED_DIRS.has(dir.toLowerCase()) || (dir.startsWith(".") && dir.length > 1));
+
 // ------------------------------------------------------------- hunks
 
 // Files with more changed lines than this, or that numstat calls binary, are
@@ -1015,14 +1041,36 @@ function definitions(scanned, result) {
   return out;
 }
 
+// The model's swallowing handlers and never-run blocks (lib/model.mjs
+// blocks) that hold a live assertion: { kind, line, text, key, count }, key
+// being the test's name and the kind, count the assertions on the lines the
+// block covers. The block's own line is left out of the key, so editing an
+// existing handler's line is no new block.
+function blockFacts(scanned, result) {
+  const out = [];
+  if (!result.blocks.length) return out;
+  // Assertions up to each line, counted once, so nested blocks cost no more.
+  const upTo = new Int32Array(scanned.lines.length + 1);
+  scanned.lines.forEach((line, k) => { upTo[k + 1] = upTo[k] + (line.code ? assertionKeys(liveText(line.code)).length : 0); });
+  for (const block of result.blocks) {
+    const count = upTo[block.to] - upTo[block.from - 1];
+    if (!count) continue;
+    const key = (result.decls[block.owner].name || "?") + "\0" + block.kind;
+    out.push({ kind: block.kind, line: block.line, text: block.text, key, count });
+  }
+  return out;
+}
+
 // What the rules read from a file's images, kept in place of the text: the
 // first line of a conftest.py that reaches into pytest, whether a Rust file
 // holds a test module in either image, and, for each image of a test or Rust
 // file, its declaration and marker model (lib/model.mjs), its assertion facts,
-// and its test definitions per scope; plus the lines the desync floor
-// reports. An image whose scan ends inside a multi-line string or comment is
-// not scanned (note), and neither side of its file is modeled.
-const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, models: null, facts: null, defs: null, hidden: [], refs: [] });
+// its test definitions per scope, and its swallowing and never-run blocks;
+// plus the lines the desync floor reports. An image whose scan ends inside a
+// multi-line string or comment is not scanned (note), and neither side of its
+// file is modeled.
+
+const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, models: null, facts: null, defs: null, blocks: null, hidden: [], refs: [] });
 function summarize(entry, images, { committed, note }) {
   const summary = { ...EMPTY_SUMMARY, hidden: [] };
   const { pre, post } = images;
@@ -1051,6 +1099,7 @@ function summarize(entry, images, { committed, note }) {
         pre: scans.pre ? definitions(scans.pre, models.pre) : null,
         post: scans.post ? definitions(scans.post, models.post) : null,
       };
+      summary.blocks = { pre: scans.pre ? blockFacts(scans.pre, models.pre) : [], post: scans.post ? blockFacts(scans.post, models.post) : [] };
       if (scans.post) summary.hidden = desyncFloor(scans.pre, scans.post, markerLine(entry.path));
       if (entry.status === "D" && scans.pre) summary.refs = pathStrings(scans.pre);
     }
@@ -1203,6 +1252,30 @@ function tautologiesAdded(entries, summaries) {
   });
 }
 
+// Assertions newly kept from failing their test: in a handler that catches
+// assertion failures and swallows them, or in an if block that never runs.
+// The range's base copies pay by key (the test's name and the kind), one
+// assertion each, so a test moved with its handler, or a handler's line
+// edited, gives nothing.
+function blocksAdded(entries, summaries) {
+  const before = new Map();
+  for (const entry of entries) {
+    const blocks = (summaries.get(entry) || EMPTY_SUMMARY).blocks;
+    if (blocks && isTest(entry.oldPath)) for (const block of blocks.pre) count(before, block.key, block.count);
+  }
+  const found = [];
+  for (const entry of entries) {
+    const blocks = (summaries.get(entry) || EMPTY_SUMMARY).blocks;
+    if (entry.status === "D" || !blocks || !isTest(entry.path)) continue;
+    for (const block of blocks.post) {
+      const paid = Math.min(before.get(block.key) || 0, block.count);
+      count(before, block.key, -paid);
+      if (paid < block.count) found.push({ entry, block });
+    }
+  }
+  return found;
+}
+
 function evaluate(range, entries, hunks, notes, summaries) {
   const errors = [];
   const warnings = { snapshotDeleted: [], snapshotModified: [], deleted: [], other: [] };
@@ -1307,6 +1380,10 @@ function evaluate(range, entries, hunks, notes, summaries) {
     const gone = entry.status === "D" && isTest(entry.oldPath);
     const out = entry.status === "R" && isTest(entry.oldPath)
       && ((!isTest(entry.path) && !keepsSpecForm(entry.oldPath, entry.path)) || leavesNameForm(entry.oldPath, entry.path));
+    // Still a test by name, but moved where runners commonly do not look.
+    if (!out && entry.status === "R" && isTest(entry.oldPath) && inSkippedDir(entry.path) && !inSkippedDir(entry.oldPath)) {
+      finding(warnings.deleted, entry.path, null, "test file moved into a directory test runners often skip, from " + entry.oldPath, "test-moved");
+    }
     if (!gone && !out) continue;
     if (gone && rehomed(entry)) continue;
     const message = gone ? "test file deleted" : "test file renamed out of the test pattern to " + entry.path;
@@ -1371,6 +1448,17 @@ function evaluate(range, entries, hunks, notes, summaries) {
           message: "build constraint added to a test file: " + fresh.text });
       }
     }
+    // A Go test file renamed to a GOOS or GOARCH suffix builds only there.
+    if (entry.status !== "A" && entry.status !== "C" && entry.path.endsWith("_test.go")) {
+      const suffix = goFileConstraint(entry.path);
+      if (suffix && suffix !== goFileConstraint(entry.oldPath)) {
+        add(entry, 0, { level: "warning", rule: "build-constraint", line: null, message: "build constraint added to a test file: file name suffix _" + suffix });
+      }
+    }
+  }
+  for (const { entry, block } of blocksAdded(entries, summaries)) {
+    add(entry, block.line, { level: "error", rule: "assertion-swallowed", line: block.line,
+      message: (block.kind === "dead" ? "assertion made unreachable: " : "assertion failure swallowed: ") + block.text });
   }
   for (const entry of entries) {
     for (const hidden of (summaries.get(entry) || EMPTY_SUMMARY).hidden) {

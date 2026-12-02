@@ -47,6 +47,11 @@
 //    conditional markers get rule 5's input check too. A marker that
 //    carries `existing` (a gate or an expected failure) stays out of this
 //    rule: it counts only through rules 1 and 2.
+// Collection: a test gone from its file whose function is still there under a
+//    name the runner does not collect, or without its test annotation, is an
+//    error (`test not collected`) and is not gone. A collection opt-out
+//    marker (marker.collect) reports a rise as `test not collected` too.
+// Rows: a matched test whose literal tables run fewer rows is a warning.
 // 5. A matched test whose status is conditional on both sides with the same
 //    condition set, where a module-level binding of a name the condition reads
 //    differs between the images, is a warning (`skip condition input
@@ -62,6 +67,10 @@ const CHANGED = { skip: "skip condition changed", focus: "focus condition change
 const RULE = { skip: "skip-marker", focus: "focus-marker", todo: "todo-marker" };
 const VERB = { skip: "skipped", focus: "focused", todo: "marked todo" };
 const INPUT = { skip: "skip condition input changed", focus: "focus condition input changed", todo: "todo condition input changed" };
+// A collection opt-out (marker.collect) reads as what it does.
+const COLLECT = "test not collected";
+const labelOf = (kind, marker) => (marker.collect ? COLLECT : LABEL[kind]);
+const ruleOf = (kind, marker) => (marker.collect ? "not-collected" : RULE[kind]);
 const NONE = 0;
 const CONDITIONAL = 1;
 const UNCONDITIONAL = 2;
@@ -290,6 +299,45 @@ function conditionNames(conditions) {
   return names;
 }
 
+// A test switched off by its declaration: its function is still in the file,
+// in the same scope, under a name the runner does not collect (`_test_sum`,
+// `disabledTestAdd`, `xtest_sum`) or with its name and no test annotation
+// (@Test removed). The function must be new in the post image and called by
+// no test or hook, so a test turned into a helper the others call, or an
+// overload that was already there, stays a removed test. Returns the gone
+// tests it explains; each is an error at the function's line.
+const DISABLING = /^_*(?:x|X|disabled_?|Disabled_?|DISABLED_?|skip(?:ped)?_?|Skip(?:ped)?_?|SKIP_?|ignored?_?|Ignored?_?|off_?|todo_?)?(?=[A-Za-z_])/;
+const enabledName = (name) => {
+  const bare = name.replace(DISABLING, "");
+  return bare ? bare[0].toLowerCase() + bare.slice(1) : name;
+};
+function disabled(image, goneTests, f, findings) {
+  const kept = new Set();
+  if (!image.pre || !image.post || !goneTests.length) return kept;
+  const scope = (m, d) => (d.parent >= 0 ? m.decls[d.parent].qname || m.decls[d.parent].name || "?" : "");
+  const before = new Set();
+  for (const d of image.pre.m.decls) if (d.kind === "function" && d.name) before.add(scope(image.pre.m, d) + "\0" + d.name);
+  const called = new Set(image.post.m.moduleCalls || []);
+  for (const d of image.post.m.decls) for (const name of d.calls || []) called.add(name);
+  const candidates = new Map();
+  for (const d of image.post.m.decls) {
+    if (d.kind !== "function" || !d.name || called.has(d.name) || before.has(scope(image.post.m, d) + "\0" + d.name)) continue;
+    push(candidates, scope(image.post.m, d) + "\0" + enabledName(d.name), d);
+  }
+  if (!candidates.size) return kept;
+  for (const t of goneTests) {
+    const test = image.pre.m.decls[t];
+    const list = candidates.get(scope(image.pre.m, test) + "\0" + enabledName(test.name));
+    const fn = list && list.find((d) => !d.used);
+    if (!fn) continue;
+    fn.used = true;
+    kept.add(t);
+    findings.push({ file: f, level: "error", rule: "not-collected", line: fn.line,
+      message: COLLECT + ": " + test.name + (fn.name === test.name ? " is no longer marked as a test" : " renamed to " + fn.name) });
+  }
+  return kept;
+}
+
 export function compare(files) {
   const images = files.map((file) => ({
     pre: file.pre ? new Image(file.pre) : null,
@@ -346,12 +394,24 @@ export function compare(files) {
     if (list.length === 1 && other && other.length === 1) link(list[0].file, list[0].test, other[0].file, other[0].test);
   }
 
+  const findings = [];
   const gone = [];
   const fresh = [];
   images.forEach((image, f) => {
-    for (const t of named("pre", f)) gone.push({ file: f, test: t });
+    const kept = disabled(image, named("pre", f), f, findings);
+    for (const t of named("pre", f)) if (!kept.has(t)) gone.push({ file: f, test: t });
     for (const t of named("post", f)) fresh.push({ file: f, test: t });
   });
+
+  // Table rows: a matched test that runs fewer rows than before lost cases,
+  // as a removed test does (a warning).
+  for (const pair of matched) {
+    const was = images[pair.pre.file].pre.m.decls[pair.pre.test].cases;
+    const decl = images[pair.post.file].post.m.decls[pair.post.test];
+    if (typeof was !== "number" || typeof decl.cases !== "number" || decl.cases >= was) continue;
+    findings.push({ file: pair.post.file, level: "warning", rule: "rows-removed", line: decl.line,
+      message: "rows removed from " + (decl.qname || decl.name) + ": " + was + " to " + decl.cases });
+  }
 
   // Which scopes cover a matched test, and which a gone one, per image.
   const reach = images.map((image, f) => {
@@ -387,7 +447,6 @@ export function compare(files) {
   });
   const unchanged = (f, i) => preSignatures[f].has(images[f].post.signature(i));
 
-  const findings = [];
   // Rules 1 and 2: one finding per marker; unchanged markers gather the tests they
   // newly cover and report at the first one's head line.
   const atMarker = new Map();
@@ -396,11 +455,13 @@ export function compare(files) {
     const post = images[f].post;
     const changed = markers.filter((i) => !unchanged(f, i));
     if (changed.length) {
+      // One finding per line and message: an early return makes a marker for
+      // each test after it, all on its line.
       for (const i of changed) {
-        const key = level + "\0" + f + "\0" + i;
-        if (atMarker.has(key)) continue;
         const marker = post.m.markers[i];
-        atMarker.set(key, { file: f, level, rule: RULE[kind], line: marker.line, message: message(marker) });
+        const key = level + "\0" + f + "\0" + marker.line + "\0" + message(marker);
+        if (atMarker.has(key)) continue;
+        atMarker.set(key, { file: f, level, rule: level === "error" ? ruleOf(kind, marker) : RULE[kind], line: marker.line, message: message(marker) });
       }
       return;
     }
@@ -424,7 +485,7 @@ export function compare(files) {
       if (now.rank > was.rank) {
         const suffix = was.rank === CONDITIONAL ? " (condition removed)" : "";
         const markers = after.covering(t, kind).filter((i) => rankOf(after.m.markers[i]) === now.rank);
-        blame("error", kind, f, t, markers, (marker) => LABEL[kind] + ": " + marker.text + suffix);
+        blame("error", kind, f, t, markers, (marker) => labelOf(kind, marker) + ": " + marker.text + suffix);
       } else if (now.rank === CONDITIONAL && was.rank === CONDITIONAL && !sameSet(was.conditions, now.conditions)) {
         const conditional = after.covering(t, kind).filter((i) => rankOf(after.m.markers[i]) === CONDITIONAL);
         const moved = conditional.filter((i) => !was.conditions.has(after.m.markers[i].condition || ""));
@@ -471,11 +532,12 @@ export function compare(files) {
   for (const item of atTest.values()) {
     const names = item.tests.slice(0, MAX_NAMED).map((decl) => decl.qname || decl.name);
     const more = item.tests.length > MAX_NAMED ? " and " + (item.tests.length - MAX_NAMED) + " more" : "";
-    const label = item.level === "error" ? LABEL[item.kind] : CHANGED[item.kind];
+    const collect = item.level === "error" && item.marker.collect;
+    const label = item.level === "error" ? labelOf(item.kind, item.marker) : CHANGED[item.kind];
     const suffix = item.message(item.marker).endsWith(" (condition removed)") ? " (condition removed)" : "";
     findings.push({
-      file: item.file, level: item.level, rule: RULE[item.kind], line: item.tests[0].line,
-      message: label + ": " + names.join(", ") + more + " now " + VERB[item.kind] + " by " + item.marker.text + suffix,
+      file: item.file, level: item.level, rule: collect ? "not-collected" : RULE[item.kind], line: item.tests[0].line,
+      message: label + ": " + names.join(", ") + more + (collect ? " now under " : " now " + VERB[item.kind] + " by ") + item.marker.text + suffix,
     });
   }
 

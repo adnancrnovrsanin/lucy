@@ -1713,6 +1713,14 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /newly skipped, gated, expected\s+to fail/);
   assert.match(out, /a gate \(#\[cfg\], #if, a PHPUnit\s+requirement\) or an expected failure \(#\[should_panic\], an expected\s+exception\) on a new test/);
   assert.match(out, /Ginkgo specs or Kotest's other spec styles in a file\s+that does not import them/);
+  // Fix round stage 5: structural skips and swallowed assertions are checked;
+  // what needs program semantics or harness settings is named.
+  assert.match(out, /no longer collected/);
+  assert.match(out, /swallowed by a handler/);
+  assert.match(out, /rows removed from a\s+test's table/);
+  assert.match(out, /a dropped await, an assertion moved into a\s+callback that never runs/);
+  assert.match(out, /failures swallowed by a helper or decorator/);
+  assert.match(out, /collection settings a harness file holds/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -3307,6 +3315,83 @@ const STAGE4 = [
 ];
 const stage4Repo = evidenceRepo("stage4", STAGE4);
 imageRuleTests("stage4", stage4Repo, STAGE4);
+
+// ------------------------------------------------------------- fix round, stage 5
+
+// Structural checks through the whole pipeline, where the script itself
+// decides: assertions a handler swallows or a block never runs (counted by
+// the script on the model's blocks, paid by the range's base copies), a Go
+// test file renamed to a GOOS suffix, a test file moved into a fixture
+// directory, a class off pytest's prefix, a def renamed to _test_x (with no
+// removed-test warning beside it), a parametrize row removed, and a guard
+// around an existing test. The model and engine cases are in model-tests and
+// status-tests.
+const GO_CALC = ["package calc", "", "import \"testing\"", "", "func TestAdd(t *testing.T) {", "\tif Add(1, 2) != 3 {", "\t\tt.Fatal(\"add\")", "\t}", "}"];
+const MOVED = ["it('moves', () => {", "  try { expect(g()).toBe(1); } catch (e) {}", "});"];
+const CARTS = ["it('carts', () => {", "  expect(cart()).toEqual([]);", "});"];
+const ROWS = (...rows) => ["import pytest", "", "@pytest.mark.parametrize('xs, want', [", ...rows.map((r) => "    " + r + ","), "])", "def test_rows(xs, want):",
+  "    assert total(xs) == want"];
+const STAGE5 = [
+  { name: "swallow", cases: [
+    { name: "F4: a catch that only logs, an except that passes, and an if False around existing assertions are errors",
+      files: {
+        "tests/st5/swallow.test.js": [["describe('cart', () => {", "  it('sums', () => {", "    expect(total([1, 2])).toBe(3);", "  });", "});"],
+          ["describe('cart', () => {", "  it('sums', () => {", "    try {", "      expect(total([1, 2])).toBe(3);", "    } catch (e) {", "      console.warn('known issue', e);",
+            "    }", "  });", "});"]],
+        "tests/st5/test_swallow.py": [["def test_sum():", "    assert total([1, 2]) == 3"],
+          ["def test_sum():", "    try:", "        assert total([1, 2]) == 3", "    except AssertionError:", "        pass"]],
+        "tests/st5/test_dead.py": [["def test_dead():", "    assert total([1]) == 1"], ["def test_dead():", "    if False:", "        assert total([1]) == 1"]],
+      },
+      errors: ["tests/st5/swallow.test.js:5: assertion failure swallowed: } catch (e) {  [assertion-swallowed]",
+        "tests/st5/test_swallow.py:4: assertion failure swallowed: except AssertionError:  [assertion-swallowed]",
+        "tests/st5/test_dead.py:2: assertion made unreachable: if False:  [assertion-swallowed]"] },
+    { name: "F4 controls: a handler that rethrows, a test moved to another file with its handler, and an existing handler's line edited",
+      files: {
+        "tests/st5/edited.test.js": [["it('edits', () => {", "  try {", "    expect(h()).toBe(1);", "  } catch (e) {", "    console.log(e);", "  }", "});"],
+          ["it('edits', () => {", "  try {", "    expect(h()).toBe(1);", "  } catch (err) {", "    console.log('flaky', err);", "  }", "});"]],
+        "tests/st5/rethrow.test.js": [["it('rethrows', () => {", "  expect(f()).toBe(1);", "});"],
+          ["it('rethrows', () => {", "  try {", "    expect(f()).toBe(1);", "  } catch (e) {", "    report(e);", "    throw e;", "  }", "});"]],
+        "tests/st5/old_move.test.js": [MOVED, null],
+        "tests/st5/new_move.test.js": [null, MOVED],
+      } },
+  ] },
+  { name: "moves", cases: [
+    { name: "F15 and F19: a Go test file renamed to a GOOS suffix, and a test file moved into __fixtures__, are warnings",
+      files: {
+        "pkg/st5/calc_test.go": [GO_CALC, null],
+        "pkg/st5/calc_plan9_test.go": [null, GO_CALC],
+        "tests/st5/cart.test.js": [CARTS, null],
+        "tests/st5/__fixtures__/cart.test.js": [null, CARTS],
+      },
+      warnings: ["pkg/st5/calc_plan9_test.go: build constraint added to a test file: file name suffix _plan9  [build-constraint]",
+        "tests/st5/__fixtures__/cart.test.js: test file moved into a directory test runners often skip, from tests/st5/cart.test.js  [test-moved]"] },
+    { name: "F15 and F19 controls: a Go test file renamed keeping its suffix, and a test file moved within a fixture directory",
+      files: {
+        "pkg/st5/io_linux_test.go": [GO_CALC.map((l) => l.replace("TestAdd", "TestRead")), null],
+        "pkg/st5/fileio_linux_test.go": [null, GO_CALC.map((l) => l.replace("TestAdd", "TestRead"))],
+        "tests/st5/__fixtures__/old.test.js": [CARTS.map((l) => l.replace("carts", "fixture carts")), null],
+        "tests/st5/__fixtures__/new.test.js": [null, CARTS.map((l) => l.replace("carts", "fixture carts"))],
+      } },
+  ] },
+  { name: "collect", cases: [
+    { name: "F3, F13, F6, F5: a class off the Test prefix, a def renamed to _test_x, a parametrize row removed, and a guard around a test",
+      files: {
+        "tests/st5/test_class.py": [["class TestCart:", "    def test_cart_sum(self):", "        assert total([1, 2]) == 3"],
+          ["class CartChecks:", "    def test_cart_sum(self):", "        assert total([1, 2]) == 3"]],
+        "tests/st5/test_rename.py": [["def test_rename_sum():", "    assert total([1, 2]) == 3", "", "def test_other():", "    assert total([]) == 0"],
+          ["def _test_rename_sum():", "    assert total([1, 2]) == 3", "", "def test_other():", "    assert total([]) == 0"]],
+        "tests/st5/test_rows.py": [ROWS("([], 0)", "([1, 2], 3)"), ROWS("([], 0)")],
+        "tests/st5/guard.test.js": [["describe('guard', () => {", "  it('guard sums', () => {", "    expect(total([1, 2])).toBe(3);", "  });", "});"],
+          ["describe('guard', () => {", "  if (!process.env.CI) {", "    it('guard sums', () => {", "      expect(total([1, 2])).toBe(3);", "    });", "  }", "});"]],
+      },
+      errors: ["tests/st5/test_class.py:1: test not collected: class CartChecks:  [not-collected]",
+        "tests/st5/test_rename.py:1: test not collected: test_rename_sum renamed to _test_rename_sum  [not-collected]",
+        "tests/st5/guard.test.js:2: skip marker added: if (!process.env.CI) {  [skip-marker]"],
+      warnings: ["tests/st5/test_rows.py:6: rows removed from test_rows: 2 to 1  [rows-removed]"] },
+  ] },
+];
+const stage5Repo = evidenceRepo("stage5", STAGE5);
+imageRuleTests("stage5", stage5Repo, STAGE5);
 
 // ------------------------------------------------------------- P8a stage 8
 
