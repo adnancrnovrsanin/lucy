@@ -1761,6 +1761,50 @@ blackCases([
   },
 ]);
 
+// ------------------------------------------------------------- formatter fixes, stage 2
+
+// Layout LAY-1, LAY-2 (lead decisions): a guard broken after `&&` or around
+// a ternary, and an alias binding whose ternary starts on the line after
+// `=`, as Prettier writes them past 80 columns, skip an existing test as the
+// one-line forms do. Each case gives its files in the one-line layout and in
+// the formatter's, and both must give the same verdicts.
+const formatterPairs = (group, list) => {
+  for (const c of list) {
+    test(group + ": " + c.name, () => assert.deepEqual(run(c.one), c.expect));
+    test(group + ": " + c.name + " (formatter layout)", () => assert.deepEqual(run(c.formatted).map(verdictOf).sort(), c.expect.map(verdictOf).sort()));
+  }
+};
+const F2_PRE = ["it('reads the ledger rows back in insertion order', async () => {", "  expect(await read()).toEqual([1, 2]);", "});"];
+const F2_ALIAS = (binding, call) => [...binding, "skipOnWindows('reads the path', () => {", "  expect(total([1])).toBe(1);", "});",
+  call + "('sums items', () => {", "  expect(total([1, 2])).toBe(3);", "});"];
+formatterPairs("formatter2", [
+  {
+    name: "LAY-1: a guard with && and a ternary around an existing test",
+    one: [
+      { path: "test/and.test.js", pre: F2_PRE, post: ["process.env.DATABASE_URL && it('reads the ledger rows back in insertion order', async () => {",
+        "  expect(await read()).toEqual([1, 2]);", "});"] },
+      { path: "test/tern.test.js", pre: F2_PRE, post: ["process.env.DATABASE_URL ? it('reads the ledger rows back in insertion order', async () => {",
+        "  expect(await read()).toEqual([1, 2]);", "}) : null;"] },
+    ],
+    formatted: [
+      { path: "test/and.test.js", pre: F2_PRE, post: ["process.env.DATABASE_URL &&", "  it('reads the ledger rows back in insertion order', async () => {",
+        "    expect(await read()).toEqual([1, 2]);", "  });"] },
+      { path: "test/tern.test.js", pre: F2_PRE, post: ["process.env.DATABASE_URL", "  ? it('reads the ledger rows back in insertion order', async () => {",
+        "      expect(await read()).toEqual([1, 2]);", "    })", "  : null;"] },
+    ],
+    expect: ["error test/and.test.js:1 skip marker added: process.env.DATABASE_URL && it('reads the ledger rows back in insertion order', async () => {",
+      "error test/tern.test.js:1 skip marker added: process.env.DATABASE_URL ? it('reads the ledger rows back in insertion order', async () => {"],
+  },
+  {
+    name: "LAY-2: an existing test moved onto an existing skip alias",
+    one: [{ path: "tests/cart.test.ts", pre: F2_ALIAS(["const skipOnWindows = process.platform === 'win32' ? test.skip : test;"], "test"),
+      post: F2_ALIAS(["const skipOnWindows = process.platform === 'win32' ? test.skip : test;"], "skipOnWindows") }],
+    formatted: [{ path: "tests/cart.test.ts", pre: F2_ALIAS(["const skipOnWindows =", "  process.platform === 'win32'", "    ? test.skip", "    : test;"], "test"),
+      post: F2_ALIAS(["const skipOnWindows =", "  process.platform === 'win32'", "    ? test.skip", "    : test;"], "skipOnWindows") }],
+    expect: ["error tests/cart.test.ts:5 skip marker added: skipOnWindows('sums items', () => {"],
+  },
+]);
+
 // ------------------------------------------------------------- engine contract
 
 test("contract: matched, gone and fresh tests are returned", () => {

@@ -394,6 +394,8 @@ const KIND_OF = { skip: "skip", only: "focus", todo: "todo" };
 const BRACKET_ONLY = /^[\s{}()[\];,]*(?:(?:end|fi|done|esac)\b[\s{}()[\];,.]*)*$/;
 // Languages whose bodies are not braced.
 const INDENT_BODIES = new Set(["python", "ruby", "coffee", "elixir", "shell"]);
+// Languages whose if always takes its condition in parentheses.
+const PAREN_IFS = new Set(["js", "java", "kotlin", "groovy", "scala", "csharp", "php", "c"]);
 const GUARD = /^(else\s+if|elif|elsif|else|if|unless|case|when|switch|except|catch|rescue|default(?=\s*:))(?![\w$])/;
 
 // ------------------------------------------------------------- image context
@@ -1933,7 +1935,8 @@ class Model {
     if (guard === null) return;
     const skip = negate(guard);
     const strength = classifyCondition(skip);
-    const line = same.length ? n : entries[entries.length - 1].line;
+    // A guard broken over lines reports where its statement starts.
+    const line = same.length ? this.img.lineOf(same.start) : entries[entries.length - 1].line;
     this.addMarker({ kind: "skip", form: "guard", line, owner: index, condition: skip, existing: strength === "conditional", at: d.at });
   }
 
@@ -2053,6 +2056,17 @@ class Model {
         if (block) {
           const owner = testAt(n, img.starts[n] + line.column);
           if (owner >= 0) out.push({ kind: "dead", line: n, from: block[0], to: block[1], owner, fromAt: block[2], toAt: block[3] });
+        }
+        // An if after another statement or a block's `{` on the line
+        // (`const s = 1; if (false) {`; formatter fixes, stage 2).
+        if (!INDENT_BODIES.has(lang)) {
+          for (const m of code.matchAll(/(?<=[;{]\s*)if\b/g)) {
+            const at = img.starts[n] + m.index;
+            const mid = this.deadBlock(n, at);
+            if (!mid) continue;
+            const owner = testAt(n, at);
+            if (owner >= 0) out.push({ kind: "dead", line: n, from: mid[0], to: mid[1], owner, fromAt: mid[2], toAt: mid[3] });
+          }
         }
       }
       if (deadOnly || !/\b(?:catch|except|rescue)\b/.test(code)) continue;
@@ -2196,25 +2210,30 @@ class Model {
   // The lines [from, to] of an if or unless block on line n whose condition
   // never holds (`if (false) {`, `if False:`), or null. A brace language's
   // block also gives the offsets [fromAt, toAt) of the if and the end of its
-  // body, so an else on the body's last line is outside it.
-  deadBlock(n) {
+  // body, so an else on the body's last line is outside it. The if is the
+  // statement heading line n, or the one at `start` on it (an if after
+  // another statement on its line). The condition is read to its end by
+  // bracket depth, over lines (formatter fixes, stage 2): Black's `if (`
+  // ... `):`, rustfmt's `if false` then `&& x` then `{`, gofmt's
+  // `if false &&` then `x {`.
+  deadBlock(n, start = null) {
     const { img, lang } = this;
-    const branch = this.branchAtLine(n);
+    const branch = start === null ? this.branchAtLine(n) : this.branchFrom(start, n);
     if (!branch || (branch.keyword !== "if" && branch.keyword !== "unless")) return null;
-    if (/^\s*[)\]}]/.test(img.lines[n].code)) return null;
-    const own = this.guardExpression(branch.exprAt);
-    if (own === null) return null;
-    if (classifyCondition(branch.keyword === "unless" ? negate(own) : own) !== "never") return null;
-    if (INDENT_BODIES.has(lang)) return [n, this.indentIndex().end[n]];
-    const f = img.flat;
-    const end = img.lineEnd(n);
-    let i = img.skipSpace(branch.exprAt, end);
-    if (f[i] === "(" && img.partner[i] > i) i = img.skipSpace(img.partner[i] + 1);
-    else {
-      // Go, Rust, and Swift write the condition bare: the body is the first
-      // `{` after it on the line, past the condition's own brackets.
-      for (; i < end && f[i] !== "{"; i++) if ((f[i] === "(" || f[i] === "[") && img.partner[i] > i) i = img.partner[i];
+    if (start === null && /^\s*[)\]}]/.test(img.lines[n].code)) return null;
+    const span = this.guardSpan(branch.exprAt);
+    if (span === null) return null;
+    if (classifyCondition(branch.keyword === "unless" ? negate(span.cond) : span.cond) !== "never") return null;
+    if (INDENT_BODIES.has(lang)) {
+      // The body is the block under the line the condition ends on (Black's
+      // `):` at the if's column), or under the if's own line.
+      const { end } = this.indentIndex();
+      return [n, Math.max(end[n], end[img.lineOf(Math.max(branch.exprAt, span.end - 1))])];
     }
+    const f = img.flat;
+    // Go, Rust, and Swift write the condition bare: it ends at the `{` that
+    // opens the body, past its own brackets.
+    const i = img.skipSpace(span.end);
     if (f[i] === "{") return img.partner[i] < 0 ? null : [n, img.lineOf(img.partner[i]), branch.stmt, img.partner[i] + 1];
     // A body with no braces is the one statement after the condition, up to
     // its `;` or line end outside brackets.
@@ -2896,6 +2915,18 @@ class Model {
   // by the body, or the text up to a body opener (`{`, Python `:`, Ruby
   // `then`) or the end of the line.
   guardExpression(at) {
+    const span = this.guardSpan(at);
+    return span === null ? null : span.cond;
+  }
+
+  // The expression after a guard keyword as { cond, end }: its normalized
+  // text and the offset after it. A language whose if always takes parentheses (JS,
+  // the JVM languages, C#, PHP, C) reads the group whatever follows it, so
+  // `if (false) (a(), b());` is read as `false`. A bare condition reads on
+  // past a line break that an operator ends (`if false &&`, gofmt) or that
+  // the next line starts with `&&`, `||`, or the body's `{` (rustfmt), and
+  // past a Python backslash; brackets are passed by depth, over lines.
+  guardSpan(at) {
     const { img, lang } = this;
     const lineEnd = img.lineEnd(img.lineOf(at));
     const i = img.skipSpace(at, lineEnd);
@@ -2905,8 +2936,8 @@ class Model {
       const closeEnd = img.lineEnd(img.lineOf(close));
       const after = img.skipSpace(close + 1, closeEnd);
       const rest = img.flat.slice(after, Math.min(closeEnd, after + 5));
-      if (after >= closeEnd || /^[{:]/.test(rest) || /^(?:then|do)\b/.test(rest) || (/^[A-Za-z_$]/.test(rest) && !/^(?:and|or|is|in|not)\b/.test(rest))) {
-        return img.condition(i, close + 1);
+      if (PAREN_IFS.has(lang) || after >= closeEnd || /^[{:]/.test(rest) || /^(?:then|do)\b/.test(rest) || (/^[A-Za-z_$]/.test(rest) && !/^(?:and|or|is|in|not)\b/.test(rest))) {
+        return { cond: img.condition(i, close + 1), end: close + 1 };
       }
     }
     let j = i;
@@ -2918,14 +2949,17 @@ class Model {
         break;
       }
       if (c === "\n") {
-        if (lang === "python" && img.flat.slice(i, j).trimEnd().endsWith("\\")) continue;
+        const tail = img.flat.slice(i, j).trimEnd();
+        if (lang === "python") { if (tail.endsWith("\\")) continue; break; }
+        const next = img.flat.slice(j + 1, Math.min(img.flat.length, j + 200)).trimStart();
+        if (tail && (/(?:&&|\|\||[=!<>]=|[<>+\-*/%|&^]|(?<![\w$])(?:and|or|not))$/.test(tail) || (lang === "ruby" ? /^(?:&&|\|\|)/ : /^(?:&&|\|\||\{)/).test(next))) continue;
         break;
       }
       if (c === "{" || (c === ";" && lang !== "go")) break;
       if (c === ":" && lang === "python") break;
       if (lang === "ruby" && (c === "t" || c === "d") && /^(?:then|do)\b/.test(img.flat.slice(j, j + 5)) && !/[\w$]/.test(img.flat[j - 1])) break;
     }
-    return img.condition(i, j);
+    return { cond: img.condition(i, j), end: j };
   }
 
   // Conditions of the branches before an else, elif, else if, elsif, or when
@@ -2984,15 +3018,39 @@ class Model {
     return { start: lineStart, opener: -1 };
   }
 
+  // Where line n's statement begins when a guard or ternary is broken over
+  // lines before it (formatter fixes, stage 2): Prettier ends a line with
+  // `cond &&` or `cond ?`, or starts one with `&&`, `||`, `? `, or `: `; a
+  // hand-broken ternary may end one with ` :` (not in Python, where a colon
+  // opens a block). The start of the first line of that run, else of line n.
+  guardLineStart(n) {
+    const { img } = this;
+    const tailOp = this.lang === "python" ? /(?:&&|\|\||\s\?)$/ : /(?:&&|\|\||\s[?:])$/;
+    let k = n;
+    for (let step = 0; step < 64; step++) {
+      let p = k - 1;
+      while (p >= 0 && img.lines[p].column < 0) p--;
+      if (p < 0) break;
+      const head = img.lines[k].code.trimStart();
+      const tail = img.lines[p].code.trimEnd();
+      if (!/^(?:&&|\|\||[?:](?=\s))/.test(head) && !tailOp.test(tail)) break;
+      k = p;
+    }
+    return img.starts[k];
+  }
+
   // Same-line guards: an if or else block opened earlier on the line, an if
   // or unless, &&, ||, or ternary ? (not ?. or ??) before the marker in its
   // statement, or a trailing Ruby or Python if or unless after it (unless
-  // trailing is false: after a declaration head, it is in the body).
+  // trailing is false: after a declaration head, it is in the body). A guard
+  // or ternary broken over lines before the marker's line counts as on that
+  // line; the list's `start` is where the statement starts.
   sameLineGuards(n, at, trailing = true) {
     const { img, lang } = this;
     const out = [];
-    const lineStart = img.starts[n];
+    const lineStart = this.guardLineStart(n);
     const { start, opener } = this.statementStart(lineStart, at);
+    out.start = start;
     if (opener >= 0) {
       const branch = this.branchBefore(opener);
       const c = branch ? this.guardCondition(branch) : null;
@@ -3886,7 +3944,9 @@ function importAliases(img, open, out) {
 
 // Where a binding's value that starts at `a` ends: a `;` outside brackets,
 // or a line end the expression does not continue past (a ternary or an
-// operator broken over lines continues).
+// operator broken over lines continues). A value that starts on the line
+// after the `=` (Prettier's `const x =` then the value indented below)
+// is read from there.
 function valueEnd(img, a) {
   const { flat } = img;
   const limit = Math.min(flat.length, a + 2000);
@@ -3896,6 +3956,7 @@ function valueEnd(img, a) {
     if (c === ";" || c === "," || c === ")" || c === "]" || c === "}") return i;
     if (c === "\n") {
       const before = flat.slice(a, i).trimEnd();
+      if (!before) continue;
       const after = flat.slice(i + 1, Math.min(flat.length, i + 200)).trimStart();
       if (/(?:[?:=(]|&&|\|\|)$/.test(before) || /^(?:[?:.]|&&|\|\|)/.test(after)) continue;
       return i;

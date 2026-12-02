@@ -67,7 +67,8 @@ convention of any language (*.test.*, *_test.*, *-spec.*, test_*, *Test.*,
 *Tests.*, *Spec.*, *.bats, runtests.jl, and the like, in a source language or
 a named test format such as .bats, .R, or .jl) and Lucy's own oracles are
 errors when deleted or renamed out of the pattern, whatever they hold, unless
-their tests moved to another file or their source went with them. A
+their tests moved to another source test file (a .disabled, .bak, or .txt
+copy under a test directory is none) or their source went with them. A
 test-named image, document, page, schema, or data file under a test
 directory is a resource, not a test file. A file that is not
 test-named and holds no recognized test or assertion (a helper, __init__.py,
@@ -1452,8 +1453,12 @@ function evaluate(range, entries, hunks, notes, summaries) {
     records.push({ entry, path: entry.path, oldPath: entry.oldPath, ...summary.models });
   }
   const compared = compare(records);
+  // Only a source test file (or a test language's file, or an oracle) can be
+  // a deleted test file's home in rule 1: a copy in a .disabled, .bak, or
+  // .txt file under a test directory runs nothing (formatter fixes, stage 2).
+  const canHold = (path) => isOracle(path) || (isTest(path) && (SOURCE_FILE.test(baseName(path)) || TEST_FORMAT.test(baseName(path))));
   const partner = new Map();
-  for (const { pre, post } of compared.matched) partner.set(pre.file + ":" + pre.test, post.file);
+  for (const { pre, post } of compared.matched) if (canHold(records[post.file].path)) partner.set(pre.file + ":" + pre.test, post.file);
   const factsOf = (entry) => (summaries.get(entry) || EMPTY_SUMMARY).facts;
   const rise = (f) => {
     const facts = factsOf(records[f].entry);
@@ -1472,6 +1477,7 @@ function evaluate(range, entries, hunks, notes, summaries) {
   const freshIn = new Map();
   const freshLeft = new Map();
   for (const { file, test } of compared.fresh) {
+    if (!canHold(records[file].path)) continue;
     const name = records[file].post.decls[test].name;
     if (!freshIn.has(name)) freshIn.set(name, new Set());
     freshIn.get(name).add(file);
@@ -1492,7 +1498,7 @@ function evaluate(range, entries, hunks, notes, summaries) {
   // deletion looks up its home or source without scanning the range.
   const addedTests = new Map();
   for (const e of entries) {
-    if ((e.status !== "A" && e.status !== "R") || !isTest(e.path)) continue;
+    if ((e.status !== "A" && e.status !== "R") || !canHold(e.path)) continue;
     if (!addedTests.has(baseName(e.path))) addedTests.set(baseName(e.path), []);
     addedTests.get(baseName(e.path)).push(e);
   }

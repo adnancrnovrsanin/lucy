@@ -8,8 +8,14 @@
 // on; and the lines holding a tautological assertion.
 //
 // An assertion key is the assertion's text from its shape to the end of its
-// statement, whitespace squeezed, strings blanked as the tokenizer leaves
-// them, so a commented copy and a live one compare alike. Most shapes lead
+// statement, read by bracket depth over as many lines as the statement takes,
+// whitespace squeezed, a trailing comma before a closing bracket dropped, and
+// strings blanked as the tokenizer leaves them, so a commented copy and a live
+// one compare alike and a formatter's wrapped layout keys as the one-line
+// layout does (formatter fixes, stage 2). Live code is keyed as one text;
+// comment text per run of consecutive comment-only line comments, per block
+// comment, or per trailing comment, its lines joined; a bare string as one
+// text. Python's `assert (x)` keys as `assert x`. Most shapes lead
 // their statement (assert, expect(, Assert.Equal(); a shape that follows its
 // subject (x.Should().Be(1), x shouldBe 1, _(x).must_equal 1) keys from the
 // start of its statement. Each language has the shared shapes and its own:
@@ -68,39 +74,84 @@ function shapeOf(language) {
 // formatter's re-spacing gives the same key.
 export const squeeze = (text) => text.replace(/\s+/g, " ").trim().replace(/(?<=[^\w$]) | (?=[^\w$])/g, "");
 
-// Where the statement holding text[at] ends: the `;` that ends it, or a
-// bracket that closes one opened before it, or the end of the text.
+// A statement is read over at most this many line breaks, so many shapes
+// left open in a long comment cost no more than that each.
+const KEY_LINES = 500;
+// Whether the statement goes on past the line break at text[i] although no
+// bracket is open: the next line starts with a `.` (a chain broken before a
+// member, `expect(x)` then `.toBe(1)`), or this one ends in a backslash.
+function goesOn(text, i) {
+  let j = i + 1;
+  while (j < text.length && /\s/.test(text[j])) j++;
+  if (text[j] === "." && text[j + 1] !== ".") return true;
+  let k = i - 1;
+  while (k >= 0 && (text[k] === " " || text[k] === "\t" || text[k] === "\r")) k--;
+  return text[k] === "\\";
+}
+// Where the statement holding text[at] ends: the `;` that ends it, a bracket
+// that closes one opened before it, a line break outside brackets that it
+// does not go on past, or the end of the text.
 function statementEnd(text, at) {
   let depth = 0;
+  let breaks = 0;
   let end = at;
   for (; end < text.length; end++) {
     const c = text[end];
     if (c === "(" || c === "[" || c === "{") depth++;
     else if (c === ")" || c === "]" || c === "}") { if (--depth < 0) break; }
     else if (c === ";" && depth === 0) break;
+    else if (c === "\n" && (++breaks > KEY_LINES || (depth === 0 && !goesOn(text, end)))) break;
   }
   return end;
 }
 // Where the statement holding text[at] starts, looking back no further than
-// floor: after a `;` or a bracket opened before it. -1 when the look reaches
-// floor and floor is the end of an earlier key, whose statement this is.
+// floor: after a `;`, a bracket opened before it, or a line break outside
+// brackets that it does not go on past. -1 when the look reaches floor and
+// floor is the end of an earlier key, whose statement this is.
 function statementStart(text, at, floor, keyed) {
   let depth = 0;
+  let breaks = 0;
   for (let i = at - 1; i >= floor; i--) {
     const c = text[i];
     if (c === ")" || c === "]" || c === "}") depth++;
     else if (c === "(" || c === "[" || c === "{") { if (--depth < 0) return i + 1; }
     else if (c === ";" && depth === 0) return i + 1;
+    else if (c === "\n" && (++breaks > KEY_LINES || (depth === 0 && !goesOn(text, i)))) return i + 1;
   }
   return keyed ? -1 : floor;
 }
 
-// One key per assertion in a line of code or comment text: the shape up to
-// the end of its statement ("it('a', () => { expect(a).toBe(1); });" gives
+// The key of a statement's text: a line-ending backslash dropped, squeezed,
+// a trailing comma before a closing
+// bracket dropped (Prettier's and Black's, on a call broken over lines), and
+// in Python the parentheses Black puts around a long assert's expression
+// (`assert (` ... `), "msg"`) dropped, as the one-line `assert x == 1, "msg"`
+// reads.
+function keyOf(slice, language) {
+  const key = squeeze(slice.replace(/\\[ \t]*\r?\n/g, " ")).replace(/,(?=[)\]}])/g, "");
+  if (language !== "python" || !key.startsWith("assert(")) return key;
+  let depth = 0;
+  for (let i = "assert".length; i < key.length; i++) {
+    const c = key[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if ((c === ")" || c === "]" || c === "}") && --depth === 0) {
+      return i + 1 === key.length || key[i + 1] === "," ? "assert " + key.slice("assert(".length, i) + key.slice(i + 1) : key;
+    }
+  }
+  return key;
+}
+
+// One key per assertion in code or comment text: the shape up to the end of
+// its statement ("it('a', () => { expect(a).toBe(1); });" gives
 // "expect(a).toBe(1)"), a following shape from its statement's start. A
 // following shape inside an earlier key (expect(x).must_equal 5) adds none.
 // Strings arrive blanked to "", as the tokenizer leaves them.
 export function assertionKeys(text, language = null) {
+  return keySpans(text, language).map((span) => span.key);
+}
+// The keys of text, each with the offsets its statement starts and ends at:
+// { key, at, end }.
+function keySpans(text, language) {
   const keys = [];
   const shape = shapeOf(language);
   shape.lastIndex = 0;
@@ -114,7 +165,7 @@ export function assertionKeys(text, language = null) {
       if (start < 0) continue;
     }
     const end = statementEnd(text, match.index);
-    keys.push(squeeze(text.slice(start, end)));
+    keys.push({ key: keyOf(text.slice(start, end), language), at: start, end });
     keyedTo = Math.max(keyedTo, end);
     keyed = true;
   }
@@ -228,10 +279,13 @@ export function assertionFacts(scanned) {
   for (const line of scanned.lines) if (line.block) count(blockSize, line.block);
   let spock = null;
   const groovy = language === "groovy";
+  // Live code is keyed as one text, so a statement over several lines is one
+  // key, on the line its key starts; a line inside a longer key starts none.
+  const { byLine: liveKeys, inside } = spansByLine(scanned.lines.map((line) => liveText(line.code || "")), language);
+  const conditions = new Array(scanned.lines.length).fill(false);
   scanned.lines.forEach((line, k) => {
-    let conditions = false;
     if (line.code) {
-      const keys = assertionKeys(liveText(line.code), language);
+      const keys = (liveKeys.get(k) || []).slice();
       // A tautology is keyed by its assertions, not its whole line, so an
       // edit elsewhere on the line does not read as a new one.
       const tautology = keys.filter(tautological);
@@ -242,34 +296,78 @@ export function assertionFacts(scanned) {
           if (label[1] !== "and") spock = label[1] === "expect" || label[1] === "then" ? { column: line.column } : null;
           code = code.slice(label[0].length);
         } else if (spock && line.column < spock.column) spock = null;
-        conditions = Boolean(spock);
-        if (spock && !keys.length && code.trim() && code.trim() !== "\"\"") {
+        conditions[k] = Boolean(spock);
+        if (spock && !keys.length && !inside.has(k) && code.trim() && code.trim() !== "\"\"") {
           if (spockCondition(code)) keys.push(squeeze(code));
           if (SPOCK_TAUTOLOGY.test(squeeze(code))) tautology.push(squeeze(code));
         }
       }
       for (const key of keys) { count(live, key); total++; }
       if (tautology.length) tautologies.push({ n: k + 1, key: tautology.join("\n"), text: scanned.raw[k].trim() });
-    } else if (groovy) conditions = Boolean(spock);
-    if (!line.comment) return;
-    const text = commentText(line.comment);
-    const keys = assertionKeys(text, language);
-    if (!keys.length && conditions && spockCondition(text)) keys.push(squeeze(text));
-    if (!keys.length) return;
-    const opener = line.block && blockSize.get(line.block) > 1 ? line.block : 0;
-    const raw = scanned.raw[k].trim();
-    const openerText = opener ? scanned.raw[opener - 1].trim() : null;
-    for (const key of keys) commented.push({ key, n: k + 1, opener, text: raw, openerText });
+    } else if (groovy) conditions[k] = Boolean(spock);
   });
+  // Comment text is keyed per group, its lines joined: a run of consecutive
+  // lines holding only a line comment, one block comment, or one trailing
+  // comment.
+  const lines = scanned.lines;
+  for (let k = 0; k < lines.length;) {
+    const line = lines[k];
+    if (!line.comment && !line.block) { k++; continue; }
+    const alone = (j) => !lines[j].block && Boolean(lines[j].comment) && !lines[j].code.trim();
+    let last = k;
+    if (line.block) while (last + 1 < lines.length && lines[last + 1].block === line.block) last++;
+    else if (alone(k)) while (last + 1 < lines.length && alone(last + 1)) last++;
+    const rows = [];
+    for (let j = k; j <= last; j++) rows.push(commentText(lines[j].comment || ""));
+    const { byLine, inside: within } = spansByLine(rows, language);
+    rows.forEach((text, i) => {
+      const n = k + i;
+      const keys = (byLine.get(i) || []).slice();
+      if (!keys.length && !within.has(i) && conditions[n] && spockCondition(text)) keys.push(squeeze(text));
+      if (!keys.length) return;
+      const opener = lines[n].block && blockSize.get(lines[n].block) > 1 ? lines[n].block : 0;
+      const raw = scanned.raw[n].trim();
+      const openerText = opener ? scanned.raw[opener - 1].trim() : null;
+      for (const key of keys) commented.push({ key, n: n + 1, opener, text: raw, openerText });
+    });
+    k = last + 1;
+  }
   for (const { at, value } of bareStrings(scanned)) {
     const openerText = scanned.raw[at].trim();
-    value.split("\n").forEach((row, i) => {
-      for (const key of assertionKeys(commentText(row), language)) {
-        commented.push({ key, n: at + i + 1, opener: at + 1, text: (scanned.raw[at + i] || "").trim(), openerText, string: true });
-      }
-    });
+    const { byLine } = spansByLine(value.split("\n").map(commentText), language);
+    for (const [i, keys] of byLine) {
+      for (const key of keys) commented.push({ key, n: at + i + 1, opener: at + 1, text: (scanned.raw[at + i] || "").trim(), openerText, string: true });
+    }
   }
   return { live, total, commented, tautologies };
+}
+
+// The keys of rows read as one text joined by line breaks: byLine maps a
+// row's index to the keys that start on it, in order, and inside holds the
+// rows a key that started on an earlier row runs over.
+function spansByLine(rows, language) {
+  const starts = [];
+  let offset = 0;
+  for (const row of rows) { starts.push(offset); offset += row.length + 1; }
+  const rowOf = (at) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= at) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  };
+  const byLine = new Map();
+  const inside = new Set();
+  const text = rows.join("\n");
+  for (const { key, at, end } of keySpans(text, language)) {
+    const row = rowOf(at);
+    if (!byLine.has(row)) byLine.set(row, []);
+    byLine.get(row).push(key);
+    for (let r = row + 1, to = rowOf(Math.max(at, end - 1)); r <= to; r++) inside.add(r);
+  }
+  return { byLine, inside };
 }
 
 // Inline snapshots: the expected value a snapshot matcher holds in the test

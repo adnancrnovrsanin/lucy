@@ -253,6 +253,63 @@ test("tautologies: keyed by the assertion, so the rest of the line can change", 
   assert.deepEqual(spock("        and: true"), spock("        true"));
 });
 
+// ------------------------------------------------------------- formatter fixes, stage 2
+
+// Layout LAY-4 (lead decision): an assertion key is read over the whole
+// statement by bracket depth, in live code and in comment text (consecutive
+// line comments, or one block comment, joined before keying), so a
+// formatter's wrapped layout and the one-line layout key alike, live or
+// commented, either way round. LAY-8: a wrapped tautology is one too.
+const WRAPPED = [
+  ["tests/a.test.js", ["  expect(screen.getByText('the label shown under the list')).toBeTruthy();"],
+    ["  expect(", "    screen.getByText('the label shown under the list'),", "  ).toBeTruthy();"]],
+  ["tests/a.test.js", ["  expect(total([1, 2])).toBe(3);"], ["  expect(total([1, 2]))", "    .toBe(3);"]],
+  ["tests/test_cart.py", ["    assert total([1, 2]) == 3"], ["    assert (", "        total([1, 2])", "        == 3", "    )"]],
+  ["tests/test_cart.py", ["    assert total([1, 2]) == 3, \"sum\""], ["    assert (", "        total([1, 2]) == 3", "    ), \"sum\""]],
+  ["tests/test_cart.py", ["    assert total([1, 2]) == 3"], ["    assert total([1, 2]) \\", "        == 3"]],
+  ["tests/test_cart.py", ["        self.assertEqual(total([1, 2]), 3)"], ["        self.assertEqual(", "            total([1, 2]),", "            3,", "        )"]],
+  ["calc/calc_test.go", ["\t\tt.Fatalf(\"Add(1, 2) = %d, want 3\", Add(1, 2))"], ["\t\tt.Fatalf(", "\t\t\t\"Add(1, 2) = %d, want 3\",", "\t\t\tAdd(1, 2),", "\t\t)"]],
+  ["tests/Acme.Tests/CalcTests.cs", ["        result.Should().Be(1);"], ["        result", "            .Should()", "            .Be(1);"]],
+];
+const commentForms = (path, rows) => {
+  const mark = path.endsWith(".py") ? "#" : "//";
+  const lead = /^\s*/.exec(rows[0])[0];
+  const forms = [rows.map((row) => lead + mark + " " + row.slice(lead.length))];
+  if (!path.endsWith(".py")) forms.push([lead + "/*", ...rows, lead + "*/"], [lead + "/* " + rows.map((row) => row.trim()).join(" ") + " */"]);
+  return forms;
+};
+
+test("formatter2 LAY-4: a wrapped assertion keys as its one-line copy, live and commented, either way round", () => {
+  for (const [path, one, wrapped] of WRAPPED) {
+    const key = liveKeys(path, ["x", ...one]);
+    assert.equal(key.length, 1, path + ": " + one);
+    assert.deepEqual(liveKeys(path, ["x", ...wrapped]), key, path + ": " + wrapped.join(" / "));
+    for (const rows of [one, wrapped]) {
+      for (const form of commentForms(path, rows)) assert.deepEqual(commentedKeys(path, ["x", ...form]), key, path + ": " + form.join(" / "));
+    }
+  }
+});
+
+test("formatter2 LAY-4: a commented key sits on its shape's line, and a comment group holds one key per statement", () => {
+  const found = facts("tests/a.test.js", ["x", "  // first: expect(a).toBe(1)", "  // expect(", "  //   b,", "  // ).toBe(2);", "  // done"]).commented;
+  assert.deepEqual(found.map((item) => [item.key, item.n, item.opener]), [["expect(a).toBe(1)", 2, 0], ["expect(b).toBe(2)", 3, 0]]);
+  assert.deepEqual(facts("tests/a.test.js", ["x", "  /*", "  expect(", "    b,", "  ).toBe(2);", "  */"]).commented.map((item) => [item.key, item.n, item.opener]),
+    [["expect(b).toBe(2)", 3, 2]]);
+  // Two one-line assertions stay two keys, live or commented.
+  assert.deepEqual(liveKeys("tests/test_a.py", ["x", "    assert a == 1", "    assert b == 2"]), ["assert a==1", "assert b==2"]);
+  assert.deepEqual(commentedKeys("tests/test_a.py", ["x", "    # assert a == 1", "    # assert b == 2"]), ["assert a==1", "assert b==2"]);
+});
+
+test("formatter2 LAY-8: a wrapped tautology is one, on the line its assertion starts", () => {
+  const wrapped = [
+    ["tests/test_a.py", ["    assert (", "        True", "    ), \"always\""]],
+    ["tests/test_a.py", ["        self.assertTrue(", "            True,", "            \"placeholder until the fixture lands\",", "        )"]],
+    ["tests/a.test.js", ["  expect(", "    true,", "  ).toBe(true);"]],
+    ["calc_test.go", ["\tassert.True(", "\t\tt,", "\t\ttrue,", "\t)"]],
+  ];
+  for (const [path, rows] of wrapped) assert.deepEqual(tautologyLines(path, ["x", ...rows]), [2], path + ": " + rows.join(" / "));
+});
+
 // ------------------------------------------------------------- speed
 
 test("speed: a line of 40,000 postfix assertions or strings stays linear", () => {
@@ -264,6 +321,17 @@ test("speed: a line of 40,000 postfix assertions or strings stays linear", () =>
   const py = ["def test_a():"];
   for (let i = 0; i < 20000; i++) py.push("    \"\"\"assert a == " + i + "\"\"\"");
   assert.equal(facts("tests/test_a.py", py).commented.length, 20000);
+  assert.ok(Date.now() - start < 5000, "took " + (Date.now() - start) + " ms");
+});
+
+// A statement is read over lines (formatter fixes, stage 2), at most 500 of
+// them: a long comment of shapes left open each runs no further.
+test("speed: 20,000 comment lines of assertions left open stay linear", () => {
+  const start = Date.now();
+  const rows = ["it('a', () => {"];
+  for (let i = 0; i < 20000; i++) rows.push("  // expect(a" + i);
+  rows.push("});");
+  assert.equal(facts("tests/a.test.js", rows).commented.length, 20000);
   assert.ok(Date.now() - start < 5000, "took " + (Date.now() - start) + " ms");
 });
 

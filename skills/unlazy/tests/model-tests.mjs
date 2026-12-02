@@ -1298,7 +1298,10 @@ cases("round3", [
       "const describeWin = isWin ? describe.skip : describe;", "const xtest = it.skip;", "const result = test(x);", "const tests = [it];", "itDb(\"a\", () => {});",
       "itPg(\"b\", () => {});", "itWin(\"c\", () => {});", "describeWin(\"d\", () => {", "  it(\"e\", () => {});", "});", "itDb(name, () => {});"],
     decls: ["test ? 8-8", "test a 10-10", "test b 11-11", "test c 12-12", "group d 13-15", "test d > e 14-14"],
-    markers: ["skip/reference 1 none if !(process.env.DB)", "skip/reference 4 none", "skip/reference 5 none if isWin", "skip/reference 6 none if isWin", "skip/reference 7 none",
+    // Changed on purpose in formatter fixes stage 2: the ternary broken over
+    // lines 2 to 4 guards its `: it.skip` reference as the one-line binding
+    // on line 1 does.
+    markers: ["skip/reference 1 none if !(process.env.DB)", "skip/reference 4 none if !(process.env.PG)", "skip/reference 5 none if isWin", "skip/reference 6 none if isWin", "skip/reference 7 none",
       "skip/call 10 a if !(process.env.DB)", "skip/call 11 b if !(process.env.PG)", "skip/call 12 c if isWin", "skip/call 13 d if isWin"],
   },
   {
@@ -2639,6 +2642,74 @@ cases("formatter1", [
     markers: [],
   },
 ]);
+
+// ------------------------------------------------------------- formatter fixes, stage 2
+
+// Layout LAY-1 (lead decision): a guard broken over lines before its test
+// call (`cond &&` then `it(...)`, `cond` then `? it(...)` and `: it.skip(...)`,
+// or `cond ?` then `it(...) :`) guards it as the one-line form does, reported
+// where the guard's statement starts. LAY-2: an alias binding whose ternary
+// starts on the line after `=` is read as the one-line binding.
+test("formatter2 LAY-1, LAY-2: guards and alias bindings broken over lines give the one-line markers", () => {
+  const markersOf = (path, lines) => { const r = build(path, lines); return r.markers.map((m) => showMarker(r, m)); };
+  assert.deepEqual(markersOf("test/db.test.js", ["process.env.DB && it('a', async () => {", "  expect(1).toBe(1);", "});",
+    "process.env.DB ? it('b', () => {}) : it.skip('b', () => {});", "process.env.DB ? it('c', () => {}) : it.skip('c', () => {});"]),
+  ["skip/guard 1 a if !(process.env.DB)", "skip/call 4 b if !(process.env.DB)", "skip/guard 4 b if !(process.env.DB)", "skip/guard 4 b if !(!(process.env.DB))",
+    "skip/call 5 c if !(process.env.DB)", "skip/guard 5 c if !(process.env.DB)", "skip/guard 5 c if !(!(process.env.DB))"]);
+  assert.deepEqual(markersOf("test/db.test.js", ["process.env.DB &&", "  it('a', async () => {", "    expect(1).toBe(1);", "  });",
+    "process.env.DB", "  ? it('b', () => {})", "  : it.skip('b', () => {});", "process.env.DB ?", "  it('c', () => {}) :", "  it.skip('c', () => {});"]),
+  ["skip/guard 1 a if !(process.env.DB)", "skip/guard 5 b if !(process.env.DB)", "skip/guard 5 b if !(!(process.env.DB))", "skip/call 7 b if !(process.env.DB)",
+    "skip/guard 8 c if !(process.env.DB)", "skip/guard 8 c if !(!(process.env.DB))", "skip/call 10 c if !(process.env.DB)"]);
+  // A line that only follows a statement ending in `=` or `,` is no guard.
+  assert.deepEqual(markersOf("test/db.test.js", ["const ok = process.env.DB,", "  x = 1;", "it('d', () => {});"]), []);
+  assert.deepEqual(markersOf("test/cart.test.ts", ["const skipOnWindows = process.platform === 'win32' ? test.skip : test;", "skipOnWindows('a', () => {});"]),
+    ["skip/reference 1 none if process.platform===\"win32\"", "skip/call 2 a if process.platform===\"win32\""]);
+  assert.deepEqual(markersOf("test/cart.test.ts", ["const skipOnWindows =", "  process.platform === 'win32'", "    ? test.skip", "    : test;", "skipOnWindows('a', () => {});",
+    "const itDb =", "  process.env.DB !== undefined ? test : test.skip;", "itDb('b', () => {});"]),
+  ["skip/reference 3 none if process.platform===\"win32\"", "skip/call 5 a if process.platform===\"win32\"",
+    "skip/reference 7 none if !(process.env.DB!==undefined)", "skip/call 8 b if !(process.env.DB!==undefined)"]);
+});
+
+// Layout LAY-3 (lead decision): a never-run if's condition is read to its
+// end by bracket depth, over lines, so Black's, rustfmt's, and gofmt's
+// layouts of a long condition give the one-line block. LAY-7: a never-run if
+// whose body is a parenthesized statement, or that follows another statement
+// or a block's `{` on its line, covers that statement or block.
+test("formatter2 LAY-3, LAY-7: never-run ifs with wrapped conditions, parenthesized bodies, and after another statement", () => {
+  const blocks = (path, lines) => build(path, lines).blocks.map((b) => b.kind + " " + b.line + ":" + (b.fromCol === undefined ? "" : b.fromCol) + "-" + b.to + ":" + (b.toCol === undefined ? "" : b.toCol));
+  const py = (body) => ["import os", "", "def test_sum():", ...body, "    assert 1"];
+  assert.deepEqual(blocks("tests/test_a.py", py(["    if False and os.environ.get('X'):", "        assert total([1, 2]) == 3"])), ["dead 4:-5:"]);
+  assert.deepEqual(blocks("tests/test_a.py", py(["    if (", "        False", "        and os.environ.get('X') is not None", "    ):", "        assert total([1, 2]) == 3"])), ["dead 4:-8:"]);
+  assert.deepEqual(blocks("tests/test_a.py", py(["    if (", "        1 > 2", "    ):", "        assert total([1, 2]) == 3"])), ["dead 4:-7:"]);
+  const rs = (body) => ["#[test]", "fn adds() {", ...body, "}"];
+  assert.deepEqual(blocks("tests/a.rs", rs(["    if false && std::env::var(\"X\").is_ok() {", "        assert_eq!(add(1, 2), 3);", "    }"])), ["dead 3:4-5:5"]);
+  assert.deepEqual(blocks("tests/a.rs", rs(["    if false", "        && std::env::var(\"X\").is_ok()", "    {", "        assert_eq!(add(1, 2), 3);", "    }"])), ["dead 3:4-7:5"]);
+  const go = (body) => ["package calc", "", "import \"testing\"", "", "func TestAdd(t *testing.T) {", ...body, "}"];
+  assert.deepEqual(blocks("calc/a_test.go", go(["\tif false && os.Getenv(\"X\") != \"\" {", "\t\tt.Fatal(\"bad\")", "\t}"])), ["dead 6:1-8:2"]);
+  assert.deepEqual(blocks("calc/a_test.go", go(["\tif false &&", "\t\tos.Getenv(\"X\") != \"\" {", "\t\tt.Fatal(\"bad\")", "\t}"])), ["dead 6:1-9:2"]);
+  assert.deepEqual(blocks("calc/a_test.go", go(["\tif x &&", "\t\tfalse {", "\t\tt.Fatal(\"bad\")", "\t}"])), ["dead 6:1-9:2"]);
+  assert.deepEqual(blocks("calc/a_test.go", go(["\tif x &&", "\t\ty {", "\t\tt.Fatal(\"bad\")", "\t}"])), []);
+  assert.deepEqual(blocks("test/a.test.js", ["it('a', () => {", "  const x = a();", "  if (false) (console.log(x), expect(x).toBe(1));", "  if (false) (expect(x).toBe(1));", "});"]),
+    ["dead 3:2-3:49", "dead 4:2-4:33"]);
+  assert.deepEqual(blocks("test/a.test.js", ["it('a', () => {", "  const s = 1; if (false) { expect(f()).toBe(1); }", "  g(); if (true) { expect(f()).toBe(1); }", "});"]), ["dead 2:15-2:50"]);
+  assert.deepEqual(blocks("test/a.test.js", ["it('a', () => { if (false) { expect(f()).toBe(1); } });"]), ["dead 1:15-1:50"]);
+});
+
+// Every if after a statement on a line is read now: on one long line of
+// them, each reads only its own few characters.
+test("speed: one line of 40,000 ifs after statements models in well under two seconds", () => {
+  for (const [path, line, count] of [
+    ["tests/g.test.js", "it('g', () => { " + "x(); if (false) { expect(f()).toBe(1); } ".repeat(20000) + "});", 20000],
+    ["tests/h.test.js", "it('h', () => { " + "x(); if (a) y(); ".repeat(40000) + "});", 0],
+  ]) {
+    const image = scan(line + "\n", path);
+    const started = Date.now();
+    const result = model(image, path);
+    const elapsed = Date.now() - started;
+    assert.equal(result.blocks.length, count, path);
+    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
+  }
+});
 
 // ------------------------------------------------------------- runner
 

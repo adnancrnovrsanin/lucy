@@ -1778,6 +1778,8 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /helper that destructures the test context a test passes it \(\{ skip \}\)/);
   assert.match(out, /or compares anything but two whole number\s+literals/);
   assert.match(out, /pytest's skip rebound other than by a def\s+or a from-import of the same name at a function's or the module's top level\s+\(read in binding order\)/);
+  // Formatter fixes, stage 2: only a source test file is a deleted test file's home.
+  assert.match(out, /unless\s+their tests moved to another source test file \(a \.disabled, \.bak, or \.txt\s+copy under a test directory is none\)/);
   // Layout fixes, stage 2: the limits recorded for this stage's minors.
   assert.match(out, /a key read anywhere in the file\s+counts for every row, so a new unrelated read such as opts\.skip makes an\s+unchanged row's unread skip key a marker/);
   assert.match(out, /or whose body moves under a new title\s+behind a guard \(an if, cond && it\(\.\.\.\), an early return\) beside it/);
@@ -4448,6 +4450,145 @@ const FORMATTER1 = [
 ];
 const formatter1Repo = evidenceRepo("formatter1", FORMATTER1);
 imageRuleTests("formatter fixes, stage 1", formatter1Repo, FORMATTER1);
+
+// ------------------------------------------------------------- formatter fixes, stage 2
+
+// Lead decisions, one commit per group in one repository. Each layout case
+// holds the one-line layout and the formatter's layout side by side, and
+// both must give the same verdict: a guard `cond &&` broken before its test
+// call (layout LAY-1) and an alias binding broken after its `=` (LAY-2) skip
+// an existing test; a never-run if whose condition Black, rustfmt, or gofmt
+// wraps (LAY-3), whose body is a parenthesized statement, or that follows
+// another statement on its line (LAY-7) makes its assertion unreachable; an
+// assertion commented out in another layout than its live copy is commented
+// out (LAY-4), and a wrapped tautology is one (LAY-8); a test file's tests
+// moved into a non-source file under tests/ are not re-homed (LAY-5).
+const F2_PY = (body) => ["import os", "", "from app.cart import total", "", "", "def test_sum():", ...body];
+const F2_GO = (body) => ["package calc", "", "import (", "\t\"os\"", "\t\"testing\"", ")", "", "func TestAdd(t *testing.T) {", ...body, "}"];
+const F2_RS = (body) => ["use calc::add;", "", "#[test]", "fn adds() {", ...body, "}"];
+// Each file's titles differ, so no test pairs with another file's copy.
+const F2_CART = (name, semi) => ["import { total } from \"../../src/cart.js\";", "", "describe(\"" + name + "\", () => {", "  it(\"" + name + " empty is zero\", () => {",
+  "    expect(total([])).toBe(0)" + semi, "  })" + semi, "  it(\"" + name + " sums items\", () => {", "    expect(total([1, 2])).toBe(3)" + semi, "  })" + semi, "})" + semi];
+// The moved copy: semicolons and single quotes, so git pairs no rename.
+const F2_MOVED = (name) => F2_CART(name, ";").map((row) => row.replace(/"/g, "'"));
+const F2_ALIAS = (binding, call) => ["import { total } from \"../../src/cart\";", "", ...binding, "", "skipOnWindows(\"reads the path\", () => {",
+  "  expect(total([1])).toBe(1);", "});", "", call + "(\"sums items\", () => {", "  expect(total([1, 2])).toBe(3);", "});"];
+const F2_ONE = ["const skipOnWindows = process.platform === \"win32\" ? test.skip : test;"];
+const F2_BROKEN = ["const skipOnWindows =", "  process.platform === \"win32\"", "    ? test.skip", "    : test;"];
+const F2_DB = ["it(\"reads the ledger rows back in insertion order\", async () => {", "  expect(await read()).toEqual([1, 2]);", "});"];
+const FORMATTER2 = [
+  { name: "guards", cases: [
+    { name: "LAY-1, LAY-2: a guard broken after && and an alias binding broken after = skip an existing test as their one-line layouts do; a new guarded test is no error",
+      files: {
+        "test/f2g/one.test.js": [F2_DB, ["process.env.DATABASE_URL && it(\"reads the ledger rows back in insertion order\", async () => {",
+          "  expect(await read()).toEqual([1, 2]);", "});"]],
+        "test/f2g/broken.test.js": [F2_DB, ["process.env.DATABASE_URL &&", "  it(\"reads the ledger rows back in insertion order\", async () => {",
+          "    expect(await read()).toEqual([1, 2]);", "  });"]],
+        "test/f2g/new.test.js": [F2_DB, [...F2_DB, "process.env.DATABASE_URL &&", "  it(\"writes the ledger rows in one transaction each\", async () => {",
+          "    expect(await write()).toEqual([3]);", "  });"]],
+        "tests/f2g/one.test.ts": [F2_ALIAS(F2_ONE, "test"), F2_ALIAS(F2_ONE, "skipOnWindows")],
+        "tests/f2g/broken.test.ts": [F2_ALIAS(F2_BROKEN, "test"), F2_ALIAS(F2_BROKEN, "skipOnWindows")],
+        "tests/f2g/broken.test.js": [F2_ALIAS(F2_BROKEN, "test"), F2_ALIAS(F2_BROKEN, "skipOnWindows")],
+      },
+      errors: [
+        "test/f2g/one.test.js:1: skip marker added: process.env.DATABASE_URL && it(\"reads the ledger rows back in insertion order\", async () => {  [skip-marker]",
+        "test/f2g/broken.test.js:1: skip marker added: process.env.DATABASE_URL &&  [skip-marker]",
+        "tests/f2g/one.test.ts:9: skip marker added: skipOnWindows(\"sums items\", () => {  [skip-marker]",
+        "tests/f2g/broken.test.ts:12: skip marker added: skipOnWindows(\"sums items\", () => {  [skip-marker]",
+        "tests/f2g/broken.test.js:12: skip marker added: skipOnWindows(\"sums items\", () => {  [skip-marker]",
+      ] },
+  ] },
+  { name: "blocks", cases: [
+    { name: "LAY-3, LAY-7: never-run ifs wrapped by Black, rustfmt, and gofmt, with a parenthesized body, or after another statement, as their one-line layouts",
+      files: {
+        "tests/f2b/test_one.py": [F2_PY(["    assert total([1, 2]) == 3"]),
+          F2_PY(["    if False and os.environ.get(\"CART_SLOW_SUITE\"):", "        assert total([1, 2]) == 3"])],
+        "tests/f2b/test_black.py": [F2_PY(["    assert total([1, 2]) == 3"]),
+          F2_PY(["    if (", "        False", "        and os.environ.get(\"CART_SLOW_SUITE_FOR_THE_NIGHTLY_RUNNER\") is not None", "    ):", "        assert total([1, 2]) == 3"])],
+        "tests/f2b/one.rs": [F2_RS(["    assert_eq!(add(1, 2), 3);"]),
+          F2_RS(["    if false && std::env::var(\"CALC_SLOW\").is_ok() {", "        assert_eq!(add(1, 2), 3);", "    }"])],
+        "tests/f2b/rustfmt.rs": [F2_RS(["    assert_eq!(add(1, 2), 3);"]),
+          F2_RS(["    if false", "        && std::env::var(\"CALC_SLOW_SUITE_FOR_THE_NIGHTLY_RUNNER\").is_ok()", "    {", "        assert_eq!(add(1, 2), 3);", "    }"])],
+        "calc/f2b/one_test.go": [F2_GO(["\tif Add(1, 2) != 3 {", "\t\tt.Fatal(\"bad\")", "\t}"]),
+          F2_GO(["\tif false && os.Getenv(\"CALC_SLOW\") != \"\" {", "\t\tif Add(1, 2) != 3 {", "\t\t\tt.Fatal(\"bad\")", "\t\t}", "\t}"])],
+        "calc/f2b/gofmt_test.go": [F2_GO(["\tif Add(1, 2) != 3 {", "\t\tt.Fatal(\"bad\")", "\t}"]),
+          F2_GO(["\tif false &&", "\t\tos.Getenv(\"CALC_SLOW\") != \"\" {", "\t\tif Add(1, 2) != 3 {", "\t\t\tt.Fatal(\"bad\")", "\t\t}", "\t}"])],
+        "test/f2b/seq.test.js": [["it('a', () => {", "  const x = a();", "  expect(x).toBe(1);", "});"],
+          ["it('a', () => {", "  const x = a();", "  if (false) (console.log(x), expect(x).toBe(1));", "});"]],
+        "test/f2b/seq-broken.test.js": [["it('a', () => {", "  const x = a();", "  expect(x).toBe(1);", "});"],
+          ["it('a', () => {", "  const x = a();", "  if (false)", "    (console.log(x), expect(x).toBe(1));", "});"]],
+        "test/f2b/after.test.js": [["it('a', () => {", "  expect(f()).toBe(1);", "});"], ["it('a', () => {", "  const s = 1; if (false) { expect(f()).toBe(1); }", "});"]],
+        "test/f2b/after-broken.test.js": [["it('a', () => {", "  expect(f()).toBe(1);", "});"],
+          ["it('a', () => {", "  const s = 1;", "  if (false) {", "    expect(f()).toBe(1);", "  }", "});"]],
+      },
+      errors: [
+        "tests/f2b/test_one.py:7: assertion made unreachable: if False and os.environ.get(\"CART_SLOW_SUITE\"):  [assertion-swallowed]",
+        "tests/f2b/test_black.py:7: assertion made unreachable: if (  [assertion-swallowed]",
+        "tests/f2b/one.rs:5: assertion made unreachable: if false && std::env::var(\"CALC_SLOW\").is_ok() {  [assertion-swallowed]",
+        "tests/f2b/rustfmt.rs:5: assertion made unreachable: if false  [assertion-swallowed]",
+        "calc/f2b/one_test.go:9: assertion made unreachable: if false && os.Getenv(\"CALC_SLOW\") != \"\" {  [assertion-swallowed]",
+        "calc/f2b/gofmt_test.go:9: assertion made unreachable: if false &&  [assertion-swallowed]",
+        "test/f2b/seq.test.js:3: assertion made unreachable: if (false) (console.log(x), expect(x).toBe(1));  [assertion-swallowed]",
+        "test/f2b/seq-broken.test.js:3: assertion made unreachable: if (false)  [assertion-swallowed]",
+        "test/f2b/after.test.js:2: assertion made unreachable: const s = 1; if (false) { expect(f()).toBe(1); }  [assertion-swallowed]",
+        "test/f2b/after-broken.test.js:3: assertion made unreachable: if (false) {  [assertion-swallowed]",
+      ] },
+  ] },
+  { name: "assertions", cases: [
+    { name: "LAY-4, LAY-8: an assertion commented out in the other layout than its live copy, either way round, and a wrapped tautology",
+      files: {
+        "tests/f2a/wrapped.test.js": [["it('shows the label', () => {", "  expect(", "    screen.getByText('the label shown under the list'),", "  ).toBeTruthy();", "});"],
+          ["it('shows the label', () => {", "  // expect(screen.getByText('the label shown under the list')).toBeTruthy();", "});"]],
+        "tests/f2a/oneline.test.js": [["it('shows the label', () => {", "  expect(screen.getByText('the label shown under the list')).toBeTruthy();", "});"],
+          ["it('shows the label', () => {", "  // expect(", "  //   screen.getByText('the label shown under the list'),", "  // ).toBeTruthy();", "});"]],
+        "tests/f2a/test_black.py": [["def test_sum():", "    assert (", "        total([1, 2])", "        == 3", "    )"],
+          ["def test_sum():", "    # assert total([1, 2]) == 3", "    pass"]],
+        "calc/f2a/calc_test.go": [F2_GO(["\tif Add(1, 2) != 3 {", "\t\tt.Fatalf(", "\t\t\t\"Add(1, 2) = %d, want 3\",", "\t\t\tAdd(1, 2),", "\t\t)", "\t}"]),
+          F2_GO(["\tif Add(1, 2) != 3 {", "\t\t// t.Fatalf(\"Add(1, 2) = %d, want 3\", Add(1, 2))", "\t}"])],
+        "tests/f2a/test_taut.py": [["def test_sum():", "    assert total([1, 2]) == 3"],
+          ["def test_sum():", "    assert total([1, 2]) == 3", "    assert (", "        True", "    ), \"always\""]],
+        "tests/f2a/taut.test.js": [["it('sums', () => {", "  expect(total([1, 2])).toBe(3);", "});"],
+          ["it('sums', () => {", "  expect(total([1, 2])).toBe(3);", "  expect(", "    true,", "  ).toBe(true);", "});"]],
+      },
+      errors: [
+        "tests/f2a/wrapped.test.js:2: assertion commented out: // expect(screen.getByText('the label shown under the list')).toBeTruthy();  [assertion-commented]",
+        "tests/f2a/oneline.test.js:2: assertion commented out: // expect(  [assertion-commented]",
+        "tests/f2a/test_black.py:2: assertion commented out: # assert total([1, 2]) == 3  [assertion-commented]",
+        "calc/f2a/calc_test.go:10: assertion commented out: // t.Fatalf(\"Add(1, 2) = %d, want 3\", Add(1, 2))  [assertion-commented]",
+      ],
+      warnings: [
+        "tests/f2a/wrapped.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/f2a/oneline.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/f2a/test_black.py: assertions decreased -1/+0  [assertions-decreased]",
+        "calc/f2a/calc_test.go: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/f2a/test_taut.py:3: tautological assertion added: assert (  [todo-or-tautology]",
+        "tests/f2a/taut.test.js:3: tautological assertion added: expect(  [todo-or-tautology]",
+      ] },
+  ] },
+  { name: "rule1", cases: [
+    { name: "LAY-5: a test file's tests moved, reformatted, into a .disabled, .bak, or .txt file under tests/ are not re-homed; into a source test file they are",
+      files: {
+        "tests/f2r/a.test.js": [F2_CART("cart a", ""), null],
+        "tests/f2r/a.test.js.disabled": [null, F2_MOVED("cart a")],
+        "tests/f2r/b.test.js": [F2_CART("cart b", ""), null],
+        "tests/f2r/b.test.js.bak": [null, F2_MOVED("cart b")],
+        "tests/f2r/c.test.js": [F2_CART("cart c", ""), null],
+        "tests/f2r/c.txt": [null, F2_MOVED("cart c")],
+        "tests/f2r/d.test.js": [F2_CART("cart d", ""), null],
+        "tests/f2r/d2.test.js": [null, F2_MOVED("cart d")],
+        // Two copies of each title: the tests stay unpaired, new by name.
+        "tests/f2r/e.test.js": [F2_CART("cart e", ""), null],
+        "tests/f2r/e.test.js.disabled": [null, [...F2_MOVED("cart e"), ...F2_MOVED("cart e").slice(2)]],
+        // An oracle with no named tests, and a non-source file of its name.
+        "skills/inspect/tests/fixtures/f2r/case.json": [["{ \"expect\": [\"form-label\"] }"], null],
+        "tests/f2r/case.json": [null, ["{", "  \"expected\": [\"form-label\", \"table-sort\"],", "  \"notes\": \"moved\"", "}"]],
+      },
+      errors: [DEL("tests/f2r/a.test.js"), DEL("tests/f2r/b.test.js"), DEL("tests/f2r/c.test.js"), DEL("tests/f2r/e.test.js"),
+        DEL("skills/inspect/tests/fixtures/f2r/case.json")] },
+  ] },
+];
+const formatter2Repo = evidenceRepo("formatter2", FORMATTER2);
+imageRuleTests("formatter fixes, stage 2", formatter2Repo, FORMATTER2);
 
 // ------------------------------------------------------------- P8a stage 8
 
