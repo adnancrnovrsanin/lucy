@@ -513,6 +513,116 @@ test("regress LAYV10-3: an expect on a literal with a message string is a tautol
   }
 });
 
+// ------------------------------------------------------------- regression fixes, round 2
+
+// Layout LAYV11-1 (lead decision): an assertion call that is an argument of a
+// call or an item of an array ends at the comma or the closing bracket at its
+// own depth, never running into the next sibling, so its live and commented
+// copies key alike on one line and wrapped, and one line of N siblings gives N
+// keys. A statement-form assertion (`assert x, "msg"`, `assert_equal 5, x`)
+// keeps the commas that belong to it.
+const SIBLINGS = [
+  ["tests/cart.test.ts", ["  await Promise.all([expect(load(1)).resolves.toBeTruthy(), expect(load(2)).resolves.toBeTruthy()]);"],
+    ["  await Promise.all([", "    expect(load(1)).resolves.toBeTruthy(),", "    expect(load(2)).resolves.toBeTruthy(),", "  ]);"],
+    ["  await Promise.all([/* expect(load(1)).resolves.toBeTruthy(), */ expect(load(2)).resolves.toBeTruthy()]);"],
+    ["  await Promise.all([", "    // expect(load(1)).resolves.toBeTruthy(),", "    expect(load(2)).resolves.toBeTruthy(),", "  ]);"],
+    ["expect(load(1)).resolves.toBeTruthy()", "expect(load(2)).resolves.toBeTruthy()"]],
+  ["src/test/java/calc/UserTest.java", ["        assertAll(\"user\", () -> assertEquals(\"ann\", user.getName()), () -> assertEquals(30, user.getAge()));"],
+    ["        assertAll(", "            \"user\",", "            () -> assertEquals(\"ann\", user.getName()),", "            () -> assertEquals(30, user.getAge()));"],
+    ["        assertAll(\"user\", /* () -> assertEquals(\"ann\", user.getName()), */ () -> assertEquals(30, user.getAge()));"],
+    ["        assertAll(", "            \"user\",", "            // () -> assertEquals(\"ann\", user.getName()),", "            () -> assertEquals(30, user.getAge()));"],
+    ["assertAll(\"\",()->assertEquals(\"\",user.getName()),()->assertEquals(30,user.getAge()))", "assertEquals(\"\",user.getName())", "assertEquals(30,user.getAge())"]],
+];
+
+test("regress LAYV11-1: a commented-out sibling assertion keys as its live copy on one line and wrapped", () => {
+  for (const [path, one, wrapped, oneCommented, wrappedCommented, keys] of SIBLINGS) {
+    assert.deepEqual(liveKeys(path, ["x", ...one]), keys, path + ": " + one.join(" / "));
+    assert.deepEqual(liveKeys(path, ["x", ...wrapped]), keys, path + ": " + wrapped.join(" / "));
+    for (const rows of [oneCommented, wrappedCommented]) {
+      assert.deepEqual(commentedKeys(path, ["x", ...rows]), [keys[keys.length - 2]], path + ": " + rows.join(" / "));
+      assert.ok(liveKeys(path, ["x", ...rows]).includes(keys[keys.length - 1]), path + ": " + rows.join(" / "));
+    }
+  }
+});
+
+test("regress LAYV11-1: one line of sibling assertions gives one key each; statement forms keep their commas", () => {
+  assert.deepEqual(keysOf("tests/a.test.js", "  await Promise.all([expect(a).resolves.toBe(1), expect(b).resolves.toBe(2), expect(c).resolves.toBe(3)]);"),
+    ["expect(a).resolves.toBe(1)", "expect(b).resolves.toBe(2)", "expect(c).resolves.toBe(3)"]);
+  assert.deepEqual(keysOf("src/test/kotlin/A.kt", "        listOf(a shouldBe 1, b shouldBe 2)"), ["a shouldBe 1", "b shouldBe 2"]);
+  // A callback's assertion followed by a timeout argument keys alone.
+  assert.deepEqual(keysOf("tests/a.test.js", "it(\"a\", () => expect(a).toBe(1), 5000);"), ["expect(a).toBe(1)"]);
+  assert.deepEqual(liveKeys("tests/a.test.js", ["x", "it(\"a\", () =>", "  expect(a).toBe(1),", ");"]), ["expect(a).toBe(1)"]);
+  assert.deepEqual(keysOf("tests/test_a.py", "    assert (x == 1), \"msg\""), ["assert x==1,\"\""]);
+  assert.deepEqual(liveKeys("tests/test_a.py", ["x", "    assert (", "        x == 1", "    ), \"msg\""]), ["assert x==1,\"\""]);
+  assert.deepEqual(keysOf("test/calc_test.rb", "    [1].each { |x| assert_equal 5, x }"), ["assert_equal 5,x"]);
+  assert.deepEqual(keysOf("test/calc_test.rb", "    check(assert_equal 5, x)"), ["assert_equal 5,x"]);
+});
+
+// The sibling keys cost linear time: 8,000 siblings on one line once took
+// 35 s, each key running on to the closing bracket.
+test("regress LAYV11-1: one line of many sibling assertions keys in linear time", () => {
+  const measure = (n) => {
+    const line = "  await Promise.all([" + Array.from({ length: n }, (_, k) => "expect(f(" + k + ")).resolves.toBe(" + k + ")").join(", ") + "]);";
+    const started = Date.now();
+    assert.equal(keysOf("tests/a.test.js", line).length, n);
+    return Date.now() - started;
+  };
+  const calibration = measure(800);
+  const elapsed = measure(8000);
+  assert.ok(elapsed < 2000 || elapsed / Math.max(calibration, 1) < 20, "took " + elapsed + " ms, calibration " + calibration + " ms");
+});
+
+// Hunt R6: a blank line joins a run of commented lines only after a line
+// that leaves its statement unfinished (a comma, an opening bracket, or an
+// operator at its end), so prose with an open bracket does not swallow a
+// commented assertion after a blank line.
+test("regress R6: prose with an open bracket before a blank line ends its group", () => {
+  const rows = ["x", "        val result = add(2, 3)", "        // shouldBe is flaky here (see the CI notes", "", "        // result shouldBe 5"];
+  assert.ok(commentedKeys("src/test/kotlin/CalcTest.kt", rows).includes("result shouldBe 5"));
+  assert.ok(commentedKeys("test/calc_test.rb", ["x", "    # _(a).must_equal is flaky (see the CI notes", "", "    # _(b).must_equal 2"]).includes("_(b).must_equal 2"));
+  // The line before the blank decides, not the group's first line.
+  assert.ok(commentedKeys("src/test/kotlin/CalcTest.kt", ["x", "        // listOf(", "        // shouldBe is flaky here (see the CI notes", "", "        // result shouldBe 5"])
+    .includes("result shouldBe 5"));
+  // A blank line after an opening bracket or an arrow still joins.
+  assert.deepEqual(commentedKeys("tests/a.test.js", ["x", "  // expect(config).toEqual({", "", "  //   name: 'app',", "  // });"]), ["expect(config).toEqual({name:\"\"})"]);
+  assert.deepEqual(commentedKeys("tests/a.test.js", ["x", "  // expect(() =>", "", "  //   parse('x')).toThrow();"]), ["expect(()=>parse(\"\")).toThrow()"]);
+});
+
+// Hunt R7: a matcher after an assertion block keys from the block's closing
+// brace (`}.message shouldBe "boom"`), on one line and wrapped, so deleting it
+// shows.
+test("regress R7: a matcher after an assertion block keys from its closing brace", () => {
+  const keys = ["shouldThrow<IllegalStateException>", "state shouldBe 1", "}.message shouldBe\"\""];
+  assert.deepEqual(liveKeys("src/test/kotlin/ErrTest.kt", ["x", "        shouldThrow<IllegalStateException> {", "            state shouldBe 1", "            service.call()",
+    "        }.message shouldBe \"boom\""]), keys);
+  assert.deepEqual(liveKeys("src/test/kotlin/ErrTest.kt", ["x", "        shouldThrow<IllegalStateException> { state shouldBe 1; service.call() }.message shouldBe \"boom\""]), keys);
+  // From the block's close, past later calls on the chain.
+  assert.deepEqual(liveKeys("src/test/kotlin/ErrTest.kt", ["x", "        shouldThrow<IllegalStateException> { state shouldBe 1 }.message.orEmpty() shouldBe \"boom\""]),
+    [...keys.slice(0, 2), "}.message.orEmpty()shouldBe\"\""]);
+  // A matcher inside an earlier key still adds none.
+  assert.deepEqual(keysOf("test/calc_test.rb", "    expect(x).must_equal 5"), ["expect(x).must_equal 5"]);
+});
+
+// Hunt G1: Rust's debug_assert macros are assertions, and debug_assert!(true)
+// a tautology.
+test("regress G1: Rust's debug_assert macros key, comment out, and count as tautologies", () => {
+  const rows = ["#[test]", "fn a() {", "    debug_assert!(true);", "    debug_assert_eq!(x(), 1);", "    // debug_assert_eq!(y(), 2);", "    debug_assert_eq!(1, 1);", "}"];
+  assert.deepEqual(liveKeys("tests/a.rs", rows), ["debug_assert!(true)", "debug_assert_eq!(x(),1)", "debug_assert_eq!(1,1)"]);
+  assert.deepEqual(commentedKeys("tests/a.rs", rows), ["debug_assert_eq!(y(),2)"]);
+  assert.deepEqual(tautologyLines("tests/a.rs", rows), [3, 6]);
+});
+
+// Replay V11-3: a string or template statement behind `void` stands alone,
+// as one opened by `;` does, after any line.
+test("regress V11-3: an assertion in a template or string statement behind void is wrapped", () => {
+  const wrapped = (rows) => facts("tests/cart.test.js", ["it('sums', () => {", "  const a = 1", ...rows, "});"]).commented.map((item) => [item.key, item.n, item.string]);
+  assert.deepEqual(wrapped(["  void `", "  expect(total([1, 2])).toBe(3);", "  `;"]), [["expect(total([1,2])).toBe(3)", 4, true]]);
+  assert.deepEqual(wrapped(["  void \"expect(x).toBe(3);\";"]), [["expect(x).toBe(3)", 3, true]]);
+  // A value behind void that an expression goes on from is no statement.
+  assert.deepEqual(wrapped(["  void `expect(x).toBe(3)`.trim();"]), []);
+  assert.deepEqual(wrapped(["  x = void `expect(x).toBe(3)`;"]), []);
+});
+
 // ------------------------------------------------------------- run
 
 let passed = 0;

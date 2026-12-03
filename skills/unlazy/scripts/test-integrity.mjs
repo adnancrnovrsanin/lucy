@@ -70,8 +70,10 @@ errors when deleted or renamed out of the pattern, whatever they hold, unless
 their tests moved to another source test file (a .disabled, .bak, or .txt
 copy under a test directory is none) or to a source file that holds tests the
 check reads (a Rust file with a #[cfg(test)] module), or their source went
-with them. A
-test-named image, document, page, schema, or data file under a test
+with them. A rename out of the pattern is read as a deletion and an addition,
+whether or not git pairs it: a Rust test file renamed into a src file's
+#[cfg(test)] module is re-homed, tests/a.test.js renamed to tests/a.js is not.
+A test-named image, document, page, schema, or data file under a test
 directory is a resource, not a test file. A file that is not
 test-named and holds no recognized test or assertion (a helper, __init__.py,
 a README) is no finding, nor is a runner's support file (conftest.py,
@@ -127,7 +129,9 @@ as a rename is added whole),
 Ginkgo specs or Kotest's other spec styles in a file
 that does not import them, a conditional return added to an existing test's
 body (if (!db) return; before its assertions), a Rust test declared on the
-line that opens its module (mod tests { #[test] fn ...),
+line that opens its module (mod tests { #[test] fn ...), in-source tests
+outside Rust (Vitest's if (import.meta.vitest) block: its file is not
+scanned, so a test file moved into one is deleted),
 a dropped await, an assertion moved into a callback that never runs,
 failures swallowed by a helper or decorator rather than in the test's own
 body, failures swallowed by a form other than a catch, except, or rescue
@@ -1316,13 +1320,26 @@ function expectSubject(key) {
   return null;
 }
 
-// Rule 5: the multiset difference of live assertion keys.
+// Rule 5: the multiset difference of live assertion keys. A Rust
+// debug_assert gained counts only against one lost: a release build drops
+// it, so an assert swapped for its debug form still reads as fewer.
+const DEBUG_KEY = /^debug_assert/;
 function assertionChange(pre, post) {
   let removed = 0;
   let added = 0;
-  for (const [key, n] of pre.live) removed += Math.max(0, n - (post.live.get(key) || 0));
-  for (const [key, n] of post.live) added += Math.max(0, n - (pre.live.get(key) || 0));
-  return { removed, added };
+  let debugRemoved = 0;
+  let debugAdded = 0;
+  for (const [key, n] of pre.live) {
+    const lost = Math.max(0, n - (post.live.get(key) || 0));
+    removed += lost;
+    if (DEBUG_KEY.test(key)) debugRemoved += lost;
+  }
+  for (const [key, n] of post.live) {
+    const gained = Math.max(0, n - (pre.live.get(key) || 0));
+    if (DEBUG_KEY.test(key)) debugAdded += gained;
+    else added += gained;
+  }
+  return { removed, added: added + Math.min(debugAdded, debugRemoved) };
 }
 
 // Rule 9: tautological lines a test file's post-image holds beyond its base,
@@ -1463,12 +1480,26 @@ function evaluate(range, entries, hunks, notes, summaries) {
     records.push({ entry, path: entry.path, oldPath: entry.oldPath, ...summary.models });
   }
   const compared = compare(records);
+  // Rule 1 reads source files: a README, a tsconfig, or a YAML resource
+  // under a test directory is never a test file here. A test-named file
+  // (whatever its extension) and Lucy's oracles always are, and the excuses
+  // for files that hold nothing (a non-source file, no recognized test or
+  // assertion, a runner's support file) never apply to them.
+  const excusable = (entry) => !isOracle(entry.oldPath) && !testNamed(entry.oldPath);
+  const testLike = (entry) => isTest(entry.oldPath) && (SOURCE_FILE.test(baseName(entry.oldPath)) || !excusable(entry));
+  // A test file renamed out of the test pattern. A conftest.py or a runner's
+  // setup file moved elsewhere is a support file, never a test renamed out.
+  const renamedOut = (entry) => entry.status === "R" && testLike(entry) && !(excusable(entry) && SUPPORT_FILE.test(baseName(entry.oldPath)))
+    && ((!isTest(entry.path) && !keepsSpecForm(entry.oldPath, entry.path)) || leavesNameForm(entry.oldPath, entry.path));
   // Only a source test file (or a test language's file, or an oracle) can be
   // a deleted test file's home in rule 1: a copy in a .disabled, .bak, or
   // .txt file under a test directory runs nothing (formatter fixes, stage 2).
   // A source file outside the test pattern that holds live tests the checker
   // reads, a Rust file with a #[cfg(test)] module, is a source test file too
-  // (hunt F4).
+  // (hunt F4). A file renamed out of the pattern is a home only by what it
+  // holds, never by its directory: tests/a.test.js renamed to tests/a.js
+  // leaves the runner's glob, tests/util.rs renamed into src/util.rs's test
+  // module does not (hunt R5).
   const holdsLiveTests = (entry) => {
     const models = (summaries.get(entry) || EMPTY_SUMMARY).models;
     return Boolean(models && models.post && models.post.decls.some((decl) => decl.kind === "test"));
@@ -1477,14 +1508,19 @@ function evaluate(range, entries, hunks, notes, summaries) {
     const path = entry.path;
     if (isOracle(path)) return true;
     if (!SOURCE_FILE.test(baseName(path)) && !TEST_FORMAT.test(baseName(path))) return false;
-    return isTest(path) || (isRust(path) && holdsLiveTests(entry));
+    return (isTest(path) && !renamedOut(entry)) || (isRust(path) && holdsLiveTests(entry));
   };
   const partner = new Map();
   for (const { pre, post } of compared.matched) if (canHold(records[post.file].entry)) partner.set(pre.file + ":" + pre.test, post.file);
   const factsOf = (entry) => (summaries.get(entry) || EMPTY_SUMMARY).facts;
+  // What a home gained: its live assertions less its base image's, or all of
+  // them when its base image was a test file renamed out of the pattern into
+  // it, which rule 1 reads as a deletion and an addition (hunt R5).
   const rise = (f) => {
-    const facts = factsOf(records[f].entry);
-    return facts && facts.post ? facts.post.total - (facts.pre ? facts.pre.total : 0) : 0;
+    const entry = records[f].entry;
+    const facts = factsOf(entry);
+    if (!facts || !facts.post) return 0;
+    return facts.post.total - (facts.pre && !renamedOut(entry) ? facts.pre.total : 0);
   };
 
   // Rule 1: deleted test files, or tests renamed out of the test pattern. A
@@ -1608,25 +1644,19 @@ function evaluate(range, entries, hunks, notes, summaries) {
     return answers.get(dir);
   };
   for (const entry of entries) {
-    // Rule 1 reads source files: a README, a tsconfig, or a YAML resource
-    // under a test directory is never a test file here. A test-named file
-    // (whatever its extension) and Lucy's oracles always are, and the
-    // excuses for files that hold nothing (a non-source file, no recognized
-    // test or assertion, a runner's support file) never apply to them.
-    const excusable = !isOracle(entry.oldPath) && !testNamed(entry.oldPath);
-    const testLike = isTest(entry.oldPath) && (SOURCE_FILE.test(baseName(entry.oldPath)) || !excusable);
-    const gone = entry.status === "D" && testLike;
-    // A conftest.py or a runner's setup file moved elsewhere is a support
-    // file, never a test renamed out of the pattern.
-    const out = entry.status === "R" && testLike && !(excusable && SUPPORT_FILE.test(baseName(entry.oldPath)))
-      && ((!isTest(entry.path) && !keepsSpecForm(entry.oldPath, entry.path)) || leavesNameForm(entry.oldPath, entry.path));
+    const gone = entry.status === "D" && testLike(entry);
+    const out = renamedOut(entry);
     // Still a test by name, but moved where runners commonly do not look.
-    if (!out && entry.status === "R" && testLike && inSkippedDir(entry.path) && !inSkippedDir(entry.oldPath)) {
+    if (!out && entry.status === "R" && testLike(entry) && inSkippedDir(entry.path) && !inSkippedDir(entry.oldPath)) {
       finding(warnings.deleted, entry.path, null, "test file moved into a directory test runners often skip, from " + entry.oldPath, "test-moved");
     }
     if (!gone && !out) continue;
-    if (excusable && holdsNothing(entry)) continue;
-    if (gone && rehomed(entry)) continue;
+    if (excusable(entry) && holdsNothing(entry)) continue;
+    // A rename out of the pattern is judged as the deletion and addition it
+    // is, whether or not git pairs the move (hunt R5): its own destination is
+    // a home only when it can hold tests (canHold), so a move into a
+    // .disabled, .bak, or .txt copy is never re-homed.
+    if (rehomed(entry)) continue;
     const message = gone ? "test file deleted" : "test file renamed out of the test pattern to " + entry.path;
     const stem = testStem(baseName(entry.oldPath));
     const refs = summaries.get(entry) || EMPTY_SUMMARY;

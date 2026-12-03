@@ -2043,19 +2043,20 @@ test("fuzz: no input throws, and every line number is in range", () => {
   }
 });
 
-test("speed: a large test file models in well under two seconds per family", () => {
+// Its budget scales with a calibration run on a tenth of the file, as the
+// linear-time cases below do, so a busy machine does not fail it (replay
+// V11-2).
+test("speed: a large test file models in well under two seconds per family, or in linear time", () => {
   for (const [path, unit] of [
     ["tests/big.test.js", ["describe('g', () => {", "  it('t', () => {", "    if (x) { this.skip(); }", "    expect(a).toBe(1);", "  });", "});"]],
     ["tests/test_big.py", ["class TestG:", "    @pytest.mark.skipif(X, reason=\"r\")", "    def test_t(self):", "        if x:", "            pytest.skip(\"y\")", "        assert a == 1"]],
   ]) {
-    const lines = [];
-    while (lines.length < 120000) lines.push(...unit);
-    const image = scan(lines.join("\n"), path);
-    const started = Date.now();
-    const result = model(image, path);
-    const elapsed = Date.now() - started;
-    assert.ok(result.markers.length >= 20000, path);
-    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
+    const make = (n) => {
+      const lines = [];
+      while (lines.length < n) lines.push(...unit);
+      return lines.join("\n");
+    };
+    linearTime(path, modelTime(path, make, (r, n) => r.markers.length >= n / 6), 120000);
   }
 });
 
@@ -2109,22 +2110,16 @@ test("speed: one line of 40,000 test calls or skip statements models in well und
 
 // Fix round stage 3: 20,000 aliases and their calls, wrappers found from each
 // call's nearest function, and a context callback nested in another read
-// once, so neither of the last two costs the product of two counts.
-test("speed: many aliases, wrappers, and nested context callbacks model in well under two seconds", () => {
-  for (const [path, text, check] of [
-    ["tests/aliases.test.js", Array.from({ length: 20000 }, (_, k) => "const it" + k + " = DB ? it : it.skip;\n").join("") +
-      Array.from({ length: 20000 }, (_, k) => "it" + k + "(\"t" + k + "\", () => {});\n").join(""), (r) => r.decls.length === 20000 && r.markers.length === 40000],
-    ["tests/wrappers.test.js", Array.from({ length: 20000 }, (_, k) => "function w" + k + "(name, fn) { it(name, fn); }\n").join("") +
-      Array.from({ length: 20000 }, (_, k) => "w" + k + "(\"t" + k + "\", () => {});\n").join(""), (r) => r.decls.filter((d) => d.kind === "test" && d.name).length === 20000],
-    ["tests/ctx.test.js", "it(\"a\", (t) => { ".repeat(20000) + "t.skip();" + " });".repeat(20000) + "\n", (r) => r.markers.length === 1],
-  ]) {
-    const image = scan(text, path);
-    const started = Date.now();
-    const result = model(image, path);
-    const elapsed = Date.now() - started;
-    assert.ok(check(result), path);
-    assert.ok(elapsed < 2000, path + " took " + elapsed + " ms");
-  }
+// once, so neither of the last two costs the product of two counts. The
+// budget scales with a calibration run (replay V11-2).
+test("speed: many aliases, wrappers, and nested context callbacks model in well under two seconds, or in linear time", () => {
+  for (const [path, make, check] of [
+    ["tests/aliases.test.js", (n) => Array.from({ length: n }, (_, k) => "const it" + k + " = DB ? it : it.skip;\n").join("") +
+      Array.from({ length: n }, (_, k) => "it" + k + "(\"t" + k + "\", () => {});\n").join(""), (r, n) => r.decls.length === n && r.markers.length === 2 * n],
+    ["tests/wrappers.test.js", (n) => Array.from({ length: n }, (_, k) => "function w" + k + "(name, fn) { it(name, fn); }\n").join("") +
+      Array.from({ length: n }, (_, k) => "w" + k + "(\"t" + k + "\", () => {});\n").join(""), (r, n) => r.decls.filter((d) => d.kind === "test" && d.name).length === n],
+    ["tests/ctx.test.js", (n) => "it(\"a\", (t) => { ".repeat(n) + "t.skip();" + " });".repeat(n) + "\n", (r) => r.markers.length === 1],
+  ]) linearTime(path, modelTime(path, make, check), 20000);
 });
 
 // Fix round stage 4: a line read again after each group's `{` on it, so
@@ -2847,6 +2842,33 @@ cases("regress", [
       "if (DB) toGif(1);", "else it.skip('d', () => undefined);"],
     markers: ["skip/statement 2 a if !(process.env.DISPLAY)", "skip/statement 5 b",
       "skip/call 8 c if !(DB)", "skip/guard 8 c if !(!(DB))", "skip/call 10 d if !(DB)", "skip/guard 10 d if !(!(DB))"],
+  },
+]);
+
+// ------------------------------------------------------------- regression fixes, round 2
+
+// Hunt R1: PHP's elseif is an else-if head, as else if, elif, and elsif are,
+// on one line with its block, in PSR-12's and Drupal's layouts, and
+// brace-less, where it guards as a brace-less else if does; an else after it
+// adds its negated condition; an identifier that ends in "elseif" is none.
+cases("regress2", [
+  {
+    name: "R1: PHP's elseif guards its skip in every layout; myelseif is no head",
+    path: "tests/FooTest.php",
+    lines: ["<?php", "class FooTest extends TestCase {", "    public function testA() {",
+      "        if (PHP_OS_FAMILY === 'Windows') {", "            $this->markTestSkipped('w');",
+      "        } elseif (!extension_loaded('intl')) { $this->markTestSkipped('i'); }", "        $this->assertSame(2, bar());", "    }",
+      "    public function testB() {", "        if (PHP_OS_FAMILY === 'Windows') {", "            $this->markTestSkipped('w');", "        }",
+      "        elseif (!extension_loaded('gd')) {", "            $this->markTestSkipped('g');", "        }", "    }",
+      "    public function testC() {", "        if (PHP_OS_FAMILY === 'Windows') $this->markTestSkipped('w');",
+      "        elseif (!extension_loaded('gd')) $this->markTestSkipped('g');", "    }",
+      "    public function testD() {", "        if (a()) { x(); } elseif (z()) { y(); } else { $this->markTestSkipped('e'); }",
+      "        if (ok()) { x(); } myelseif (z()) { $this->markTestSkipped('n'); }", "    }",
+      "    public function testE() {", "        if (a()) x(); elseif (b()) y(); else $this->markTestSkipped('m');", "    }", "}"],
+    markers: ["skip/statement 5 FooTest > testA if PHP_OS_FAMILY===\"Windows\"", "skip/statement 6 FooTest > testA if (!(PHP_OS_FAMILY===\"Windows\"))&&(!extension_loaded(\"intl\"))",
+      "skip/statement 11 FooTest > testB if PHP_OS_FAMILY===\"Windows\"", "skip/statement 14 FooTest > testB if (!(PHP_OS_FAMILY===\"Windows\"))&&(!extension_loaded(\"gd\"))",
+      "skip/statement 18 FooTest > testC if PHP_OS_FAMILY===\"Windows\"", "skip/statement 19 FooTest > testC if !extension_loaded(\"gd\")",
+      "skip/statement 22 FooTest > testD if (!(a()))&&(!(z()))", "skip/statement 23 FooTest > testD", "skip/statement 26 FooTest > testE if (!(a()))&&(!(b()))"],
   },
 ]);
 

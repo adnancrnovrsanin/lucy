@@ -406,7 +406,8 @@ const BRACKET_ONLY = /^[\s{}()[\];,]*(?:(?:end|fi|done|esac)\b[\s{}()[\];,.]*)*$
 const INDENT_BODIES = new Set(["python", "ruby", "coffee", "elixir", "shell"]);
 // Languages whose if always takes its condition in parentheses.
 const PAREN_IFS = new Set(["js", "java", "kotlin", "groovy", "scala", "csharp", "php", "c"]);
-const GUARD = /^(else\s+if|elif|elsif|else|if|unless|case|when|switch|except|catch|rescue|default(?=\s*:))(?![\w$])/;
+// PHP's elseif is an else if (hunt R1).
+const GUARD = /^(else\s+if|elseif|elif|elsif|else|if|unless|case|when|switch|except|catch|rescue|default(?=\s*:))(?![\w$])/;
 
 // ------------------------------------------------------------- image context
 
@@ -2864,7 +2865,7 @@ class Model {
     const lead = /^\s*/.exec(text)[0].length;
     const g = GUARD.exec(text.slice(lead));
     if (!g) return null;
-    return { keyword: g[1].replace(/\s+/g, " "), stmt: start + lead, exprAt: start + lead + g[0].length, line: k };
+    return { keyword: g[1] === "elseif" ? "else if" : g[1].replace(/\s+/g, " "), stmt: start + lead, exprAt: start + lead + g[0].length, line: k };
   }
 
   // A guard's condition. else, elif, else if, elsif, and when add the
@@ -3066,13 +3067,15 @@ class Model {
       const c = branch ? this.guardCondition(branch) : null;
       if (c !== null) out.push(c);
     }
-    // A leading return, yield, await, void, or else is not part of a guard.
-    const lead = /^\s*(?:(return|yield|await|void|else)\b)?/.exec(img.flat.slice(start, at));
+    // A leading return, yield, await, void, or else is not part of a guard;
+    // PHP's elseif reads as else if.
+    const lead = /^\s*(?:(return|yield|await|void|else)\b|(else)(?=if\b))?/.exec(img.flat.slice(start, at));
+    const word = lead[1] || lead[2];
     const base = start + lead[0].length;
     const stmt = img.flat.slice(base, at);
     // A brace-less else (`else it.skip(...)`, `} else this.skip()`) guards
     // its statement as `else {` does: the earlier branches failed.
-    if (lead[1] === "else" && opener < 0 && !/^\s*if\b/.test(stmt)) {
+    if (word === "else" && opener < 0 && !/^\s*if\b/.test(stmt)) {
       const elseAt = start + lead[0].length - "else".length;
       const c = this.guardCondition({ keyword: "else", stmt: elseAt, exprAt: base, line: n });
       if (c !== null) out.push(c);

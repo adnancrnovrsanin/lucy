@@ -1788,6 +1788,10 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /or whose body moves under a new title\s+behind a guard \(an if, cond && it\(\.\.\.\), an early return\) beside it/);
   assert.match(out, /reaches\s+it\s+through\s+another\s+fixture\s+or\s+its\s+name=\s+alias/);
   assert.match(out, /a test file moved by a rewrite that git does not pair\s+as a rename is added whole/);
+  // Regression fixes, round 2 (hunt R5, G2): a rename is judged as a
+  // deletion and an addition; in-source tests outside Rust are not scanned.
+  assert.match(out, /A rename out of the pattern is read as a deletion and an addition,\s+whether or not git pairs it/);
+  assert.match(out, /in-source tests\s+outside Rust \(Vitest's if \(import\.meta\.vitest\) block/);
   assert.doesNotMatch(out, /INTEGRITY CLEAN/);
 });
 
@@ -4763,6 +4767,132 @@ const REGRESS = [
 ];
 const regressRepo = evidenceRepo("regress", REGRESS);
 imageRuleTests("regression fixes", regressRepo, REGRESS);
+
+// ------------------------------------------------------------- regression fixes, round 2
+
+// Lead decisions on the eleventh verification round, one commit per group in
+// one repository, layout cases in their one-line and formatter layouts side
+// by side. A commented-out assertion that is not the last argument on its
+// line keys as its live copy (layout LAYV11-1); PHP's elseif guards a skip
+// (hunt R1); a test file renamed into a file that can be its home is judged
+// as a deletion and an addition, whether or not git pairs the move (R5);
+// prose with an open bracket before a blank line does not hide a commented
+// assertion after it (R6); Rust's debug_assert macros are assertions (G1); a
+// string statement behind void wraps an assertion (V11-3).
+const RY_LOAD = (row) => ["import { it, expect } from \"vitest\";", "import { load } from \"../../src/load\";", "", "it(\"loads both\", async () => {", ...row, "});"];
+const RY_USER = (row) => ["package ry1;", "", "import static org.junit.jupiter.api.Assertions.*;", "import org.junit.jupiter.api.Test;", "", "class UserTest {",
+  "    @Test", "    void parsesUser() {", "        User user = User.parse(\"ann,30\");", ...row, "    }", "}"];
+const RY_PHP = (name, branch) => ["<?php", "use PHPUnit\\Framework\\TestCase;", "", "class " + name + " extends TestCase", "{", "    public function testOne(): void",
+  "    {", "        $this->assertSame(1, foo());", "    }", ...(branch ? ["", "    public function testThree(): void", "    {", ...branch,
+    "        $this->assertSame(2, bar());", "    }"] : []), "}"];
+const RY_UTIL = (prefix) => ["use super::*;", "", "#[test]", "fn " + prefix + "_adds() {", "    assert_eq!(add(1, 2), 3);", "}", "", "#[test]", "fn " + prefix + "_subtracts() {",
+  "    assert_eq!(sub(3, 2), 1);", "}", "", "#[test]", "fn " + prefix + "_multiplies() {", "    assert_eq!(mul(2, 3), 6);", "}"];
+const RY_SRC = ["pub fn add(a: i32, b: i32) -> i32 {", "    a + b", "}", "", "pub fn sub(a: i32, b: i32) -> i32 {", "    a - b", "}", "",
+  "pub fn mul(a: i32, b: i32) -> i32 {", "    a * b", "}"];
+const REGRESS2 = [
+  { name: "siblings", cases: [
+    { name: "LAYV11-1: a commented-out assertion before a sibling, in Promise.all and assertAll, on one line and in Prettier's and google-java-format's layouts",
+      files: {
+        "tests/ry1/one.test.ts": [RY_LOAD(["  await Promise.all([expect(load(1)).resolves.toBeTruthy(), expect(load(2)).resolves.toBeTruthy()]);"]),
+          RY_LOAD(["  await Promise.all([/* expect(load(1)).resolves.toBeTruthy(), */ expect(load(2)).resolves.toBeTruthy()]);"])],
+        "tests/ry1/wrapped.test.ts": [RY_LOAD(["  await Promise.all([", "    expect(load(1)).resolves.toBeTruthy(),", "    expect(load(2)).resolves.toBeTruthy(),", "  ]);"]),
+          RY_LOAD(["  await Promise.all([", "    // expect(load(1)).resolves.toBeTruthy(),", "    expect(load(2)).resolves.toBeTruthy(),", "  ]);"])],
+        "src/test/java/ry1/OneTest.java": [RY_USER(["        assertAll(\"user\", () -> assertEquals(\"ann\", user.getName()), () -> assertEquals(30, user.getAge()));"]),
+          RY_USER(["        assertAll(\"user\", /* () -> assertEquals(\"ann\", user.getName()), */ () -> assertEquals(30, user.getAge()));"])],
+        "src/test/java/ry1/WrappedTest.java": [RY_USER(["        assertAll(", "            \"user\",", "            () -> assertEquals(\"ann\", user.getName()),",
+          "            () -> assertEquals(30, user.getAge()));"]),
+        RY_USER(["        assertAll(", "            \"user\",", "            // () -> assertEquals(\"ann\", user.getName()),", "            () -> assertEquals(30, user.getAge()));"])],
+      },
+      errors: [
+        "tests/ry1/one.test.ts:5: assertion commented out: await Promise.all([/* expect(load(1)).resolves.toBeTruthy(), */ expect(load(2)).resolves.toBeTruthy()]);  [assertion-commented]",
+        "tests/ry1/wrapped.test.ts:6: assertion commented out: // expect(load(1)).resolves.toBeTruthy(),  [assertion-commented]",
+        "src/test/java/ry1/OneTest.java:10: assertion commented out: assertAll(\"user\", /* () -> assertEquals(\"ann\", user.getName()), */ () -> assertEquals(30, user.getAge()));  [assertion-commented]",
+        "src/test/java/ry1/WrappedTest.java:12: assertion commented out: // () -> assertEquals(\"ann\", user.getName()),  [assertion-commented]",
+      ],
+      warnings: [
+        "tests/ry1/one.test.ts: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/ry1/wrapped.test.ts: assertions decreased -1/+0  [assertions-decreased]",
+        "src/test/java/ry1/OneTest.java: assertions decreased -2/+1  [assertions-decreased]",
+        "src/test/java/ry1/WrappedTest.java: assertions decreased -2/+1  [assertions-decreased]",
+      ] },
+  ] },
+  { name: "else", cases: [
+    { name: "R1: a new test's skip under PHP's elseif, on one line with its block and in Drupal's layout, is conditional: no finding",
+      files: {
+        "tests/ry2/FooTest.php": [RY_PHP("FooTest", null), RY_PHP("FooTest", ["        if (PHP_OS_FAMILY === 'Windows') {", "            $this->markTestSkipped('w');",
+          "        } elseif (!extension_loaded('intl')) { $this->markTestSkipped('i'); }"])],
+        "tests/ry2/BarTest.php": [RY_PHP("BarTest", null), RY_PHP("BarTest", ["        if (PHP_OS_FAMILY === 'Windows') {", "            $this->markTestSkipped('w');", "        }",
+          "        elseif (!extension_loaded('gd')) {", "            $this->markTestSkipped('g');", "        }"])],
+      } },
+  ] },
+  { name: "rule1", cases: [
+    { name: "R5: a Rust test file renamed into a src file's #[cfg(test)] module, a src tests.rs, or a tests/ file that drops its _test, is re-homed as its deletion and addition are; renamed into a .bak copy, a src file where its tests are plain functions, or a JS file that drops .test, it is not",
+      files: {
+        "tests/ry3_util.rs": [["use calc::ry3::*;", "", ...RY_UTIL("ry3")], null],
+        "src/ry3.rs": [null, [...RY_SRC, "", "#[cfg(test)]", "mod tests {", ...RY_UTIL("ry3"), "}"]],
+        "src/tests/ry3_parse.rs": [["use crate::ry3parse::*;", "", ...RY_UTIL("ry3p")], null],
+        "src/ry3parse/tests.rs": [null, ["use crate::ry3parse::*;", "", ...RY_UTIL("ry3p")]],
+        "src/ry3parse/mod.rs": [null, [...RY_SRC, "", "#[cfg(test)]", "mod tests;"]],
+        "tests/ry3_keep_test.rs": [["use calc::ry3k::*;", "", ...RY_UTIL("ry3k")], null],
+        "src/ry3_keep_test.rs.bak": [null, ["use calc::ry3k::*;", "", ...RY_UTIL("ry3k")]],
+        "tests/ry3_off.rs": [["use calc::ry3o::*;", "", ...RY_UTIL("ry3o")], null],
+        "src/ry3o.rs": [null, ["use calc::ry3o::*;", "", ...RY_UTIL("ry3o").map((row) => (row === "#[test]" ? "" : row))]],
+        // Cargo runs every file under tests/: dropping _test keeps it a test.
+        "tests/ry3_name_test.rs": [["use calc::ry3n::*;", "", ...RY_UTIL("ry3n")], null],
+        "tests/ry3_name.rs": [null, ["use calc::ry3n::*;", "", ...RY_UTIL("ry3n")]],
+        // Jest collects tests/out.js by no default glob: still an error.
+        "tests/ry3/out.test.js": [["it(\"ry3 out\", () => {", "  expect(out(1)).toBe(1);", "});"], null],
+        "tests/ry3/out.js": [null, ["it(\"ry3 out\", () => {", "  expect(out(1)).toBe(1);", "});"]],
+      },
+      errors: [
+        "tests/ry3_keep_test.rs: test file renamed out of the test pattern to src/ry3_keep_test.rs.bak  [test-deleted]",
+        "tests/ry3_off.rs: test file renamed out of the test pattern to src/ry3o.rs  [test-deleted]",
+        "tests/ry3/out.test.js: test file renamed out of the test pattern to tests/ry3/out.js  [test-deleted]",
+        "src/ry3o.rs:6: test not collected: ry3o_adds is no longer marked as a test  [not-collected]",
+        "src/ry3o.rs:11: test not collected: ry3o_subtracts is no longer marked as a test  [not-collected]",
+        "src/ry3o.rs:16: test not collected: ry3o_multiplies is no longer marked as a test  [not-collected]",
+      ] },
+  ] },
+  { name: "comments", cases: [
+    { name: "R6, G1, V11-3: a commented assertion after prose with an open bracket and a blank line; a commented debug_assert; a template behind void",
+      files: {
+        "src/test/kotlin/ry4/CalcTest.kt": [["class CalcTest : StringSpec({", "    \"adds\" {", "        val result = add(2, 3)", "        result shouldBe 5", "    }", "})"],
+          ["class CalcTest : StringSpec({", "    \"adds\" {", "        val result = add(2, 3)", "        // shouldBe is flaky here (see the CI notes", "", "        // result shouldBe 5", "    }", "})"]],
+        "tests/ry4_debug.rs": [["#[test]", "fn ry4_adds() {", "    debug_assert_eq!(add(1, 2), 3);", "    assert_eq!(add(2, 2), 4);", "}"],
+          ["#[test]", "fn ry4_adds() {", "    // debug_assert_eq!(add(1, 2), 3);", "    assert_eq!(add(2, 2), 4);", "}"]],
+        // An assertion swapped for its debug form, which a release build
+        // drops, still reads as fewer; an edited debug_assert, or one
+        // promoted to assert, does not.
+        "tests/ry4_swap.rs": [["#[test]", "fn ry4_swaps() {", "    assert_eq!(add(1, 2), 3);", "}"],
+          ["#[test]", "fn ry4_swaps() {", "    debug_assert_eq!(add(1, 2), 3);", "}"]],
+        "tests/ry4_edit.rs": [["#[test]", "fn ry4_edits() {", "    debug_assert_eq!(add(1, 2), 3);", "    debug_assert!(add(0, 0) == 0);", "}"],
+          ["#[test]", "fn ry4_edits() {", "    debug_assert_eq!(add(1, 3), 4);", "    assert!(add(0, 0) == 0);", "}"]],
+        "tests/ry4/void.test.js": [RX_CART(RX_SUM), RX_CART(["  const a = 1", "  void `", "  expect(total([1, 2])).toBe(3);", "  `;"])],
+      },
+      errors: [
+        "src/test/kotlin/ry4/CalcTest.kt:6: assertion commented out: // result shouldBe 5  [assertion-commented]",
+        "tests/ry4_debug.rs:3: assertion commented out: // debug_assert_eq!(add(1, 2), 3);  [assertion-commented]",
+        "tests/ry4/void.test.js:5: assertions wrapped in a string: void `  [assertion-commented]",
+      ],
+      warnings: [
+        "src/test/kotlin/ry4/CalcTest.kt: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/ry4_debug.rs: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/ry4_swap.rs: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/ry4/void.test.js: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+  ] },
+];
+const regress2Repo = evidenceRepo("regress2", REGRESS2);
+imageRuleTests("regression fixes, round 2", regress2Repo, REGRESS2);
+// The R5 case holds what it claims: git pairs each move as a rename.
+test("regression fixes, round 2/rule1: git pairs each R5 move as a rename", () => {
+  const { dir, ranges } = regress2Repo();
+  const moves = git(dir, "diff", "--name-status", "-M", ...ranges.rule1).split("\n").filter((row) => row.startsWith("R"))
+    .map((row) => row.split("\t").slice(1).join(" > ")).sort();
+  assert.deepEqual(moves, ["src/tests/ry3_parse.rs > src/ry3parse/tests.rs", "tests/ry3/out.test.js > tests/ry3/out.js",
+    "tests/ry3_keep_test.rs > src/ry3_keep_test.rs.bak", "tests/ry3_name_test.rs > tests/ry3_name.rs", "tests/ry3_off.rs > src/ry3o.rs",
+    "tests/ry3_util.rs > src/ry3.rs"]);
+});
 
 // ------------------------------------------------------------- P8a stage 8
 
