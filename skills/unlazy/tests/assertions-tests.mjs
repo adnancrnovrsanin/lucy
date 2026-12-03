@@ -383,6 +383,136 @@ test("speed: inline snapshots on one line and nested in one another", () => {
   assert.ok(Date.now() - start < 2000, "took " + (Date.now() - start) + " ms");
 });
 
+// ------------------------------------------------------------- regression fixes
+
+// Hunt F2 (lead decision): a key's statement stops at an opening block or
+// lambda brace that holds assertions of its own, and each of those keys
+// alone, so an assertion inside assertSoftly { }, Assert.Multiple(() => { }),
+// shouldNotThrowAny { }, assertAll({ }, { }), or assert_silent { } keys as it
+// does outside one, in one-line and wrapped layouts alike. A wrapped single
+// assertion, its arguments or an object literal over lines, stays one key.
+const BLOCKS = [
+  ["src/test/kotlin/UserSpec.kt", ["        assertSoftly(user) {", "            name shouldBe \"ann\"", "            age shouldBe 3", "        }"],
+    ["        assertSoftly(user) { name shouldBe \"ann\"; age shouldBe 3 }"], ["assertSoftly(user)", "name shouldBe\"\"", "age shouldBe 3"], 2],
+  ["tests/App.Tests/UserTests.cs", ["        Assert.Multiple(() =>", "        {", "            user.Name.Should().Be(\"ann\");", "            user.Age.Should().Be(3);", "        });"],
+    ["        Assert.Multiple(() => { user.Name.Should().Be(\"ann\"); user.Age.Should().Be(3); });"],
+    ["Assert.Multiple(()=>", "user.Name.Should().Be(\"\")", "user.Age.Should().Be(3)"], 3],
+  ["src/test/kotlin/ParseSpec.kt", ["        shouldNotThrowAny {", "            val user = parse(\"ann,3\")", "            user.age shouldBe 3", "        }"],
+    ["        shouldNotThrowAny { val user = parse(\"ann,3\"); user.age shouldBe 3 }"], ["shouldNotThrowAny", "user.age shouldBe 3"], 2],
+  ["src/test/kotlin/ParseSpec.kt", ["        assertAll(", "            { rows.size shouldBe 2 },", "            { rows[0] shouldBe \"a\" },", "        )"],
+    ["        assertAll({ rows.size shouldBe 2 }, { rows[0] shouldBe \"a\" })"], ["assertAll(", "rows.size shouldBe 2", "rows[0]shouldBe\"\""], 2],
+  ["test/user_test.rb", ["    assert_silent {", "      user = User.parse(\"ann,3\")", "      _(user.age).must_equal 3", "    }"],
+    ["    assert_silent { user = User.parse(\"ann,3\"); _(user.age).must_equal 3 }"], ["assert_silent", "_(user.age).must_equal 3"], 2],
+  ["pkg/poll_test.go", ["\t\tEventually(func(g Gomega) {", "\t\t\tg.Expect(count()).To(Equal(3))", "\t\t}).Should(Succeed())"],
+    ["\t\tEventually(func(g Gomega) { g.Expect(count()).To(Equal(3)) }).Should(Succeed())"], ["Eventually(func(g Gomega)", "Expect(count()).To(Equal(3))"], 1],
+];
+
+test("regress F2: an assertion inside a block that another assertion opens keys alone, wrapped or on one line", () => {
+  for (const [path, wrapped, one, keys, inner] of BLOCKS) {
+    assert.deepEqual(liveKeys(path, ["x", ...wrapped]), keys, path + ": " + wrapped.join(" / "));
+    assert.deepEqual(liveKeys(path, ["x", ...one]), keys, path + ": " + one.join(" / "));
+    // The last inner assertion commented out keys as its live copy, and the
+    // live keys lose it. A block left with no assertion is read as part of
+    // the statement that opens it, so that key may change.
+    const mark = path.endsWith(".rb") ? "# " : "// ";
+    const commented = wrapped.map((row, i) => (i === inner ? row.replace(/^(\s*)/, "$1" + mark) : row));
+    const last = keys[keys.length - 1];
+    assert.deepEqual(commentedKeys(path, ["x", ...commented]), [last], path + ": " + commented.join(" / "));
+    const left = facts(path, ["x", ...commented]);
+    assert.equal(left.total, keys.length - 1, path + ": " + commented.join(" / "));
+    assert.ok(!left.live.has(last), path + ": " + commented.join(" / "));
+  }
+});
+
+test("regress F2: a wrapped single assertion, its object literal or callback over lines, stays one key", () => {
+  const pairs = [
+    ["tests/a.test.js", ["  expect(config).toEqual({ name: 'app', plugins: [] });"], ["  expect(config).toEqual({", "    name: 'app',", "", "    plugins: [],", "  });"],
+      "expect(config).toEqual({name:\"\",plugins:[]})"],
+    ["tests/a.test.js", ["  expect(() => { parse('x'); }).toThrow();"], ["  expect(() => {", "    parse('x');", "  }).toThrow();"],
+      "expect(()=>{parse(\"\");}).toThrow()"],
+    ["calc/calc_test.go", ["\tassert.Equal(t, User{Name: \"ann\", Age: 3}, u)"], ["\tassert.Equal(t, User{", "\t\tName: \"ann\",", "\t\tAge:  3,", "\t}, u)"],
+      "assert.Equal(t,User{Name:\"\",Age:3},u)"],
+  ];
+  for (const [path, one, wrapped, key] of pairs) {
+    assert.deepEqual(liveKeys(path, ["x", ...one]), [key], path + ": " + one);
+    assert.deepEqual(liveKeys(path, ["x", ...wrapped]), [key], path + ": " + wrapped.join(" / "));
+    // An assertion after the statement is outside its braces: the key stays whole.
+    const next = path.endsWith(".go") ? "\tassert.True(t, ok)" : "  expect(ok).toBe(true);";
+    assert.deepEqual(liveKeys(path, ["x", ...wrapped, next])[0], key, path + ": " + wrapped.join(" / ") + " / " + next);
+  }
+});
+
+// A block left open, as a commented group cut short leaves it, still holds
+// its assertions: each keys alone.
+test("regress F2: an assertion block left open keys its assertions alone", () => {
+  assert.deepEqual(assertionKeys("assertSoftly(user) {\n  name shouldBe \"\"\n  age shouldBe 3\n", "kotlin"),
+    ["assertSoftly(user)", "name shouldBe\"\"", "age shouldBe 3"]);
+});
+
+// Hunt F5 (lead decision): a blank line inside a run of commented lines
+// does not end the group while the joined comment text leaves a bracket open,
+// so a commented assertion whose live copy held a blank line (Prettier keeps
+// one between object properties; an editor's toggle leaves it bare) keys as
+// its live copy.
+test("regress F5: a commented assertion with a blank line inside keys as its live copy", () => {
+  const live = ["  expect(config).toEqual({", "    name: 'app',", "", "    plugins: [],", "  });"];
+  const key = liveKeys("tests/a.test.js", ["x", ...live]);
+  const commented = live.map((row) => (row ? row.replace(/^(\s*)/, "$1// ") : row));
+  assert.deepEqual(facts("tests/a.test.js", ["x", ...commented]).commented.map((item) => [item.key, item.n]), [[key[0], 2]]);
+  const py = ["        self.assertEqual(", "            parse(\"a\"),", "", "            {\"a\": 1},", "        )"];
+  const pyKey = liveKeys("tests/test_a.py", ["x", ...py]);
+  assert.deepEqual(commentedKeys("tests/test_a.py", ["x", ...py.map((row) => (row ? row.replace(/^(\s*)/, "$1# ") : row))]), pyKey);
+  // Two closed statements around a blank line stay two groups and two keys;
+  // an open one before a blank line and code is not joined to what follows.
+  assert.deepEqual(facts("tests/a.test.js", ["x", "  // expect(a).toBe(1);", "", "  // expect(b).toBe(2);"]).commented.map((item) => [item.key, item.n]),
+    [["expect(a).toBe(1)", 2], ["expect(b).toBe(2)", 4]]);
+  assert.deepEqual(commentedKeys("tests/a.test.js", ["x", "  // expect(a).toEqual({", "", "  run();", "  // b: 1 });"]), ["expect(a).toEqual({"]);
+  assert.deepEqual(commentedKeys("tests/a.test.js", ["x", "  // expect(a)", "", "  // .toBe(1);"]), ["expect(a)"]);
+});
+
+// Replay V10-1, layout LAYV10-1 (lead decision): a bare JS string or
+// template statement may open with a `;` and sit in parentheses, as Prettier
+// prints one (`("...");` at every width, `;("...")` and `` ;`...` `` under
+// semi: false). A statement that opens with `;` stands alone whatever the
+// line before ends in; a leading `;` or `(` rules out a tagged template.
+test("regress V10-1: Prettier's layouts of a string or template statement wrap an assertion as the plain layout does", () => {
+  const wrapped = (rows) => facts("tests/cart.test.js", ["it('sums', () => {", ...rows, "});"]).commented.map((item) => [item.key, item.n, item.opener, item.string]);
+  const one = [["expect(x).toBe(3)", 2, 2, true]];
+  const lines = [["expect(total([1,2])).toBe(3)", 3, 2, true]];
+  for (const row of ["  \"expect(x).toBe(3);\";", "  (\"expect(x).toBe(3);\");", "  ;(\"expect(x).toBe(3);\")", "  ;(\"expect(x).toBe(3);\");", "  ;`expect(x).toBe(3)`"]) {
+    assert.deepEqual(wrapped([row]), one, row);
+  }
+  for (const rows of [["  `", "  expect(total([1, 2])).toBe(3);", "  `;"], ["  ;`", "  expect(total([1, 2])).toBe(3)", "  `"],
+    ["  (`", "  expect(total([1, 2])).toBe(3);", "  `);"], ["  ;(`", "  expect(total([1, 2])).toBe(3)", "  `)"]]) {
+    assert.deepEqual(wrapped(rows), lines, rows.join(" / "));
+  }
+  // After a statement with no `;`, only the `;` forms stand alone.
+  assert.deepEqual(facts("tests/cart.test.js", ["it('sums', () => {", "  const a = 1", "  ;`", "  expect(total([1, 2])).toBe(3)", "  `", "});"]).commented.length, 1);
+  assert.deepEqual(commentedKeys("tests/cart.test.js", ["it('sums', () => {", "  const a = f", "  (\"expect(x).toBe(3);\")", "});"]), []);
+  // A tagged template, a string a call or member goes on from, and unmatched
+  // parentheses are no statement of their own.
+  for (const row of ["  tag`expect(x).toBe(3)`;", "  ;(\"expect(x).toBe(3);\").trim();", "  (\"expect(x).toBe(3);\";", "  \"expect(x).toBe(3);\");"]) {
+    assert.deepEqual(commentedKeys("tests/cart.test.js", ["it('sums', () => {", row, "});"]), [], row);
+  }
+  for (const rows of [["  ;(`", "  expect(total([1, 2])).toBe(3)", "  `).trim()"], ["  (`", "  expect(total([1, 2])).toBe(3)", "  `", "  ).trim();"],
+    ["  `", "  expect(total([1, 2])).toBe(3)", "  `)"], ["  ;`", "  expect(total([1, 2])).toBe(3)", "  `);"]]) {
+    assert.deepEqual(commentedKeys("tests/cart.test.js", ["it('sums', () => {", ...rows, "});"]), [], rows.join(" / "));
+  }
+});
+
+// Layout LAYV10-3: Vitest's and Chai's expect take a message string after
+// the value, so `expect(true, "msg").toBe(true)` is the tautology the bare
+// form is; a message that is not a string literal is no message.
+test("regress LAYV10-3: an expect on a literal with a message string is a tautology", () => {
+  for (const line of ["  expect(true, \"placeholder\").toBe(true);", "  expect(true, \"placeholder\").toBeTruthy();", "  expect(1, `pending ${id}`).toBe(1);",
+    "  expect(false, 'off').toBeFalsy();", "  expect(true, \"msg\").to.be.true;"]) {
+    assert.deepEqual(tautologyLines("tests/a.test.js", ["x", line]), [2], line);
+  }
+  for (const line of ["  expect(ok(), \"placeholder\").toBe(true);", "  expect(true, message).toBe(true);", "  expect(true, \"msg\").toBe(false);"]) {
+    assert.deepEqual(tautologyLines("tests/a.test.js", ["x", line]), [], line);
+  }
+});
+
 // ------------------------------------------------------------- run
 
 let passed = 0;

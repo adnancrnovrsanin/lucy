@@ -12,10 +12,12 @@
 // whitespace squeezed, a trailing comma before a closing bracket dropped, and
 // strings blanked as the tokenizer leaves them, so a commented copy and a live
 // one compare alike and a formatter's wrapped layout keys as the one-line
-// layout does (formatter fixes, stage 2). Live code is keyed as one text;
-// comment text per run of consecutive comment-only line comments, per block
-// comment, or per trailing comment, its lines joined; a bare string as one
-// text. Python's `assert (x)` keys as `assert x`. Most shapes lead
+// layout does (formatter fixes, stage 2). A statement stops at a brace whose
+// block holds assertions of its own, which key alone (regression fixes).
+// Live code is keyed as one text; comment text per run of consecutive
+// comment-only line comments (blank lines inside joined while a bracket is
+// open), per block comment, or per trailing comment, its lines joined; a bare
+// string as one text. Python's `assert (x)` keys as `assert x`. Most shapes lead
 // their statement (assert, expect(, Assert.Equal(); a shape that follows its
 // subject (x.Should().Be(1), x shouldBe 1, _(x).must_equal 1) keys from the
 // start of its statement. Each language has the shared shapes and its own:
@@ -90,13 +92,15 @@ function goesOn(text, i) {
 }
 // Where the statement holding text[at] ends: the `;` that ends it, a bracket
 // that closes one opened before it, a line break outside brackets that it
-// does not go on past, or the end of the text.
-function statementEnd(text, at) {
+// does not go on past, an opening brace in `blocks` (a block or lambda that
+// holds assertions of its own, which key alone), or the end of the text.
+function statementEnd(text, at, blocks) {
   let depth = 0;
   let breaks = 0;
   let end = at;
   for (; end < text.length; end++) {
     const c = text[end];
+    if (c === "{" && blocks.has(end)) break;
     if (c === "(" || c === "[" || c === "{") depth++;
     else if (c === ")" || c === "]" || c === "}") { if (--depth < 0) break; }
     else if (c === ";" && depth === 0) break;
@@ -141,10 +145,40 @@ function keyOf(slice, language) {
   return key;
 }
 
+// The opening braces of text whose block holds an assertion shape (at an
+// offset in `at`, ascending) before its closing brace, or before the end of
+// the text when it is left open: assertSoftly(x) {, Assert.Multiple(() => {,
+// assertAll({, assert_silent {. Read in one pass, so nesting costs nothing.
+function blocksHolding(text, at) {
+  const out = new Set();
+  if (!at.length || !text.includes("{")) return out;
+  // The index in `at` of the first shape after offset o.
+  const after = (o) => {
+    let lo = 0;
+    let hi = at.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (at[mid] > o) hi = mid; else lo = mid + 1;
+    }
+    return lo;
+  };
+  const open = [];
+  const holds = (o, close) => { const i = after(o); if (i < at.length && at[i] < close) out.add(o); };
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "{") open.push(i);
+    else if (text[i] === "}" && open.length) holds(open.pop(), i);
+  }
+  for (const o of open) holds(o, text.length);
+  return out;
+}
+
 // One key per assertion in code or comment text: the shape up to the end of
 // its statement ("it('a', () => { expect(a).toBe(1); });" gives
 // "expect(a).toBe(1)"), a following shape from its statement's start. A
 // following shape inside an earlier key (expect(x).must_equal 5) adds none.
+// A statement stops at a brace whose block holds shapes of its own, which key
+// alone (hunt F2): `assertSoftly(user) { name shouldBe "ann" }` gives
+// "assertSoftly(user)" and `name shouldBe ""`, on one line or over several.
 // Strings arrive blanked to "", as the tokenizer leaves them.
 export function assertionKeys(text, language = null) {
   return keySpans(text, language).map((span) => span.key);
@@ -155,21 +189,33 @@ function keySpans(text, language) {
   const keys = [];
   const shape = shapeOf(language);
   shape.lastIndex = 0;
+  const matches = [];
+  for (let match = shape.exec(text); match; match = shape.exec(text)) matches.push({ index: match.index, post: Boolean(match.groups && match.groups.post !== undefined) });
+  const blocks = blocksHolding(text, matches.map((match) => match.index));
   let keyedTo = 0;
   let keyed = false;
-  for (let match = shape.exec(text); match; match = shape.exec(text)) {
+  for (const match of matches) {
     let start = match.index;
-    if (match.groups && match.groups.post !== undefined) {
+    if (match.post) {
       // Inside an earlier key the look back reaches its end at once: -1.
       start = statementStart(text, start, keyedTo, keyed);
       if (start < 0) continue;
     }
-    const end = statementEnd(text, match.index);
+    const end = statementEnd(text, match.index, blocks);
     keys.push({ key: keyOf(text.slice(start, end), language), at: start, end });
     keyedTo = Math.max(keyedTo, end);
     keyed = true;
   }
   return keys;
+}
+// The brackets left open after text, from `depth` open before it; a closer
+// with none open counts nothing. Strings arrive blanked.
+function openBrackets(text, depth) {
+  for (const c of text) {
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if ((c === ")" || c === "]" || c === "}") && depth > 0) depth--;
+  }
+  return depth;
 }
 // A template literal's holes follow its "" in tokenized code; a blanked
 // comment shows the template as "" alone.
@@ -190,6 +236,9 @@ const T = "(?:true|True|TRUE)";
 const F = "(?:false|False|FALSE)";
 // Arguments after the checked ones: a message, NUnit's Is.True.
 const MORE = "(?:,.*)?";
+// A message string after expect's value, as Vitest and Chai take one
+// (layout LAYV10-3); strings arrive blanked to "".
+const SAYS = '(?:,"")?';
 const TAUTOLOGIES = [
   // A truth assertion on a literal true, a falsity assertion on false.
   String.raw`^(?:assertTrue|assert_true|assert!?|debug_assert!|XCTAssertTrue|XCTAssert|#require|Assert\.(?:True|IsTrue|That)|(?:assert|require)\.(?:True|ok|isTrue|isOk|true))\((?:t,)?${T}${MORE}\)$`,
@@ -199,12 +248,12 @@ const TAUTOLOGIES = [
   String.raw`^(?:assert ${T}|refute ${F})${MORE}$`,
   String.raw`^assert .*(?: or True|\|\|true)${MORE}$`,
   // expect(true) with a truthy matcher, expect(false) with a falsy one.
-  String.raw`^expect\(${T}\)(?:\.|->)(?:toBeTruthy\(\)|toBeTrue\(\)|toBeDefined\(\)|to\.be\.(?:true|ok)|to be_truthy|to be_true|to\(beTrue\(\)\)|to\(beTruthy\(\)\))$`,
-  String.raw`^expect\(${F}\)(?:\.|->)(?:toBeFalsy\(\)|toBeFalse\(\)|to\.be\.false|to be_falsey|to be_false|to\(beFalse\(\)\)|to\(beFalsy\(\)\))$`,
+  String.raw`^expect\(${T}${SAYS}\)(?:\.|->)(?:toBeTruthy\(\)|toBeTrue\(\)|toBeDefined\(\)|to\.be\.(?:true|ok)|to be_truthy|to be_true|to\(beTrue\(\)\)|to\(beTruthy\(\)\))$`,
+  String.raw`^expect\(${F}${SAYS}\)(?:\.|->)(?:toBeFalsy\(\)|toBeFalse\(\)|to\.be\.false|to be_falsey|to be_false|to\(beFalse\(\)\)|to\(beFalsy\(\)\))$`,
   // A literal compared with itself: expect(1).toBe(1), expect(1).to eq 1,
   // assertEquals(1, 1), assert.Equal(t, 1, 1), assert_equal 1, 1,
   // assert 1 == 1, 1 shouldBe 1, 1.Should().Be(1), _(1).must_equal 1.
-  String.raw`^expect\(${LIT}\)(?:\.|->)(?:toBe|toEqual|toStrictEqual|to\.equal|to\.eql|to\.deep\.equal|to\.be)\(\1\)$`,
+  String.raw`^expect\(${LIT}${SAYS}\)(?:\.|->)(?:toBe|toEqual|toStrictEqual|to\.equal|to\.eql|to\.deep\.equal|to\.be)\(\1\)$`,
   String.raw`^expect\(${LIT}\)\.to (?:eq|eql|equal|be)(?:\(\1\)| \1)$`,
   String.raw`^expect\(${LIT}\)\.to\((?:equal|be)\(\1\)\)$`,
   String.raw`^(?:assertEquals?|assertSame|assertIdentical|assertEqual|assert_equal|assert_same|assert_eq!|XCTAssertEqual|XCTAssertIdentical|Assert\.(?:Equal|AreEqual|Same|AreSame|StrictEqual)|(?:assert|require)\.(?:Equal|EqualValues|Exactly|equal|strictEqual|deepEqual|deepStrictEqual))\((?:t,)?${LIT},\1${MORE}\)$`,
@@ -234,7 +283,12 @@ const spockCondition = (text) => SPOCK_CONDITION.test(text) && !ASSIGNMENT.test(
 // docstring too, and a bare string or template statement in JS. Each is
 // { at, value }, at being the opening line's index. A Python string is alone
 // at bracket depth 0, after no backslash, with nothing after its close; a JS
-// one after a `;`, `{`, or `}` line, closed by an optional `;`.
+// one after a `;`, `{`, or `}` line, or opened by a `;` after any line,
+// optionally in parentheses and closed by an optional `;`: Prettier prints a
+// string statement as `("...");`, and under semi: false as `;("...")` and a
+// template statement as `` ;`...` `` (replay V10-1). A leading `;` or `(`
+// rules out a tagged template.
+const JS_ALONE = /^(;?)(\(?)""(\)?)(;?)$/;
 function bareStrings(scanned) {
   const python = scanned.language === "python";
   if (!python && scanned.language !== "js") return [];
@@ -244,13 +298,15 @@ function bareStrings(scanned) {
   scanned.lines.forEach((line, k) => {
     const code = line.code.trim();
     if (!code) return;
+    const js = python ? null : JS_ALONE.exec(code);
     const alone = python ? code === "\"\"" && depth === 0 && !previous.endsWith("\\")
-      : (code === "\"\"" || code === "\"\";") && (previous === "" || /[;{}]$/.test(previous));
+      : Boolean(js) && (js[1] === ";" || previous === "" || /[;{}]$/.test(previous));
     if (alone && line.strings.length === 1) {
       const value = line.strings[0];
       const close = k + (value.match(/\n/g) || []).length;
       const tail = close === k ? "" : (scanned.lines[close] ? scanned.lines[close].code.trim() : null);
-      if (tail === "" || (!python && tail === ";" && code === "\"\"")) out.push({ at: k, value });
+      if (python ? tail === "" : close === k ? (js[2] === "(") === (js[3] === ")")
+        : tail === (js[2] ? ")" : "") || tail === (js[2] ? ");" : ";")) out.push({ at: k, value });
     }
     if (python) {
       for (const c of code) {
@@ -308,17 +364,35 @@ export function assertionFacts(scanned) {
   });
   // Comment text is keyed per group, its lines joined: a run of consecutive
   // lines holding only a line comment, one block comment, or one trailing
-  // comment.
+  // comment. Blank lines inside a run join it while the text so far leaves a
+  // bracket open (hunt F5): an editor's toggle leaves a blank line bare, and
+  // Prettier keeps one between an object's properties.
   const lines = scanned.lines;
+  const alone = (j) => !lines[j].block && Boolean(lines[j].comment) && !lines[j].code.trim();
+  const blank = (j) => !lines[j].block && !lines[j].comment && !(lines[j].code || "").trim();
   for (let k = 0; k < lines.length;) {
     const line = lines[k];
     if (!line.comment && !line.block) { k++; continue; }
-    const alone = (j) => !lines[j].block && Boolean(lines[j].comment) && !lines[j].code.trim();
     let last = k;
+    let rows = null;
     if (line.block) while (last + 1 < lines.length && lines[last + 1].block === line.block) last++;
-    else if (alone(k)) while (last + 1 < lines.length && alone(last + 1)) last++;
-    const rows = [];
-    for (let j = k; j <= last; j++) rows.push(commentText(lines[j].comment || ""));
+    else if (alone(k)) {
+      rows = [commentText(line.comment)];
+      let depth = openBrackets(rows[0], 0);
+      for (;;) {
+        let next = last + 1;
+        if (depth > 0) while (next < lines.length && blank(next)) next++;
+        if (next >= lines.length || !alone(next)) break;
+        while (last + 1 < next) { rows.push(""); last++; }
+        rows.push(commentText(lines[next].comment));
+        depth = openBrackets(rows[rows.length - 1], depth);
+        last = next;
+      }
+    }
+    if (!rows) {
+      rows = [];
+      for (let j = k; j <= last; j++) rows.push(commentText(lines[j].comment || ""));
+    }
     const { byLine, inside: within } = spansByLine(rows, language);
     rows.forEach((text, i) => {
       const n = k + i;

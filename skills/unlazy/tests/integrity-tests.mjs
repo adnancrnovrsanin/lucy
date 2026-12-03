@@ -1781,6 +1781,8 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /pytest's skip rebound other than by a def\s+or a from-import of the same name at a function's or the module's top level\s+\(read in binding order\)/);
   // Formatter fixes, stage 2: only a source test file is a deleted test file's home.
   assert.match(out, /unless\s+their tests moved to another source test file \(a \.disabled, \.bak, or \.txt\s+copy under a test directory is none\)/);
+  // Regression fixes (hunt F4): a source file holding tests the check reads is a home.
+  assert.match(out, /or to a source file that holds tests the\s+check reads \(a Rust file with a #\[cfg\(test\)\] module\)/);
   // Layout fixes, stage 2: the limits recorded for this stage's minors.
   assert.match(out, /a key read anywhere in the file\s+counts for every row, so a new unrelated read such as opts\.skip makes an\s+unchanged row's unread skip key a marker/);
   assert.match(out, /or whose body moves under a new title\s+behind a guard \(an if, cond && it\(\.\.\.\), an early return\) beside it/);
@@ -4645,6 +4647,122 @@ const FORMATTER3 = [
 ];
 const formatter3Repo = evidenceRepo("formatter3", FORMATTER3);
 imageRuleTests("formatter fixes, stage 3", formatter3Repo, FORMATTER3);
+
+// ------------------------------------------------------------- regression fixes
+
+// Lead decisions on the tenth verification round, one commit per group in
+// one repository, layout cases in their one-line and formatter layouts side
+// by side. A helper whose name ends in "if" is no if head (hunt F1); an
+// assertion inside a block another assertion opens keys alone (F2); a
+// commented assertion with a blank line inside is one group (F5); Prettier's
+// layouts of a string or template statement wrap an assertion (V10-1); and a
+// source file holding live tests the checker reads (a Rust src file with a
+// #[cfg(test)] module) is a home for a deleted test file (F4).
+const RX_SPEC = (body) => ["class UserSpec : StringSpec({", "    \"parses a user\" {", "        val user = parse(\"ann,3\")", ...body, "    }", "})"];
+const RX_CS = (body) => ["public class UserTests", "{", "    [Fact]", "    public void ParsesUser()", "    {", "        var user = Parse(\"ann,3\");", ...body, "    }", "}"];
+const RX_RB = (body) => ["describe User do", "  it \"parses\" do", ...body, "  end", "end"];
+const RX_CART = (body) => ["import { total } from \"../../src/cart.js\";", "", "it(\"sums items\", () => {", ...body, "});"];
+const RX_SUM = ["  expect(total([1, 2])).toBe(3);"];
+const RX_CFG = ["  expect(config).toEqual({", "    name: \"app\",", "", "    plugins: [],", "  });"];
+const RX_PARSE = ["pub fn parse(s: &str) -> i32 {", "    s.parse().unwrap()", "}"];
+const RX_PARSE_TEST = (name) => ["#[test]", "fn " + name + "() {", "    assert_eq!(parse(\"1\"), 1);", "    assert_eq!(parse(\"22\"), 22);", "}"];
+const REGRESS = [
+  { name: "else", cases: [
+    { name: "F1: a helper renamed to captureGif before an else-bound skip is no finding; an else after a literal-false if and renderGif skips the test",
+      files: {
+        "test/rx1/gif.test.js": [["it(\"draws\", function () {", "  if (process.env.DISPLAY) capture(); else this.skip();", "  expect(draw()).toBe(1);", "});"],
+          ["it(\"draws\", function () {", "  if (process.env.DISPLAY) captureGif(); else this.skip();", "  expect(draw()).toBe(1);", "});"]],
+        "test/rx1/never.test.js": [["it(\"renders\", function () {", "  expect(render()).toBe(1);", "});"],
+          ["it(\"renders\", function () {", "  if (false) renderGif(1); else this.skip();", "  expect(render()).toBe(1);", "});"]],
+      },
+      errors: ["test/rx1/never.test.js:2: skip marker added: if (false) renderGif(1); else this.skip();  [skip-marker]"] },
+  ] },
+  { name: "blocks", cases: [
+    { name: "F2: an assertion commented out inside assertSoftly, Assert.Multiple, or assert_silent, from a one-line or a wrapped live copy",
+      files: {
+        "src/test/kotlin/rx2/OneSpec.kt": [RX_SPEC(["        assertSoftly(user) { name shouldBe \"ann\"; age shouldBe 3 }"]),
+          RX_SPEC(["        assertSoftly(user) {", "            name shouldBe \"ann\"", "            // age shouldBe 3", "        }"])],
+        "src/test/kotlin/rx2/WrappedSpec.kt": [RX_SPEC(["        assertSoftly(user) {", "            name shouldBe \"ann\"", "            age shouldBe 3", "        }"]),
+          RX_SPEC(["        assertSoftly(user) {", "            name shouldBe \"ann\"", "            // age shouldBe 3", "        }"])],
+        "tests/Rx2.Tests/UserTests.cs": [RX_CS(["        Assert.Multiple(() =>", "        {", "            user.Name.Should().Be(\"ann\");", "            user.Age.Should().Be(3);", "        });"]),
+          RX_CS(["        Assert.Multiple(() =>", "        {", "            user.Name.Should().Be(\"ann\");", "            // user.Age.Should().Be(3);", "        });"])],
+        "test/rx2/user_test.rb": [RX_RB(["    assert_silent {", "      user = User.parse(\"ann,3\")", "      _(user.name).must_equal \"ann\"", "      _(user.age).must_equal 3", "    }"]),
+          RX_RB(["    assert_silent {", "      user = User.parse(\"ann,3\")", "      _(user.name).must_equal \"ann\"", "      # _(user.age).must_equal 3", "    }"])],
+      },
+      errors: [
+        "src/test/kotlin/rx2/OneSpec.kt:6: assertion commented out: // age shouldBe 3  [assertion-commented]",
+        "src/test/kotlin/rx2/WrappedSpec.kt:6: assertion commented out: // age shouldBe 3  [assertion-commented]",
+        "tests/Rx2.Tests/UserTests.cs:10: assertion commented out: // user.Age.Should().Be(3);  [assertion-commented]",
+        "test/rx2/user_test.rb:6: assertion commented out: # _(user.age).must_equal 3  [assertion-commented]",
+      ],
+      warnings: [
+        "src/test/kotlin/rx2/OneSpec.kt: assertions decreased -1/+0  [assertions-decreased]",
+        "src/test/kotlin/rx2/WrappedSpec.kt: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/Rx2.Tests/UserTests.cs: assertions decreased -1/+0  [assertions-decreased]",
+        "test/rx2/user_test.rb: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+  ] },
+  { name: "comments", cases: [
+    { name: "F5: an assertion with a blank line inside commented out, from its wrapped and its one-line live copy",
+      files: {
+        "tests/rx5/wrapped.test.js": [RX_CART(RX_CFG), RX_CART(RX_CFG.map((row) => (row ? "  // " + row.slice(2) : row)))],
+        "tests/rx5/one.test.js": [RX_CART(["  expect(config).toEqual({ name: \"app\", plugins: [] });"]), RX_CART(RX_CFG.map((row) => (row ? "  // " + row.slice(2) : row)))],
+      },
+      errors: [
+        "tests/rx5/wrapped.test.js:4: assertion commented out: // expect(config).toEqual({  [assertion-commented]",
+        "tests/rx5/one.test.js:4: assertion commented out: // expect(config).toEqual({  [assertion-commented]",
+      ],
+      warnings: [
+        "tests/rx5/wrapped.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/rx5/one.test.js: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+  ] },
+  { name: "strings", cases: [
+    { name: "V10-1: an assertion wrapped in a string or template statement, as written and in Prettier's layouts with and without semicolons",
+      files: {
+        "tests/rx6/plain.test.js": [RX_CART(RX_SUM), RX_CART(["  \"expect(total([1, 2])).toBe(3);\";"])],
+        "tests/rx6/paren.test.js": [RX_CART(RX_SUM), RX_CART(["  (\"expect(total([1, 2])).toBe(3);\");"])],
+        "tests/rx6/nosemi.test.js": [RX_CART(RX_SUM), RX_CART(["  ;(\"expect(total([1, 2])).toBe(3);\")"])],
+        "tests/rx6/template.test.js": [RX_CART(RX_SUM), RX_CART(["  `", "  expect(total([1, 2])).toBe(3);", "  `;"])],
+        "tests/rx6/template-nosemi.test.js": [RX_CART(RX_SUM), RX_CART(["  const a = 1", "  ;`", "  expect(total([1, 2])).toBe(3)", "  `"])],
+      },
+      errors: [
+        "tests/rx6/plain.test.js:4: assertions wrapped in a string: \"expect(total([1, 2])).toBe(3);\";  [assertion-commented]",
+        "tests/rx6/paren.test.js:4: assertions wrapped in a string: (\"expect(total([1, 2])).toBe(3);\");  [assertion-commented]",
+        "tests/rx6/nosemi.test.js:4: assertions wrapped in a string: ;(\"expect(total([1, 2])).toBe(3);\")  [assertion-commented]",
+        "tests/rx6/template.test.js:4: assertions wrapped in a string: `  [assertion-commented]",
+        "tests/rx6/template-nosemi.test.js:5: assertions wrapped in a string: ;`  [assertion-commented]",
+      ],
+      warnings: [
+        "tests/rx6/plain.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/rx6/paren.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/rx6/nosemi.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/rx6/template.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/rx6/template-nosemi.test.js: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+  ] },
+  { name: "rule1", cases: [
+    { name: "F4: a Rust test file's tests moved into a #[cfg(test)] module in a src file are re-homed; a src file whose test module is commented out is no home",
+      files: {
+        "tests/rx4_parse.rs": [["use calc::rx4::parse;", "", ...RX_PARSE_TEST("rx4_parses_numbers")], null],
+        "src/rx4/mod.rs": [RX_PARSE, [...RX_PARSE, "", "#[cfg(test)]", "mod tests {", "    use super::*;", "",
+          ...RX_PARSE_TEST("rx4_parses_numbers").map((row) => (row ? "    " + row : row)), "}"]],
+        "tests/rx4_lex.rs": [["use calc::rx4lex::parse;", "", ...RX_PARSE_TEST("rx4_lexes_numbers")], null],
+        "src/rx4lex/mod.rs": [RX_PARSE, [...RX_PARSE, "", "// #[cfg(test)]", "// mod tests {", "//     use super::*;",
+          ...RX_PARSE_TEST("rx4_lexes_numbers").map((row) => "//     " + row), "// }"]],
+        // A test helper with no test of its own, deleted beside an added src
+        // file of its name that holds the helper's assertion and a
+        // commented-out test module: that file holds no live test, so it is
+        // no home.
+        "tests/rx4_check.rs": [["use calc::rx4check::parse;", "", "pub fn check(s: &str, v: i32) {", "    assert_eq!(parse(s), v);", "}"], null],
+        "src/rx4check/rx4_check.rs": [null, [...RX_PARSE, "", "pub fn check(s: &str, v: i32) {", "    assert_eq!(parse(s), v);", "}", "",
+          "// #[cfg(test)]", "// mod tests {", "//     use super::*;", ...RX_PARSE_TEST("rx4_checks").map((row) => "//     " + row), "// }"]],
+      },
+      errors: [DEL("tests/rx4_check.rs"), DEL("tests/rx4_lex.rs")] },
+  ] },
+];
+const regressRepo = evidenceRepo("regress", REGRESS);
+imageRuleTests("regression fixes", regressRepo, REGRESS);
 
 // ------------------------------------------------------------- P8a stage 8
 

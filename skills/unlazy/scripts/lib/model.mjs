@@ -2839,11 +2839,11 @@ class Model {
     const { img } = this;
     let i = open - 1;
     while (i >= 0 && (img.flat[i] === " " || img.flat[i] === "	")) i--;
-    if (i < 1 || img.flat[i] !== "f" || img.flat[i - 1] !== "i" || /[w$.]/.test(img.flat[i - 2] || "")) return null;
+    if (i < 1 || img.flat[i] !== "f" || img.flat[i - 1] !== "i" || /[\w$.]/.test(img.flat[i - 2] || "")) return null;
     let start = i - 1;
     let j = start - 1;
     while (j >= 0 && (img.flat[j] === " " || img.flat[j] === "	")) j--;
-    if (j >= 3 && j < start - 1 && img.flat.slice(j - 3, j + 1) === "else" && !/[w$.]/.test(img.flat[j - 4] || "")) start = j - 3;
+    if (j >= 3 && j < start - 1 && img.flat.slice(j - 3, j + 1) === "else" && !/[\w$.]/.test(img.flat[j - 4] || "")) start = j - 3;
     return this.branchFrom(start, img.lineOf(start));
   }
 

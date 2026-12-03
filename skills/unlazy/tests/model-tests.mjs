@@ -2832,6 +2832,24 @@ test("formatter3 V9-1: the speed budget passes a linear time under load and fail
   assert.throws(() => linearTime("three fifths quadratic", times(2600, 120), 20000), /21.7 times/);
 });
 
+// ------------------------------------------------------------- regression fixes
+
+// Hunt F1: an if head is the keyword `if` with no word character, `$`, or
+// `.` before it, so a call to a helper whose name ends in "if" (`captureGif(`,
+// `notif(`) is no if, and an else after it binds to the real if before it.
+cases("regress", [
+  {
+    name: "F1: a helper named like *if before an else-bound skip or a brace-less else is no if head",
+    path: "test/e.test.js",
+    lines: ["it('a', function () {", "  if (process.env.DISPLAY) captureGif(); else this.skip();", "});",
+      "it('b', function () {", "  if (false) renderGif(1); else this.skip();", "});",
+      "if (DB) notif();", "else it.skip('c', () => undefined);",
+      "if (DB) toGif(1);", "else it.skip('d', () => undefined);"],
+    markers: ["skip/statement 2 a if !(process.env.DISPLAY)", "skip/statement 5 b",
+      "skip/call 8 c if !(DB)", "skip/guard 8 c if !(!(DB))", "skip/call 10 d if !(DB)", "skip/guard 10 d if !(!(DB))"],
+  },
+]);
+
 // ------------------------------------------------------------- runner
 
 const selected = tests.filter((t) => t.name.includes(filter));

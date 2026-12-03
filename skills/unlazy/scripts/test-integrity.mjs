@@ -68,7 +68,9 @@ convention of any language (*.test.*, *_test.*, *-spec.*, test_*, *Test.*,
 a named test format such as .bats, .R, or .jl) and Lucy's own oracles are
 errors when deleted or renamed out of the pattern, whatever they hold, unless
 their tests moved to another source test file (a .disabled, .bak, or .txt
-copy under a test directory is none) or their source went with them. A
+copy under a test directory is none) or to a source file that holds tests the
+check reads (a Rust file with a #[cfg(test)] module), or their source went
+with them. A
 test-named image, document, page, schema, or data file under a test
 directory is a resource, not a test file. A file that is not
 test-named and holds no recognized test or assertion (a helper, __init__.py,
@@ -123,10 +125,13 @@ a gate (#[cfg], #if, a PHPUnit requirement), an expected failure
 test file added whole (a test file moved by a rewrite that git does not pair
 as a rename is added whole),
 Ginkgo specs or Kotest's other spec styles in a file
-that does not import them, a dropped await, an assertion moved into a
-callback that never runs, failures swallowed by a helper or decorator rather
-than in the test's own body, failures swallowed by a form other than a
-catch, except, or rescue handler (contextlib.suppress,
+that does not import them, a conditional return added to an existing test's
+body (if (!db) return; before its assertions), a Rust test declared on the
+line that opens its module (mod tests { #[test] fn ...),
+a dropped await, an assertion moved into a callback that never runs,
+failures swallowed by a helper or decorator rather than in the test's own
+body, failures swallowed by a form other than a catch, except, or rescue
+handler (contextlib.suppress,
 pytest.raises(Exception), runCatching, catch_unwind, a return in finally,
 the else of a literal true), an if whose condition is an empty string (falsy
 in JS and Python, truthy in Ruby) or compares anything but two whole number
@@ -1461,9 +1466,21 @@ function evaluate(range, entries, hunks, notes, summaries) {
   // Only a source test file (or a test language's file, or an oracle) can be
   // a deleted test file's home in rule 1: a copy in a .disabled, .bak, or
   // .txt file under a test directory runs nothing (formatter fixes, stage 2).
-  const canHold = (path) => isOracle(path) || (isTest(path) && (SOURCE_FILE.test(baseName(path)) || TEST_FORMAT.test(baseName(path))));
+  // A source file outside the test pattern that holds live tests the checker
+  // reads, a Rust file with a #[cfg(test)] module, is a source test file too
+  // (hunt F4).
+  const holdsLiveTests = (entry) => {
+    const models = (summaries.get(entry) || EMPTY_SUMMARY).models;
+    return Boolean(models && models.post && models.post.decls.some((decl) => decl.kind === "test"));
+  };
+  const canHold = (entry) => {
+    const path = entry.path;
+    if (isOracle(path)) return true;
+    if (!SOURCE_FILE.test(baseName(path)) && !TEST_FORMAT.test(baseName(path))) return false;
+    return isTest(path) || (isRust(path) && holdsLiveTests(entry));
+  };
   const partner = new Map();
-  for (const { pre, post } of compared.matched) if (canHold(records[post.file].path)) partner.set(pre.file + ":" + pre.test, post.file);
+  for (const { pre, post } of compared.matched) if (canHold(records[post.file].entry)) partner.set(pre.file + ":" + pre.test, post.file);
   const factsOf = (entry) => (summaries.get(entry) || EMPTY_SUMMARY).facts;
   const rise = (f) => {
     const facts = factsOf(records[f].entry);
@@ -1482,7 +1499,7 @@ function evaluate(range, entries, hunks, notes, summaries) {
   const freshIn = new Map();
   const freshLeft = new Map();
   for (const { file, test } of compared.fresh) {
-    if (!canHold(records[file].path)) continue;
+    if (!canHold(records[file].entry)) continue;
     const name = records[file].post.decls[test].name;
     if (!freshIn.has(name)) freshIn.set(name, new Set());
     freshIn.get(name).add(file);
@@ -1503,7 +1520,7 @@ function evaluate(range, entries, hunks, notes, summaries) {
   // deletion looks up its home or source without scanning the range.
   const addedTests = new Map();
   for (const e of entries) {
-    if ((e.status !== "A" && e.status !== "R") || !canHold(e.path)) continue;
+    if ((e.status !== "A" && e.status !== "R") || !canHold(e)) continue;
     if (!addedTests.has(baseName(e.path))) addedTests.set(baseName(e.path), []);
     addedTests.get(baseName(e.path)).push(e);
   }
