@@ -5,8 +5,9 @@
 // "" and comments removed; the literal values in order (one per "" in the
 // code); the comment text; the column of the first code character (-1 when the
 // line holds no code); and, for a line holding block comment text, the line
-// the comment opened on. A marker, declaration, or assertion inside a string or
-// comment is therefore not code.
+// the comment opened on. A line holding more than one comment also lists
+// them apart (pieces), so each can be read alone. A marker, declaration, or
+// assertion inside a string or comment is therefore not code.
 //
 // Three scanner shapes by extension: slash-comment languages (JS-like, Go,
 // Rust, JVM, C#, Swift, PHP, C-like), hash-comment languages (Python, Ruby,
@@ -195,6 +196,7 @@ class Scanner {
   finish(o) {
     const line = { code: "", strings: o.strings || EMPTY, comment: o.comments ? o.comments.join(" ").trim() : "", column: o.column, block: o.block };
     if (o.column >= 0) line.code = o.chunks.join("").trimEnd();
+    if (o.comments && o.comments.length > 1) line.pieces = o.comments;
     return line;
   }
 

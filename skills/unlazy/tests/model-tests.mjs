@@ -2872,7 +2872,34 @@ cases("regress2", [
   },
 ]);
 
+// ------------------------------------------------------------- regression fixes, round 3
+
+// Layout V12-1, hunt V12H-6: an else-if branch whose own condition never
+// holds is a never-run block, as `else { if (false) { } }` and a plain
+// `if (false) { }` are, after a `}` on its line, on a line of its own, and
+// in Python's and Ruby's layouts; an else-if on a live condition is none.
+test("regress3 V12-1: never-run else-if branches", () => {
+  const blocks = (path, lines) => build(path, lines).blocks.map((b) => b.kind + " " + b.line + "-" + b.to);
+  const js = (rows) => ["it('a', () => {", "  const x = f();", "  if (x === null) {", "    throw new Error('none');", ...rows, "});"];
+  assert.deepEqual(blocks("test/a.test.js", js(["  } else if (false) {", "    expect(x).toBe(2);", "  }"])), ["dead 5-7"]);
+  assert.deepEqual(blocks("test/a.test.js", js(["  }", "  else if (1 > 2) {", "    expect(x).toBe(2);", "  }"])), ["dead 6-8"]);
+  assert.deepEqual(blocks("test/a.test.js", js(["  } else if (x > 1) {", "    expect(x).toBe(2);", "  }"])), []);
+  assert.deepEqual(blocks("test/a.test.js", js(["  } else {", "    expect(x).toBe(2);", "  }"])), []);
+  assert.deepEqual(blocks("test/a.test.js", ["it('a', () => {", "  if (x === null) { fail(); } else if (false) { expect(x).toBe(2); }", "});"]), ["dead 2-2"]);
+  const php = (rows) => ["<?php", "class ImgTest extends TestCase {", "    public function testA() {", "        $x = resize();", ...rows, "    }", "}"];
+  assert.deepEqual(blocks("tests/ImgTest.php", php(["        if ($x === null) { $this->fail('none'); } elseif (false) { $this->assertSame(2, $x); }"])), ["dead 5-5"]);
+  assert.deepEqual(blocks("tests/ImgTest.php", php(["        if ($x === null) {", "            $this->fail('none');", "        }", "        elseif (false) {",
+    "            $this->assertSame(2, $x);", "        }"])), ["dead 8-10"]);
+  assert.deepEqual(blocks("tests/ImgTest.php", php(["        if ($x === null) {", "            $this->fail('none');", "        } elseif (!$x) {",
+    "            $this->assertSame(2, $x);", "        }"])), []);
+  assert.deepEqual(blocks("tests/test_img.py", ["def test_a():", "    x = resize()", "    if x is None:", "        pytest.fail('none')", "    elif False:",
+    "        assert x == 2"]), ["dead 5-6"]);
+  assert.deepEqual(blocks("test/img_test.rb", ["class ImgTest < Minitest::Test", "  def test_a", "    x = resize", "    if x.nil?", "      flunk 'none'",
+    "    elsif false", "      assert_equal 2, x", "    end", "  end", "end"]), ["dead 6-7"]);
+});
+
 // ------------------------------------------------------------- runner
+
 
 const selected = tests.filter((t) => t.name.includes(filter));
 const failures = [];

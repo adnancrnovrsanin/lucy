@@ -408,6 +408,8 @@ const INDENT_BODIES = new Set(["python", "ruby", "coffee", "elixir", "shell"]);
 const PAREN_IFS = new Set(["js", "java", "kotlin", "groovy", "scala", "csharp", "php", "c"]);
 // PHP's elseif is an else if (hunt R1).
 const GUARD = /^(else\s+if|elseif|elif|elsif|else|if|unless|case|when|switch|except|catch|rescue|default(?=\s*:))(?![\w$])/;
+// The heads whose block runs only when their own condition holds.
+const NEVER_RUN_HEADS = new Set(["if", "unless", "else if", "elif", "elsif"]);
 
 // ------------------------------------------------------------- image context
 
@@ -2062,16 +2064,18 @@ class Model {
       const line = img.lines[n];
       if (line.column < 0) continue;
       const code = line.code;
-      if (/\b(?:if|unless)\b/.test(code)) {
+      if (/\b(?:if|unless|elseif|elif|elsif)\b/.test(code)) {
         const block = this.deadBlock(n);
         if (block) {
           const owner = testAt(n, img.starts[n] + line.column);
           if (owner >= 0) out.push({ kind: "dead", line: n, from: block[0], to: block[1], owner, fromAt: block[2], toAt: block[3] });
         }
         // An if after another statement or a block's `{` on the line
-        // (`const s = 1; if (false) {`; formatter fixes, stage 2).
+        // (`const s = 1; if (false) {`; formatter fixes, stage 2), or an
+        // else-if after a block's `}` (`} else if (false) {`, PHP's
+        // `} elseif (false) {`; layout V12-1).
         if (!INDENT_BODIES.has(lang)) {
-          for (const m of code.matchAll(/(?<=[;{]\s*)if\b/g)) {
+          for (const m of code.matchAll(/(?<=[;{]\s*)if\b|(?<=\}\s*)(?:else\s+if|elseif)\b/g)) {
             const at = img.starts[n] + m.index;
             const mid = this.deadBlock(n, at);
             if (!mid) continue;
@@ -2230,7 +2234,9 @@ class Model {
   deadBlock(n, start = null) {
     const { img, lang } = this;
     const branch = start === null ? this.branchAtLine(n) : this.branchFrom(start, n);
-    if (!branch || (branch.keyword !== "if" && branch.keyword !== "unless")) return null;
+    // An else-if branch whose own condition never holds never runs, whatever
+    // the branches before it (layout V12-1, hunt V12H-6).
+    if (!branch || !NEVER_RUN_HEADS.has(branch.keyword)) return null;
     if (start === null && /^\s*[)\]}]/.test(img.lines[n].code)) return null;
     const span = this.guardSpan(branch.exprAt);
     if (span === null) return null;

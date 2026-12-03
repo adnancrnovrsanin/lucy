@@ -419,7 +419,11 @@ test("regress F2: an assertion inside a block that another assertion opens keys 
     const last = keys[keys.length - 1];
     assert.deepEqual(commentedKeys(path, ["x", ...commented]), [last], path + ": " + commented.join(" / "));
     const left = facts(path, ["x", ...commented]);
-    assert.equal(left.total, keys.length - 1, path + ": " + commented.join(" / "));
+    // The opener of a block that still holds an assertion keys but does not
+    // count (replay V12R-2); one whose block was left empty counts as its
+    // statement does.
+    assert.equal(left.total, keys.length > 2 ? keys.length - 2 : keys.length - 1, path + ": " + commented.join(" / "));
+    assert.ok(left.live.has(keys[0]) || keys.length === 2, path + ": " + commented.join(" / "));
     assert.ok(!left.live.has(last), path + ": " + commented.join(" / "));
   }
 });
@@ -621,6 +625,198 @@ test("regress V11-3: an assertion in a template or string statement behind void 
   // A value behind void that an expression goes on from is no statement.
   assert.deepEqual(wrapped(["  void `expect(x).toBe(3)`.trim();"]), []);
   assert.deepEqual(wrapped(["  x = void `expect(x).toBe(3)`;"]), []);
+});
+
+// ------------------------------------------------------------- regression fixes, round 3
+
+// Hunt V12H-2 (lead decision): a type argument list, an identifier (or a
+// `.` or Rust's `::`) directly followed by `<` and closed by its matching `>`
+// before what follows a type (a call's `(`, a member's `.`, a separator, or
+// a closing bracket), is a bracket for a key's end, so a sibling assertion
+// with a two-parameter generic keys whole, live and commented, on one line and
+// wrapped. A comparison stays one: `a < b, c > d` and `a<b, c>d` split at
+// their comma.
+test("regress V12H-2: a type argument list is a bracket for a sibling assertion's key end", () => {
+  const cs = "tests/StoreTests.cs";
+  const key = "Assert.IsType<Dictionary<string,int>>(x)";
+  const one = "        Assert.Collection(items, x => Assert.IsType<Dictionary<string, int>>(x), x => Assert.Equal(2, x.Count));";
+  const wrapped = ["        Assert.Collection(", "            items,", "            x => Assert.IsType<Dictionary<string, int>>(x),", "            x => Assert.Equal(2, x.Count));"];
+  assert.deepEqual(liveKeys(cs, ["x", one]).slice(1), [key, "Assert.Equal(2,x.Count)"]);
+  assert.deepEqual(liveKeys(cs, ["x", ...wrapped]).slice(1), [key, "Assert.Equal(2,x.Count)"]);
+  assert.deepEqual(commentedKeys(cs, ["x", "        Assert.Collection(items, /* x => Assert.IsType<Dictionary<string, int>>(x), */ x => Assert.Equal(2, x.Count));"]), [key]);
+  assert.deepEqual(commentedKeys(cs, ["x", wrapped[0], wrapped[1], "            // x => Assert.IsType<Dictionary<string, int>>(x),", wrapped[3]]), [key]);
+  // Kotlin, TypeScript, and Java's explicit type arguments after a `.`.
+  assert.deepEqual(keysOf("src/test/kotlin/A.kt", "        listOf(m.shouldBeInstanceOf<Map<String, Int>>(), n shouldBe 2)"),
+    ["m.shouldBeInstanceOf<Map<String,Int>>()", "n shouldBe 2"]);
+  assert.deepEqual(keysOf("tests/a.test.ts", "  await Promise.all([expect(a).resolves.toEqual<Record<string, number>>(b), expect(c).resolves.toBe(1)]);"),
+    ["expect(a).resolves.toEqual<Record<string,number>>(b)", "expect(c).resolves.toBe(1)"]);
+  assert.deepEqual(keysOf("src/test/java/a/ATest.java", "        assertAll(() -> assertThat(m).<Map<String, Integer>>asInstanceOf(MAP).isEmpty(), () -> assertEquals(1, n));"),
+    ["assertAll(()->assertThat(m).<Map<String,Integer>>asInstanceOf(MAP).isEmpty(),()->assertEquals(1,n))",
+      "assertThat(m).<Map<String,Integer>>asInstanceOf(MAP).isEmpty()", "assertEquals(1,n)"]);
+  // Rust's turbofish sits inside its macro's parentheses, so it never meets a
+  // key's end; siblings in a list still key one by one, live and commented.
+  const rs = ["x", "    let _ = [assert_eq!(parse::<HashMap<String, i32>>(s), m), assert!(ok)];"];
+  assert.deepEqual(liveKeys("tests/parse.rs", rs), ["assert_eq!(parse::<HashMap<String,i32>>(s),m)", "assert!(ok)"]);
+  assert.deepEqual(commentedKeys("tests/parse.rs", ["x", "    // assert_eq!(parse::<HashMap<String, i32>>(s), m), assert!(ok)"]), ["assert_eq!(parse::<HashMap<String,i32>>(s),m)", "assert!(ok)"]);
+  // A following matcher looks back past a type argument list too.
+  assert.deepEqual(keysOf("tests/U.Tests/UserTests.cs", "        await Task.WhenAll(Load<Dictionary<string, int>>(1).Should().NotThrowAsync(), Load<int>(2).Should().NotThrowAsync());"),
+    ["Load<Dictionary<string,int>>(1).Should().NotThrowAsync()", "Load<int>(2).Should().NotThrowAsync()"]);
+  // Comparisons are no type arguments, spaced or not.
+  assert.deepEqual(keysOf("src/test/kotlin/A.kt", "        listOf(a < b shouldBe true, c > d shouldBe true)"), ["a<b shouldBe true", "c>d shouldBe true"]);
+  assert.deepEqual(keysOf("src/test/kotlin/A.kt", "        listOf(a<b shouldBe true, c>d shouldBe true)"), ["a<b shouldBe true", "c>d shouldBe true"]);
+  assert.deepEqual(keysOf("src/test/kotlin/A.kt", "        listOf(a<b shouldBe true, c >= d shouldBe true)"), ["a<b shouldBe true", "c>=d shouldBe true"]);
+  assert.deepEqual(keysOf("tests/a.test.js", "  await Promise.all([expect(a<b).toBe(true), expect(c>d).toBe(true)]);"), ["expect(a<b).toBe(true)", "expect(c>d).toBe(true)"]);
+});
+
+// Layout LAYV12-1 (lead decision): a key never starts or ends with a
+// separating comma, whichever side of the comment took it, so a post-shape
+// sibling commented out after its comma keys as its live copy.
+test("regress LAYV12-1: a post-shape sibling commented out with its leading comma keys as its live copy", () => {
+  const cs = "tests/U.Tests/UserTests.cs";
+  const key = "LoadAsync(2).Should().NotThrowAsync()";
+  const live = "        await Task.WhenAll(LoadAsync(1).Should().NotThrowAsync(), LoadAsync(2).Should().NotThrowAsync());";
+  assert.ok(liveKeys(cs, ["x", live]).includes(key));
+  for (const rows of [["        await Task.WhenAll(LoadAsync(1).Should().NotThrowAsync() /* , LoadAsync(2).Should().NotThrowAsync() */);"],
+    ["        await Task.WhenAll(LoadAsync(1).Should().NotThrowAsync() /*, LoadAsync(2).Should().NotThrowAsync()*/);"],
+    ["        await Task.WhenAll(", "            LoadAsync(1).Should().NotThrowAsync()", "            // , LoadAsync(2).Should().NotThrowAsync()", "        );"],
+    ["        await Task.WhenAll(", "            LoadAsync(1).Should().NotThrowAsync() // , LoadAsync(2).Should().NotThrowAsync()", "        );"],
+    ["        await Task.WhenAll([LoadAsync(1).Should().NotThrowAsync() /* , LoadAsync(2).Should().NotThrowAsync() */]);"]]) {
+    assert.deepEqual(commentedKeys(cs, ["x", ...rows]), [key], rows.join(" / "));
+  }
+  assert.deepEqual(commentedKeys(cs, ["x", "        await Task.WhenAll(/* LoadAsync(1).Should().NotThrowAsync(), */ LoadAsync(2).Should().NotThrowAsync());"]),
+    ["LoadAsync(1).Should().NotThrowAsync()"]);
+  assert.deepEqual(commentedKeys("src/test/kotlin/A.kt", ["x", "        listOf(a shouldBe 1 /* , b shouldBe 2 */)"]), ["b shouldBe 2"]);
+  // In a comma-first layout inside braces the live statement starts at its
+  // line's comma, which the key drops too.
+  const first = ["x", "        var checks = new[] {", "            a.Should().Be(1)", "            , b.Should().Be(2)", "        };"];
+  assert.deepEqual(liveKeys(cs, first), ["a.Should().Be(1)", "b.Should().Be(2)"]);
+  assert.deepEqual(commentedKeys(cs, [...first.slice(0, 3), "            // , b.Should().Be(2)", first[4]]), ["b.Should().Be(2)"]);
+});
+
+// Layout LAYV12-2 (lead decision): a post-shape matcher nested in an outer
+// assertion's arguments keys as an inner assertion, as a lead shape there
+// does, so commenting out or deleting one shows. A matcher chained on the
+// outer statement at its own depth still adds none.
+test("regress LAYV12-2: post-shape matchers in an outer assertion's arguments key alone", () => {
+  const cs = "tests/U.Tests/UserTests.cs";
+  const cases = [
+    ["        Assert.Multiple(() => user.Name.Should().Be(\"ann\"), () => user.Age.Should().Be(30));",
+      ["Assert.Multiple(()=>user.Name.Should().Be(\"\"),()=>user.Age.Should().Be(30))", "()=>user.Name.Should().Be(\"\")", "()=>user.Age.Should().Be(30)"],
+      "        Assert.Multiple(() => user.Name.Should().Be(\"ann\") /* , () => user.Age.Should().Be(30) */);",
+      ["        Assert.Multiple(", "            () => user.Name.Should().Be(\"ann\"),", "            // () => user.Age.Should().Be(30)", "        );"]],
+    ["        user.ShouldSatisfyAllConditions(() => user.Name.ShouldBe(\"ann\"), () => user.Age.ShouldBe(30));",
+      ["user.ShouldSatisfyAllConditions(()=>user.Name.ShouldBe(\"\"),()=>user.Age.ShouldBe(30))", "()=>user.Name.ShouldBe(\"\")", "()=>user.Age.ShouldBe(30)"],
+      "        user.ShouldSatisfyAllConditions(() => user.Name.ShouldBe(\"ann\") /* , () => user.Age.ShouldBe(30) */);",
+      ["        user.ShouldSatisfyAllConditions(", "            () => user.Name.ShouldBe(\"ann\"),", "            // () => user.Age.ShouldBe(30),", "        );"]],
+    ["        users.Should().SatisfyRespectively(first => first.Name.Should().Be(\"ann\"), second => second.Age.Should().Be(30));",
+      ["users.Should().SatisfyRespectively(first=>first.Name.Should().Be(\"\"),second=>second.Age.Should().Be(30))", "first=>first.Name.Should().Be(\"\")", "second=>second.Age.Should().Be(30)"],
+      "        users.Should().SatisfyRespectively(first => first.Name.Should().Be(\"ann\") /* , second => second.Age.Should().Be(30) */);",
+      ["        users.Should().SatisfyRespectively(", "            first => first.Name.Should().Be(\"ann\"),", "            // second => second.Age.Should().Be(30)", "        );"]],
+  ];
+  for (const [line, keys, oneCommented, wrappedCommented] of cases) {
+    assert.deepEqual(liveKeys(cs, ["x", line]), keys, line);
+    assert.deepEqual(commentedKeys(cs, ["x", oneCommented]), [keys[2]], oneCommented);
+    assert.deepEqual(commentedKeys(cs, ["x", ...wrappedCommented]), [keys[2]], wrappedCommented.join(" / "));
+    assert.ok(!liveKeys(cs, ["x", oneCommented]).includes(keys[2]), oneCommented);
+  }
+  // A matcher chained in a lambda that already keys adds none.
+  assert.deepEqual(keysOf(cs, "        Assert.Multiple(() => x.Should().BeOfType<User>().Which.Name.Should().Be(\"a\"), () => y.Should().Be(1));"),
+    ["Assert.Multiple(()=>x.Should().BeOfType<User>().Which.Name.Should().Be(\"\"),()=>y.Should().Be(1))",
+      "()=>x.Should().BeOfType<User>().Which.Name.Should().Be(\"\")", "()=>y.Should().Be(1)"]);
+  // A matcher chained at the statement's own depth stays in its key.
+  assert.deepEqual(keysOf(cs, "        act.Should().Throw<X>().Which.Message.Should().Be(\"m\");"), ["act.Should().Throw<X>().Which.Message.Should().Be(\"\")"]);
+});
+
+// Hunt V12H-1 (lead decision): an empty comment line (a bare `//` or `#`)
+// is part of its comment run, never a blank line. A truly blank line joins
+// the run while the joined text leaves a bracket open and the line before it
+// reads as code, ending a statement (`;` or a closing bracket or string) or
+// left unfinished; prose ends its group there (hunt R6).
+test("regress V12H-1: a blank or empty comment line after a finished statement inside an open block joins the group", () => {
+  const cases = [
+    ["tests/a.test.js", "// ", ["  expect(() => {", "    f.close();", "", "    write(f, \"data\");", "  }).toThrow(\"closed\");"]],
+    ["src/test/kotlin/FileTest.kt", "// ", ["        shouldThrow<IllegalStateException> {", "            f.close()", "", "            f.write(\"data\")", "        }"]],
+    ["src/test/java/x/FileTest.java", "// ", ["        assertThrows(IllegalStateException.class, () -> {", "            f.close();", "", "            f.write(\"data\");", "        });"]],
+    ["tests/test_a.py", "# ", ["        self.assertEqual(", "            parse(\"a\"),", "", "            {\"a\": 1},", "        )"]],
+  ];
+  for (const [path, mark, live] of cases) {
+    const key = liveKeys(path, ["x", ...live]);
+    assert.equal(key.length, 1, path);
+    const bare = live.map((row) => (row ? row.replace(/^(\s*)/, "$1" + mark) : row));
+    const empty = live.map((row) => (row ? row.replace(/^(\s*)/, "$1" + mark) : "    " + mark.trim()));
+    assert.deepEqual(commentedKeys(path, ["x", ...bare]), key, path + " bare blank");
+    assert.deepEqual(commentedKeys(path, ["x", ...empty]), key, path + " empty comment line");
+  }
+  // An empty comment line between two closed statements keeps one group, so
+  // each statement keys as before.
+  assert.deepEqual(commentedKeys("tests/a.test.js", ["x", "  // expect(a).toBe(1);", "  //", "  // expect(b).toBe(2);"]), ["expect(a).toBe(1)", "expect(b).toBe(2)"]);
+  // A blank line at depth 0 still ends the group.
+  assert.deepEqual(facts("tests/a.test.js", ["x", "  // expect(a).toBe(1);", "", "  // expect(b).toBe(2);"]).commented.map((item) => item.n), [2, 4]);
+  // Prose ends its group at a blank line, whatever bracket it leaves open,
+  // so neither key runs into the other.
+  assert.deepEqual(commentedKeys("src/test/kotlin/CalcTest.kt", ["x", "        // shouldBe compares the fields { name and age", "", "        // result shouldBe 5"]),
+    ["shouldBe compares the fields{name and age", "result shouldBe 5"]);
+  assert.deepEqual(commentedKeys("tests/a.test.js", ["x", "  // expect(a) is flaky (see the CI notes", "", "  // expect(b).toBe(2)"]),
+    ["expect(a)is flaky(see the CI notes", "expect(b).toBe(2)"]);
+});
+
+// Replay V12R-2 (lead decision): an opener whose block holds keyed
+// assertions (assertSoftly(user) {, Assert.Multiple(() => {) still keys, so
+// commenting out the whole block errors, but it does not count in the
+// facts' total, and the facts list it apart (openers), so wrapping
+// assertions in one while dropping one of them reads as fewer.
+test("regress V12R-2: an assertion block's opener keys but does not count", () => {
+  const kt = "src/test/kotlin/UserTest.kt";
+  const both = facts(kt, ["x", "        assertSoftly(user) {", "            name shouldBe \"ann\"", "            age shouldBe 3", "        }"]);
+  assert.equal(both.total, 2);
+  assert.ok(both.live.has("assertSoftly(user)"));
+  assert.deepEqual([...both.openers], [["assertSoftly(user)", 1]]);
+  const one = facts(kt, ["x", "        assertSoftly(user) { name shouldBe \"ann\" }"]);
+  assert.equal(one.total, 1);
+  // A block left with no assertion is part of its statement, which counts.
+  const none = facts(kt, ["x", "        assertSoftly(user) { check(name) }"]);
+  assert.equal(none.total, 1);
+  assert.equal(none.openers.size, 0);
+  assert.deepEqual(commentedKeys(kt, ["x", "        // assertSoftly(user) {", "        //     name shouldBe \"ann\"", "        // }"]), ["assertSoftly(user)", "name shouldBe\"\""]);
+});
+
+// Layout V12-3: many block comments on one line, each holding an assertion,
+// key one comment at a time, and a call in comment text with no bracket open
+// around it ends at its comma as an argument does, so siblings commented out
+// together key as their live copies; either way in linear time.
+test("regress V12-3: one line of many assertion-bearing block comments keys each alone in linear time", () => {
+  assert.deepEqual(commentedKeys("tests/a.test.js", ["x", "  await Promise.all([expect(f(0)).resolves.toBe(0) /* , expect(f(1)).resolves.toBe(1) */ /* , expect(f(2)).resolves.toBe(2) */]);"]),
+    ["expect(f(1)).resolves.toBe(1)", "expect(f(2)).resolves.toBe(2)"]);
+  assert.deepEqual(commentedKeys("tests/a.test.js", ["x", "  await Promise.all([expect(f(0)).resolves.toBe(0) /* , expect(f(1)).resolves.toBe(1), expect(f(2)).resolves.toBe(2) */]);"]),
+    ["expect(f(1)).resolves.toBe(1)", "expect(f(2)).resolves.toBe(2)"]);
+  // Each comment on the line is its own text, so two assertions without a
+  // separator between them, commented out apart, key apart.
+  assert.deepEqual(commentedKeys("tests/a.test.js", ["x", "  /* expect(a).toBe(1) */ /* expect(b).toBe(2) */"]), ["expect(a).toBe(1)", "expect(b).toBe(2)"]);
+  // A statement form keeps its commas in comment text too.
+  assert.deepEqual(commentedKeys("tests/test_a.py", ["x", "    # assert (x == 1), \"msg\""]), ["assert x==1,\"\""]);
+  assert.deepEqual(commentedKeys("test/calc_test.rb", ["x", "    # assert_equal 5, x"]), ["assert_equal 5,x"]);
+  for (const sep of [" /* , ", ", "]) {
+    const measure = (n) => {
+      const line = "  await Promise.all([expect(f(0)).resolves.toBe(0)" + (sep === ", " ? " /*" : "")
+        + Array.from({ length: n }, (_, k) => sep + "expect(f(" + k + ")).resolves.toBe(" + k + ")" + (sep === ", " ? "" : " */")).join("") + (sep === ", " ? " */" : "") + "]);";
+      const started = Date.now();
+      assert.equal(commentedKeys("tests/a.test.js", ["x", line]).length, n);
+      return Date.now() - started;
+    };
+    const calibration = measure(800);
+    const elapsed = measure(8000);
+    assert.ok(elapsed < 2000 || elapsed / Math.max(calibration, 1) < 20, JSON.stringify(sep) + " took " + elapsed + " ms, calibration " + calibration + " ms");
+  }
+});
+
+
+// Hunt V12H-5: the facts count Rust's debug_assert keys apart, so rule 1
+// can count a debug form only against one lost, as rule 5 does.
+test("regress V12H-5: debug_assert keys are counted apart", () => {
+  const rows = ["#[test]", "fn a() {", "    debug_assert!(a >= 0);", "    debug_assert_eq!(x(), 1);", "    assert_eq!(y(), 2);", "}"];
+  const got = facts("src/util.rs", rows);
+  assert.equal(got.total, 3);
+  assert.equal(got.debug, 2);
 });
 
 // ------------------------------------------------------------- run

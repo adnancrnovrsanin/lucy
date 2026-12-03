@@ -93,18 +93,58 @@ function goesOn(text, i) {
   while (k >= 0 && (text[k] === " " || text[k] === "\t" || text[k] === "\r")) k--;
   return text[k] === "\\";
 }
+// A key holds at most this many characters of its statement, so many shapes
+// left open on one long line cost no more memory than that each (layout
+// V12-3); a longer statement keys by its start, live and commented alike.
+const KEY_CHARS = 20000;
+// What may follow a type argument list's closing `>`: a call's `(`, a
+// member's `.` or `::`, a separator, a closing bracket, an enclosing list's
+// `>`, a nullable's `?`, or the end of the line.
+const AFTER_TYPE = /^[ \t]*(?:[(.,;)\]}>?:[{\r\n]|$)/;
+// The type argument lists of text (hunt V12H-2): a `<` directly after an
+// identifier, a `.` (Java's explicit type arguments), or Rust's `::`
+// (a turbofish), closed by its matching `>` at bracket depth 0 within a few
+// hundred characters, with no `;`, `&&`, `||`, or lone `=` before it, and
+// followed by what may follow a type. A comparison (`a < b, c > d`,
+// `a<b, c>d`, `c >= d`) is none. Gives { close, open }: the `>` of each
+// list by its `<`, and back.
+function typeArguments(text) {
+  const close = new Map();
+  const open = new Map();
+  for (let i = text.indexOf("<"); i >= 0; i = text.indexOf("<", i + 1)) {
+    const before = text[i - 1] || "";
+    if (!(/[\w$.]/.test(before) || (before === ":" && text[i - 2] === ":")) || !/[\w$([{?'&*]/.test(text[i + 1] || "")) continue;
+    let angle = 0;
+    let depth = 0;
+    const limit = Math.min(text.length, i + 400);
+    for (let k = i; k < limit; k++) {
+      const c = text[k];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") { if (--depth < 0) break; }
+      else if (c === ";" || (c === "&" && text[k + 1] === "&") || (c === "|" && text[k + 1] === "|") || (c === "=" && text[k + 1] !== ">")) break;
+      else if (depth === 0 && c === "<") angle++;
+      else if (depth === 0 && c === ">" && text[k - 1] !== "=" && text[k - 1] !== "-" && --angle === 0) {
+        if (AFTER_TYPE.test(text.slice(k + 1, k + 4))) { close.set(i, k); open.set(k, i); }
+        break;
+      }
+    }
+  }
+  return { close, open };
+}
 // Where the statement holding text[at] ends: the `;` that ends it, a bracket
 // that closes one opened before it, a line break outside brackets that it
 // does not go on past, an opening brace in `blocks` (a block or lambda that
 // holds assertions of its own, which key alone), a comma at its own depth
-// when it is an argument or an array item (`args`, layout LAYV11-1), or the
-// end of the text.
-function statementEnd(text, at, blocks, args) {
+// when it is an argument or an array item (`args`, layout LAYV11-1; a type
+// argument list's commas are inside it, hunt V12H-2), or the end of the
+// text.
+function statementEnd(text, at, blocks, args, angles) {
   let depth = 0;
   let breaks = 0;
   let end = at;
   for (; end < text.length; end++) {
     const c = text[end];
+    if (c === "<" && args) { const to = angles().close.get(end); if (to !== undefined) { end = to; continue; } }
     if (c === "{" && blocks.has(end)) break;
     if (c === "(" || c === "[" || c === "{") depth++;
     else if (c === ")" || c === "]" || c === "}") { if (--depth < 0) break; }
@@ -121,12 +161,13 @@ function statementEnd(text, at, blocks, args) {
 // is the earlier key's), else the outermost closing bracket passed, so a
 // matcher after an assertion block (`}.message shouldBe "boom"`, hunt R7)
 // keys from the block's close.
-function statementStart(text, at, floor, keyed, args) {
+function statementStart(text, at, floor, keyed, args, angles) {
   let depth = 0;
   let breaks = 0;
   let closer = -1;
   for (let i = at - 1; i >= floor; i--) {
     const c = text[i];
+    if (c === ">" && args) { const from = angles().open.get(i); if (from !== undefined) { i = from; continue; } }
     if (c === ")" || c === "]" || c === "}") { if (depth++ === 0) closer = i; }
     else if (c === "(" || c === "[" || c === "{") { if (--depth < 0) return i + 1; }
     else if ((c === ";" || (c === "," && args)) && depth === 0) return i + 1;
@@ -138,12 +179,13 @@ function statementStart(text, at, floor, keyed, args) {
 // The key of a statement's text: a line-ending backslash dropped, squeezed,
 // a trailing comma dropped before a closing bracket (Prettier's and Black's,
 // on a call broken over lines) or at the end (an argument's, on its own line
-// or before a sibling), and
+// or before a sibling), a leading comma dropped (a sibling's, commented out
+// after its comma: `/* , x.Should()... */`, layout LAYV12-1), and
 // in Python the parentheses Black puts around a long assert's expression
 // (`assert (` ... `), "msg"`) dropped, as the one-line `assert x == 1, "msg"`
 // reads.
 function keyOf(slice, language) {
-  const key = squeeze(slice.replace(/\\[ \t]*\r?\n/g, " ")).replace(/,(?=[)\]}]|$)/g, "");
+  const key = squeeze(slice.replace(/\\[ \t]*\r?\n/g, " ")).replace(/,(?=[)\]}]|$)/g, "").replace(/^,/, "");
   if (language !== "python" || !key.startsWith("assert(")) return key;
   let depth = 0;
   for (let i = "assert".length; i < key.length; i++) {
@@ -208,13 +250,22 @@ function innermostOpen(text, at) {
 // An assertion call or a following matcher that is an argument of a call or
 // an item of an array ends at its comma (layout LAYV11-1), so
 // `Promise.all([expect(a).toBe(1), expect(b).toBe(2)])` gives one key each.
+// A following matcher inside an earlier key's arguments keys from its own
+// statement's start there, as a leading shape there does (layout LAYV12-2):
+// `Assert.Multiple(() => a.Should().Be(1), () => b.Should().Be(2))` gives
+// the whole statement and `()=>a.Should().Be(1)` and `()=>b.Should().Be(2)`.
 // Strings arrive blanked to "", as the tokenizer leaves them.
 export function assertionKeys(text, language = null) {
   return keySpans(text, language).map((span) => span.key);
 }
-// The keys of text, each with the offsets its statement starts and ends at:
-// { key, at, end }.
-function keySpans(text, language) {
+// The keys of text, each with the offsets its statement starts and ends at,
+// and whether it opens a block that holds assertions of its own (replay
+// V12R-2): { key, at, end, opener }. In comment text (comment) a call with
+// no bracket open around it ends at a comma at its own depth too, as an
+// argument does: a comment takes siblings out of their list, so
+// `/* , expect(a)..., expect(b)... */` keys each as its live copy, and many
+// of them in one comment cost linear time (layout V12-3).
+function keySpans(text, language, comment = false) {
   const keys = [];
   const shape = shapeOf(language);
   shape.lastIndex = 0;
@@ -222,25 +273,38 @@ function keySpans(text, language) {
   for (let match = shape.exec(text); match; match = shape.exec(text)) {
     const post = Boolean(match.groups && match.groups.post !== undefined);
     // A call (expect(, assertEquals(, is_expected.) or a matcher that
-    // follows its subject; a statement form's commas are its own.
-    matches.push({ index: match.index, post, call: post || /[(<.]$/.test(match[0]) });
+    // follows its subject; a statement form's commas are its own, Python's
+    // `assert (x), "msg"` included.
+    const call = post || (/[(<.]$/.test(match[0]) && !(language === "python" && /^assert\s*\($/.test(match[0])));
+    matches.push({ index: match.index, post, call });
   }
   const at = matches.map((match) => match.index);
   const blocks = blocksHolding(text, at);
   const within = innermostOpen(text, at);
+  let pairs = null;
+  const angles = () => pairs || (pairs = typeArguments(text));
   let keyedTo = 0;
+  let keyedFrom = 0;
   let keyed = false;
+  // Where each key so far starts: a matcher whose statement is already keyed
+  // (`.Which.Name.Should()` after `x.Should()` in one lambda) adds none.
+  const keyedStarts = new Set();
   for (const [m, match] of matches.entries()) {
     let start = match.index;
-    const args = match.call && (within[m] === "(" || within[m] === "[");
-    if (match.post) {
+    const args = match.call && (within[m] === "(" || within[m] === "[" || (comment && within[m] === ""));
+    if (match.post && args && start < keyedTo) {
+      // In an earlier key's arguments: from the comma or bracket before it.
+      start = statementStart(text, start, keyedFrom, false, true, angles);
+      if (keyedStarts.has(start)) continue;
+    } else if (match.post) {
       // Inside an earlier key the look back reaches its end at once: -1.
-      start = statementStart(text, start, keyedTo, keyed, args);
+      start = statementStart(text, start, keyedTo, keyed, args, angles);
       if (start < 0) continue;
     }
-    const end = statementEnd(text, match.index, blocks, args);
-    keys.push({ key: keyOf(text.slice(start, end), language), at: start, end });
-    keyedTo = Math.max(keyedTo, end);
+    const end = statementEnd(text, match.index, blocks, args, angles);
+    keys.push({ key: keyOf(text.slice(start, Math.min(end, start + KEY_CHARS)), language), at: start, end, opener: text[end] === "{" && blocks.has(end) });
+    keyedStarts.add(start);
+    if (end > keyedTo) { keyedTo = end; keyedFrom = start; }
     keyed = true;
   }
   return keys;
@@ -248,6 +312,12 @@ function keySpans(text, language) {
 // A line of a statement that goes on: it ends in a comma, an opening
 // bracket, or an operator (`=>` among them).
 const UNFINISHED = /[,([{=+\-*/%&|^?<>]$/;
+// A line that ends a statement: a `;`, a closing bracket, or a string.
+const ENDED = /[;)\]}"]$/;
+// A comment line holding only its marker: `//`, `#`.
+const MARKER_ONLY = /^(?:\/\/+|#+)$/;
+// Rust's debug_assert macros, which a release build drops.
+const DEBUG_KEY = /^debug_assert/;
 // The brackets left open after text, from `depth` open before it; a closer
 // with none open counts nothing. Strings arrive blanked.
 function openBrackets(text, depth) {
@@ -361,15 +431,20 @@ function bareStrings(scanned) {
 }
 
 // What the assertion rules read from one image: the live assertion keys (a
-// multiset) and their total; every assertion key in comment text, or in a
-// bare string, with the line it sits on and the opener of the block comment or
+// multiset) and their total; the live keys that open a block holding
+// assertions of their own (openers, a multiset), which the total leaves out
+// (replay V12R-2), and how many of the total are Rust debug_assert macros
+// (debug, hunt V12H-5); every assertion key in comment text, or in a bare
+// string, with the line it sits on and the opener of the block comment or
 // string it is in (0 for a line comment or a block that opens and closes on
 // one line; a string's own line, string: true, for a string); and the
 // tautological lines, each keyed by its tautological assertions.
 export function assertionFacts(scanned) {
   const language = scanned.language;
   const live = new Map();
+  const openers = new Map();
   let total = 0;
+  let debug = 0;
   const commented = [];
   const tautologies = [];
   const blockSize = new Map();
@@ -382,7 +457,8 @@ export function assertionFacts(scanned) {
   const conditions = new Array(scanned.lines.length).fill(false);
   scanned.lines.forEach((line, k) => {
     if (line.code) {
-      const keys = (liveKeys.get(k) || []).slice();
+      const spans = liveKeys.get(k) || [];
+      const keys = spans.map((span) => span.key);
       // A tautology is keyed by its assertions, not its whole line, so an
       // edit elsewhere on the line does not read as a new one.
       const tautology = keys.filter(tautological);
@@ -399,20 +475,34 @@ export function assertionFacts(scanned) {
           if (SPOCK_TAUTOLOGY.test(squeeze(code))) tautology.push(squeeze(code));
         }
       }
-      for (const key of keys) { count(live, key); total++; }
+      // An opener keys, so commenting its whole block out shows, but counts
+      // only through the assertions its block holds.
+      for (const span of spans) {
+        count(live, span.key);
+        if (span.opener) count(openers, span.key);
+        else { total++; if (DEBUG_KEY.test(span.key)) debug++; }
+      }
+      // A Spock condition.
+      for (const key of keys.slice(spans.length)) { count(live, key); total++; }
       if (tautology.length) tautologies.push({ n: k + 1, key: tautology.join("\n"), text: scanned.raw[k].trim() });
     } else if (groovy) conditions[k] = Boolean(spock);
   });
   // Comment text is keyed per group, its lines joined: a run of consecutive
   // lines holding only a line comment, one block comment, or one trailing
-  // comment. Blank lines inside a run join it while the text so far leaves a
-  // bracket open (hunt F5) and its last line ends unfinished, in a comma, an
-  // opening bracket, or an operator (hunt R6): an editor's toggle leaves a
-  // blank line bare, and Prettier keeps one between an object's properties,
-  // while prose with an open bracket ends its group at a blank line.
+  // comment; a line holding several comments keys each alone (layout V12-3).
+  // A line holding only a comment marker (`//`, `#`) is part of a run, never
+  // a blank line (hunt V12H-1). Blank lines inside a run join it while the
+  // text so far leaves a bracket open (hunt F5) and its last line reads as
+  // code: it ends unfinished, in a comma, an opening bracket, or an operator,
+  // or it ends a statement, in a `;`, a closing bracket, or a string (hunt
+  // V12H-1): an editor's toggle leaves a blank line bare, Prettier keeps one
+  // between an object's properties, and a block keeps one between its
+  // statements, while prose with an open bracket ends its group at a blank
+  // line (hunt R6).
   const lines = scanned.lines;
-  const alone = (j) => !lines[j].block && Boolean(lines[j].comment) && !lines[j].code.trim();
-  const blank = (j) => !lines[j].block && !lines[j].comment && !(lines[j].code || "").trim();
+  const markerOnly = (j) => !lines[j].comment && !lines[j].code.trim() && MARKER_ONLY.test((scanned.raw[j] || "").trim());
+  const alone = (j) => !lines[j].block && !lines[j].pieces && !lines[j].code.trim() && (Boolean(lines[j].comment) || markerOnly(j));
+  const blank = (j) => !lines[j].block && !lines[j].comment && !(scanned.raw[j] || "").trim();
   for (let k = 0; k < lines.length;) {
     const line = lines[k];
     if (!line.comment && !line.block) { k++; continue; }
@@ -425,7 +515,7 @@ export function assertionFacts(scanned) {
       let tail = rows[0].trimEnd();
       for (;;) {
         let next = last + 1;
-        if (depth > 0 && UNFINISHED.test(tail)) while (next < lines.length && blank(next)) next++;
+        if (depth > 0 && (UNFINISHED.test(tail) || ENDED.test(tail))) while (next < lines.length && blank(next)) next++;
         if (next >= lines.length || !alone(next)) break;
         while (last + 1 < next) { rows.push(""); last++; }
         rows.push(commentText(lines[next].comment));
@@ -434,37 +524,41 @@ export function assertionFacts(scanned) {
         last = next;
       }
     }
-    if (!rows) {
+    const groups = rows ? [rows] : k === last && line.pieces ? line.pieces.map((piece) => [commentText(piece)]) : [];
+    if (!rows && !groups.length) {
       rows = [];
       for (let j = k; j <= last; j++) rows.push(commentText(lines[j].comment || ""));
+      groups.push(rows);
     }
-    const { byLine, inside: within } = spansByLine(rows, language);
-    rows.forEach((text, i) => {
-      const n = k + i;
-      const keys = (byLine.get(i) || []).slice();
-      if (!keys.length && !within.has(i) && conditions[n] && spockCondition(text)) keys.push(squeeze(text));
-      if (!keys.length) return;
-      const opener = lines[n].block && blockSize.get(lines[n].block) > 1 ? lines[n].block : 0;
-      const raw = scanned.raw[n].trim();
-      const openerText = opener ? scanned.raw[opener - 1].trim() : null;
-      for (const key of keys) commented.push({ key, n: n + 1, opener, text: raw, openerText });
-    });
+    for (const group of groups) {
+      const { byLine, inside: within } = spansByLine(group, language, true);
+      group.forEach((text, i) => {
+        const n = k + i;
+        const keys = (byLine.get(i) || []).map((span) => span.key);
+        if (!keys.length && !within.has(i) && conditions[n] && spockCondition(text)) keys.push(squeeze(text));
+        if (!keys.length) return;
+        const opener = lines[n].block && blockSize.get(lines[n].block) > 1 ? lines[n].block : 0;
+        const raw = scanned.raw[n].trim();
+        const openerText = opener ? scanned.raw[opener - 1].trim() : null;
+        for (const key of keys) commented.push({ key, n: n + 1, opener, text: raw, openerText });
+      });
+    }
     k = last + 1;
   }
   for (const { at, value } of bareStrings(scanned)) {
     const openerText = scanned.raw[at].trim();
-    const { byLine } = spansByLine(value.split("\n").map(commentText), language);
-    for (const [i, keys] of byLine) {
-      for (const key of keys) commented.push({ key, n: at + i + 1, opener: at + 1, text: (scanned.raw[at + i] || "").trim(), openerText, string: true });
+    const { byLine } = spansByLine(value.split("\n").map(commentText), language, true);
+    for (const [i, spans] of byLine) {
+      for (const { key } of spans) commented.push({ key, n: at + i + 1, opener: at + 1, text: (scanned.raw[at + i] || "").trim(), openerText, string: true });
     }
   }
-  return { live, total, commented, tautologies };
+  return { live, total, openers, debug, commented, tautologies };
 }
 
 // The keys of rows read as one text joined by line breaks: byLine maps a
-// row's index to the keys that start on it, in order, and inside holds the
-// rows a key that started on an earlier row runs over.
-function spansByLine(rows, language) {
+// row's index to the key spans ({ key, opener }) that start on it, in order,
+// and inside holds the rows a key that started on an earlier row runs over.
+function spansByLine(rows, language, comment = false) {
   const starts = [];
   let offset = 0;
   for (const row of rows) { starts.push(offset); offset += row.length + 1; }
@@ -480,10 +574,10 @@ function spansByLine(rows, language) {
   const byLine = new Map();
   const inside = new Set();
   const text = rows.join("\n");
-  for (const { key, at, end } of keySpans(text, language)) {
+  for (const { key, at, end, opener } of keySpans(text, language, comment)) {
     const row = rowOf(at);
     if (!byLine.has(row)) byLine.set(row, []);
-    byLine.get(row).push(key);
+    byLine.get(row).push({ key, opener });
     for (let r = row + 1, to = rowOf(Math.max(at, end - 1)); r <= to; r++) inside.add(r);
   }
   return { byLine, inside };

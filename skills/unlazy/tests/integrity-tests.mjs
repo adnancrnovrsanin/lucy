@@ -1788,6 +1788,12 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /or whose body moves under a new title\s+behind a guard \(an if, cond && it\(\.\.\.\), an early return\) beside it/);
   assert.match(out, /reaches\s+it\s+through\s+another\s+fixture\s+or\s+its\s+name=\s+alias/);
   assert.match(out, /a test file moved by a rewrite that git does not pair\s+as a rename is added whole/);
+  // Regression fixes, round 3: the limits recorded for this round's minors.
+  assert.match(out, /a gate on a Rust\s+mod tests; declaration in a file the range leaves alone/);
+  assert.match(out, /a Rust test file\s+moved into a subdirectory of tests\//);
+  assert.match(out, /a test file renamed within the pattern while one of its tests\s+is retitled/);
+  assert.match(out, /a matcher commented out alone after a\s+live assertion block/);
+  assert.match(out, /a commented-out statement that ends in a word or a number before a\s+blank line/);
   // Regression fixes, round 2 (hunt R5, G2): a rename is judged as a
   // deletion and an addition; in-source tests outside Rust are not scanned.
   assert.match(out, /A rename out of the pattern is read as a deletion and an addition,\s+whether or not git pairs it/);
@@ -4894,7 +4900,193 @@ test("regression fixes, round 2/rule1: git pairs each R5 move as a rename", () =
     "tests/ry3_util.rs > src/ry3.rs"]);
 });
 
+// ------------------------------------------------------------- regression fixes, round 3
+
+// Lead decisions on the twelfth verification round, one commit per group in
+// one repository, layout cases in their one-line and formatter layouts side
+// by side. A type argument list is a bracket for a sibling's key end (hunt
+// V12H-2); a commented-out sibling's key drops the comma the comment took
+// (layout LAYV12-1); a post-shape matcher in an outer assertion's arguments
+// keys alone (LAYV12-2); a blank line after a finished statement inside an
+// open commented block, or an empty comment line, joins its group (hunt
+// V12H-1); an assertion block's opener counts for nothing (replay V12R-2); a
+// gate on a Rust file module's declaration is read (layout R12-1); a gained
+// debug_assert answers only a lost one in rule 1 (hunt V12H-5); and an
+// else-if on a never-true condition never runs (layout V12-1, hunt V12H-6).
+const RZ_CS = (name, row) => ["using System.Threading.Tasks;", "using FluentAssertions;", "using Xunit;", "", "public class " + name, "{", "    [Fact]",
+  "    public async Task Checks()", "    {", ...row, "    }", "}"];
+const RZ_KT = (name, title, row) => ["import io.kotest.core.spec.style.StringSpec", "import io.kotest.matchers.shouldBe", "import io.kotest.assertions.assertSoftly", "",
+  "class " + name + " : StringSpec({", "    \"" + title + "\" {", "        val user = User(\"ann\", 3)", ...row, "    }", "})"];
+// Lines that keep git from pairing a moved Kotlin test as a rename.
+const RZ_KT_ACCOUNT = ["", "data class Account(val id: Int, val owner: User) {", "    fun label(): String = owner.name + \"#\" + id", "", "    fun isAdult(): Boolean = owner.age >= 18",
+  "", "    companion object {", "        fun of(user: User): Account = Account(1, user)", "", "        fun empty(): Account = Account(0, User(\"\", 0))", "    }", "}"];
+const RZ_RS_SRC = ["pub fn add(a: i32, b: i32) -> i32 {", "    a + b", "}"];
+const RZ_RS_TESTS = (prefix) => ["use super::*;", "", "#[test]", "fn " + prefix + "_adds() {", "    assert_eq!(add(1, 2), 3);", "}", "", "#[test]", "fn " + prefix + "_adds_zero() {",
+  "    assert_eq!(add(0, 2), 2);", "}"];
+const REGRESS3 = [
+  { name: "siblings", cases: [
+    { name: "V12H-2, LAYV12-1, LAYV12-2: a generic sibling, a post-shape sibling commented with its comma, and FluentAssertions inside Assert.Multiple, one-line and wrapped",
+      files: {
+        "tests/Rz1/StoreTests.cs": [RZ_CS("StoreTests", ["        Assert.Collection(items, x => Assert.IsType<Dictionary<string, int>>(x), x => Assert.Equal(2, x.Count));"]),
+          RZ_CS("StoreTests", ["        Assert.Collection(items, /* x => Assert.IsType<Dictionary<string, int>>(x), */ x => Assert.Equal(2, x.Count));"])],
+        "tests/Rz1/WrappedStoreTests.cs": [RZ_CS("WrappedStoreTests", ["        Assert.Collection(", "            items,", "            x => Assert.IsType<Dictionary<string, int>>(x),",
+          "            x => Assert.Equal(2, x.Count));"]),
+        RZ_CS("WrappedStoreTests", ["        Assert.Collection(", "            items,", "            // x => Assert.IsType<Dictionary<string, int>>(x),", "            x => Assert.Equal(2, x.Count));"])],
+        "tests/Rz1/LoadTests.cs": [RZ_CS("LoadTests", ["        await Task.WhenAll(LoadAsync(1).Should().NotThrowAsync(), LoadAsync(2).Should().NotThrowAsync());"]),
+          RZ_CS("LoadTests", ["        await Task.WhenAll(LoadAsync(1).Should().NotThrowAsync() /* , LoadAsync(2).Should().NotThrowAsync() */);"])],
+        "tests/Rz1/WrappedLoadTests.cs": [RZ_CS("WrappedLoadTests", ["        await Task.WhenAll(", "            LoadAsync(1).Should().NotThrowAsync(),", "            LoadAsync(2).Should().NotThrowAsync()", "        );"]),
+          RZ_CS("WrappedLoadTests", ["        await Task.WhenAll(", "            LoadAsync(1).Should().NotThrowAsync()", "            // , LoadAsync(2).Should().NotThrowAsync()", "        );"])],
+        "tests/Rz1/UserTests.cs": [RZ_CS("UserTests", ["        Assert.Multiple(() => user.Name.Should().Be(\"ann\"), () => user.Age.Should().Be(30));"]),
+          RZ_CS("UserTests", ["        Assert.Multiple(() => user.Name.Should().Be(\"ann\") /* , () => user.Age.Should().Be(30) */);"])],
+        "tests/Rz1/WrappedUserTests.cs": [RZ_CS("WrappedUserTests", ["        Assert.Multiple(", "            () => user.Name.Should().Be(\"ann\"),", "            () => user.Age.Should().Be(30)", "        );"]),
+          RZ_CS("WrappedUserTests", ["        Assert.Multiple(", "            () => user.Name.Should().Be(\"ann\"),", "            // () => user.Age.Should().Be(30)", "        );"])],
+        // Deleting a nested matcher reads as fewer.
+        "tests/Rz1/DeletedUserTests.cs": [RZ_CS("DeletedUserTests", ["        user.ShouldSatisfyAllConditions(() => user.Name.ShouldBe(\"ann\"), () => user.Age.ShouldBe(30));"]),
+          RZ_CS("DeletedUserTests", ["        user.ShouldSatisfyAllConditions(() => user.Name.ShouldBe(\"ann\"));"])],
+      },
+      errors: [
+        "tests/Rz1/StoreTests.cs:10: assertion commented out: Assert.Collection(items, /* x => Assert.IsType<Dictionary<string, int>>(x), */ x => Assert.Equal(2, x.Count));  [assertion-commented]",
+        "tests/Rz1/WrappedStoreTests.cs:12: assertion commented out: // x => Assert.IsType<Dictionary<string, int>>(x),  [assertion-commented]",
+        "tests/Rz1/LoadTests.cs:10: assertion commented out: await Task.WhenAll(LoadAsync(1).Should().NotThrowAsync() /* , LoadAsync(2).Should().NotThrowAsync() */);  [assertion-commented]",
+        "tests/Rz1/WrappedLoadTests.cs:12: assertion commented out: // , LoadAsync(2).Should().NotThrowAsync()  [assertion-commented]",
+        "tests/Rz1/UserTests.cs:10: assertion commented out: Assert.Multiple(() => user.Name.Should().Be(\"ann\") /* , () => user.Age.Should().Be(30) */);  [assertion-commented]",
+        "tests/Rz1/WrappedUserTests.cs:12: assertion commented out: // () => user.Age.Should().Be(30)  [assertion-commented]",
+      ],
+      warnings: [
+        "tests/Rz1/StoreTests.cs: assertions decreased -2/+1  [assertions-decreased]",
+        "tests/Rz1/WrappedStoreTests.cs: assertions decreased -2/+1  [assertions-decreased]",
+        "tests/Rz1/LoadTests.cs: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/Rz1/WrappedLoadTests.cs: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/Rz1/UserTests.cs: assertions decreased -2/+1  [assertions-decreased]",
+        "tests/Rz1/WrappedUserTests.cs: assertions decreased -2/+1  [assertions-decreased]",
+        "tests/Rz1/DeletedUserTests.cs: assertions decreased -2/+1  [assertions-decreased]",
+      ] },
+  ] },
+  { name: "comments", cases: [
+    { name: "V12H-1: a commented-out throw check whose block keeps a blank line after a finished statement, bare or as an empty comment line",
+      files: {
+        "tests/rz2/close.test.js": [["it(\"rejects a write after close\", () => {", "  const f = open(\"x\");", "  expect(() => {", "    f.close();", "", "    write(f, \"data\");",
+          "  }).toThrow(\"closed\");", "});"],
+        ["it(\"rejects a write after close\", () => {", "  const f = open(\"x\");", "  // expect(() => {", "  //   f.close();", "", "  //   write(f, \"data\");",
+          "  // }).toThrow(\"closed\");", "});"]],
+        "src/test/kotlin/rz2/FileTest.kt": [["class FileTest : StringSpec({", "    \"rejects a write after close\" {", "        val f = open(\"x\")",
+          "        shouldThrow<IllegalStateException> {", "            f.close()", "", "            f.write(\"data\")", "        }", "    }", "})"],
+        ["class FileTest : StringSpec({", "    \"rejects a write after close\" {", "        val f = open(\"x\")", "        // shouldThrow<IllegalStateException> {",
+          "        //     f.close()", "        //", "        //     f.write(\"data\")", "        // }", "    }", "})"]],
+        "src/test/java/rz2/FileTest.java": [["class FileTest {", "    @Test", "    void rejectsWriteAfterClose() {", "        File f = open(\"x\");",
+          "        assertThrows(IllegalStateException.class, () -> {", "            f.close();", "", "            f.write(\"data\");", "        });", "    }", "}"],
+        ["class FileTest {", "    @Test", "    void rejectsWriteAfterClose() {", "        File f = open(\"x\");", "        // assertThrows(IllegalStateException.class, () -> {",
+          "        //     f.close();", "", "        //     f.write(\"data\");", "        // });", "    }", "}"]],
+      },
+      errors: [
+        "tests/rz2/close.test.js:3: assertion commented out: // expect(() => {  [assertion-commented]",
+        "src/test/kotlin/rz2/FileTest.kt:4: assertion commented out: // shouldThrow<IllegalStateException> {  [assertion-commented]",
+        "src/test/java/rz2/FileTest.java:5: assertion commented out: // assertThrows(IllegalStateException.class, () -> {  [assertion-commented]",
+      ],
+      warnings: [
+        "tests/rz2/close.test.js: assertions decreased -1/+0  [assertions-decreased]",
+        "src/test/kotlin/rz2/FileTest.kt: assertions decreased -1/+0  [assertions-decreased]",
+        "src/test/java/rz2/FileTest.java: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+  ] },
+  { name: "openers", cases: [
+    { name: "V12R-2: assertions wrapped in assertSoftly with one dropped read as fewer, in place and moved; both kept is clean",
+      files: {
+        "src/test/kotlin/rz3/PlaceTest.kt": [RZ_KT("PlaceTest", "place one", ["        user.name shouldBe \"ann\"", "        user.age shouldBe 3"]),
+          RZ_KT("PlaceTest", "place one", ["        assertSoftly(user) { name shouldBe \"ann\" }"])],
+        "src/test/kotlin/rz3/PlaceBothTest.kt": [RZ_KT("PlaceBothTest", "place both", ["        user.name shouldBe \"ann\"", "        user.age shouldBe 3"]),
+          RZ_KT("PlaceBothTest", "place both", ["        assertSoftly(user) {", "            name shouldBe \"ann\"", "            age shouldBe 3", "        }"])],
+        "src/test/kotlin/rz3/MoveTest.kt": [RZ_KT("MoveTest", "move one", ["        user.name shouldBe \"ann\"", "        user.age shouldBe 3"]), null],
+        "src/test/kotlin/rz3/account/AccountMoveTest.kt": [null, ["package rz3.account", "", ...RZ_KT("AccountMoveTest", "move one",
+          ["        // Checked softly so every field reports.", "        assertSoftly(user) { name shouldBe \"ann\" }"]), ...RZ_KT_ACCOUNT]],
+        "src/test/kotlin/rz3/MoveBothTest.kt": [RZ_KT("MoveBothTest", "move both", ["        user.name shouldBe \"ann\"", "        user.age shouldBe 3"]), null],
+        "src/test/kotlin/rz3/account/AccountMoveBothTest.kt": [null, ["package rz3.account", "", ...RZ_KT("AccountMoveBothTest", "move both",
+          ["        // Checked softly so every field reports.", "        assertSoftly(user) {", "            name shouldBe \"ann\"", "            age shouldBe 3", "        }"]), ...RZ_KT_ACCOUNT]],
+      },
+      errors: ["src/test/kotlin/rz3/MoveTest.kt: test file deleted  [test-deleted]"],
+      warnings: ["src/test/kotlin/rz3/PlaceTest.kt: assertions decreased -2/+1  [assertions-decreased]"] },
+  ] },
+  { name: "rust", cases: [
+    { name: "R12-1, V12H-5: a feature gate on a test module's declaration, tests moved behind one, and a home padded with debug_assert; plain and debug-only moves are clean",
+      files: {
+        // An existing declaration gated: a skip marker on its line.
+        // A gate on a module that holds no tests is no marker.
+        "src/rz4/mod.rs": [[...RZ_RS_SRC, "", "#[cfg(test)]", "mod tests;", "", "mod helpers;"],
+          [...RZ_RS_SRC, "", "#[cfg(all(test, feature = \"slow\"))]", "mod tests;", "", "#[cfg(feature = \"fast\")]", "mod helpers;"]],
+        "src/rz4/tests.rs": [RZ_RS_TESTS("rz4"), RZ_RS_TESTS("rz4").concat([""])],
+        // Tests moved into a module declared behind a gate: no home.
+        "tests/rz5_calc.rs": [["use calc::rz5::*;", "", ...RZ_RS_TESTS("rz5").slice(2)], null],
+        "src/rz5/mod.rs": [null, [...RZ_RS_SRC, "", "#[cfg(all(test, feature = \"slow\"))]", "mod tests;"]],
+        "src/rz5/tests.rs": [null, RZ_RS_TESTS("rz5")],
+        // The same move behind cfg(test): re-homed.
+        "tests/rz6_calc.rs": [["use calc::rz6::*;", "", ...RZ_RS_TESTS("rz6").slice(2)], null],
+        "src/rz6/mod.rs": [null, [...RZ_RS_SRC, "", "#[cfg(test)]", "mod tests;"]],
+        "src/rz6/tests.rs": [null, RZ_RS_TESTS("rz6")],
+        // A new module declared behind a feature gate holds new code only.
+        "src/rz7/mod.rs": [null, [...RZ_RS_SRC, "", "#[cfg(feature = \"serde\")]", "mod serde_impl;"]],
+        // Three assertions deleted, a home gaining one plus two debug_asserts
+        // in library code: not re-homed.
+        "tests/rz8_util.rs": [["use calc::rz8::*;", "", "#[test]", "fn rz8_all() {", "    assert_eq!(add(1, 2), 3);", "    assert_eq!(add(0, 2), 2);", "    assert_eq!(add(2, 2), 4);", "}"], null],
+        "src/rz8.rs": [null, ["pub fn add(a: i32, b: i32) -> i32 {", "    debug_assert!(a >= i32::MIN);", "    debug_assert!(b >= i32::MIN);", "    a + b", "}", "",
+          "#[cfg(test)]", "mod tests {", "    use super::*;", "", "    #[test]", "    fn rz8_all() {", "        assert_eq!(add(1, 2), 3);", "    }", "}"]],
+        // A test of debug_asserts moved whole: re-homed.
+        "tests/rz9_util.rs": [["use calc::rz9::*;", "", "#[test]", "fn rz9_all() {", "    debug_assert_eq!(add(1, 2), 3);", "    debug_assert_eq!(add(0, 2), 2);", "}"], null],
+        "src/rz9.rs": [null, [...RZ_RS_SRC, "", "#[cfg(test)]", "mod tests {", "    use super::*;", "", "    #[test]", "    fn rz9_all() {", "        debug_assert_eq!(add(1, 2), 3);",
+          "        debug_assert_eq!(add(0, 2), 2);", "    }", "}"]],
+      },
+      errors: [
+        "src/rz4/mod.rs:5: skip marker added: #[cfg(all(test, feature = \"slow\"))]  [skip-marker]",
+        "tests/rz5_calc.rs: test file renamed out of the test pattern to src/rz5/tests.rs  [test-deleted]",
+        "tests/rz8_util.rs: test file deleted  [test-deleted]",
+      ] },
+  ] },
+  { name: "else", cases: [
+    { name: "V12-1, V12H-6: an assertion moved under an else-if on a never-true condition, in JS and on one PHP line",
+      files: {
+        "tests/rz10/img.test.js": [["it(\"resizes\", () => {", "  const x = resize();", "  if (x === null) {", "    throw new Error(\"none\");", "  }", "  expect(x).toBe(2);", "});"],
+          ["it(\"resizes\", () => {", "  const x = resize();", "  if (x === null) {", "    throw new Error(\"none\");", "  } else if (false) {", "    expect(x).toBe(2);", "  }", "});"]],
+        "tests/rz10/ImgTest.php": [["<?php", "class ImgTest extends TestCase {", "    public function testResize() {", "        $x = resize();",
+          "        if ($x === null) { $this->fail('none'); } $this->assertSame(2, $x);", "    }", "}"],
+        ["<?php", "class ImgTest extends TestCase {", "    public function testResize() {", "        $x = resize();",
+          "        if ($x === null) { $this->fail('none'); } elseif (false) { $this->assertSame(2, $x); }", "    }", "}"]],
+      },
+      errors: [
+        "tests/rz10/img.test.js:5: assertion made unreachable: } else if (false) {  [assertion-swallowed]",
+        "tests/rz10/ImgTest.php:5: assertion made unreachable: if ($x === null) { $this->fail('none'); } elseif (false) { $this->assertSame(2, $x); }  [assertion-swallowed]",
+      ] },
+
+  ] },
+];
+const regress3Repo = evidenceRepo("regress3", REGRESS3);
+imageRuleTests("regression fixes, round 3", regress3Repo, REGRESS3);
+
+// Layout V12-3: one line of sibling assertions, each commented out in a
+// block comment of its own, reports in linear time. 16,000 of them took
+// about 35 seconds and then aborted for memory; each key now reads one
+// comment, and rule 4 hashes the long line once, not once per key, so
+// 32,000 take about 2.5 seconds against about 20 with only the first fix. A
+// process start dominates a small run, so the budget is generous: within six
+// seconds or fifteen times a run at a tenth of the size.
+test("regression fixes, round 3/speed: one line of 32,000 commented-out siblings reports in linear time", () => {
+  const dir = makeRepo("regress3-speed");
+  const file = (n, commented) => lines("it(\"a\", async () => {", "  await Promise.all([expect(f(0)).resolves.toBe(0)"
+    + Array.from({ length: n }, (_, i) => (commented ? " /* , " : ", ") + "expect(f(" + (i + 1) + ")).resolves.toBe(" + (i + 1) + ")" + (commented ? " */" : "")).join("") + "]);", "});");
+  const measure = (n) => {
+    const base = commit(dir, "base " + n, { "tests/speed.test.js": file(n, false) });
+    const head = commit(dir, "head " + n, { "tests/speed.test.js": file(n, true) });
+    const started = Date.now();
+    const run = range(dir, base, head);
+    const elapsed = Date.now() - started;
+    assert.equal(findingLines(run.out, "ERROR").length, 1, run.out);
+    return elapsed;
+  };
+  const calibration = measure(3200);
+  const elapsed = measure(32000);
+  assert.ok(elapsed < 6000 || elapsed / Math.max(calibration, 1) < 15, "took " + elapsed + " ms, calibration " + calibration + " ms");
+});
+
 // ------------------------------------------------------------- P8a stage 8
+
 
 // Performance: a codemod over 2,000 test files of about 50 KB each, in five
 // languages, plus one file padded to 300,000 lines, in one committed range.

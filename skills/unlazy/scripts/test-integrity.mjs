@@ -129,9 +129,13 @@ as a rename is added whole),
 Ginkgo specs or Kotest's other spec styles in a file
 that does not import them, a conditional return added to an existing test's
 body (if (!db) return; before its assertions), a Rust test declared on the
-line that opens its module (mod tests { #[test] fn ...), in-source tests
-outside Rust (Vitest's if (import.meta.vitest) block: its file is not
-scanned, so a test file moved into one is deleted),
+line that opens its module (mod tests { #[test] fn ...), a gate on a Rust
+mod tests; declaration in a file the range leaves alone, a Rust test file
+moved into a subdirectory of tests/ (Cargo builds it only when a target
+declares it), a test file renamed within the pattern while one of its tests
+is retitled (an error or a warning, by whether git pairs the rename),
+in-source tests outside Rust (Vitest's if (import.meta.vitest) block: its
+file is not scanned, so a test file moved into one is deleted),
 a dropped await, an assertion moved into a callback that never runs,
 failures swallowed by a helper or decorator rather than in the test's own
 body, failures swallowed by a form other than a catch, except, or rescue
@@ -149,8 +153,12 @@ await in an async describe, rows of a table read from a name or of a
 describe.each table, which tests the collection settings a harness file holds
 leave out (pytest's python_classes, Jest's testPathIgnorePatterns; a changed
 setting is only a harness warning), assertions made through a custom helper
-or a library outside the known shapes, a variable or call compared with
-itself (only literals count as tautologies), harness lines a pattern cannot
+or a library outside the known shapes, a matcher commented out alone after a
+live assertion block (} // .message shouldBe ...: fewer assertions, a
+warning), a commented-out statement that ends in a word or a number before a
+blank line (it ends its comment group, as prose does), a variable or call
+compared with itself (only literals count as tautologies), harness lines a
+pattern cannot
 read: a command after || other than true, :, or exit 0 (|| echo), a name
 filter with no not (pytest -k name, go test -run, mocha --grep), a path
 argument that names no test file or test directory (jest src), an item added
@@ -1062,7 +1070,7 @@ function blockFacts(scanned, result) {
 // file is modeled.
 
 const EMPTY_SUMMARY = Object.freeze({ rustTests: false, conftestHook: null, scope: null, models: null, facts: null, defs: null, blocks: null,
-  inline: null, hidden: [], refs: [], imports: [] });
+  inline: null, hidden: [], refs: [], imports: [], rustMods: null });
 function summarize(entry, images, { committed, note }) {
   const summary = { ...EMPTY_SUMMARY, hidden: [] };
   const { pre, post } = images;
@@ -1093,6 +1101,7 @@ function summarize(entry, images, { committed, note }) {
       };
       summary.blocks = { pre: scans.pre ? blockFacts(scans.pre, models.pre) : [], post: scans.post ? blockFacts(scans.post, models.post) : [] };
       summary.inline = { pre: scans.pre ? inlineSnapshots(scans.pre) : [], post: scans.post ? inlineSnapshots(scans.post) : [] };
+      if (isRust(entry.path)) summary.rustMods = { pre: scans.pre ? rustModules(scans.pre) : [], post: scans.post ? rustModules(scans.post) : [] };
       if (scans.post) summary.hidden = desyncFloor(scans.pre, scans.post, markerLine(entry.path));
       if (entry.status === "D" && scans.pre) {
         summary.refs = pathStrings(scans.pre);
@@ -1104,6 +1113,74 @@ function summarize(entry, images, { committed, note }) {
   if (post !== null && needsImage(entry.path)) summary.scope = harnessScope(entry.path, post);
   if (isRust(entry.path)) summary.rustTests = RUST_TESTS.test(pre || "") || RUST_TESTS.test(post || "");
   return summary;
+}
+
+// A Rust file's file-module declarations (`mod name;`) with the cfg gates
+// before them (layout R12-1): each is { name, gates: [{ cfg, line, text }] },
+// cfg being the squeezed predicate (`test`, `all(test,feature="")`, strings
+// blanked), line the 1-based line of its attribute, and text that line.
+const RUST_MOD = /(?<![\w$])(?:pub(?:\s*\([^()]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;/g;
+function rustModules(scanned) {
+  const starts = [];
+  let offset = 0;
+  for (const line of scanned.lines) { starts.push(offset); offset += (line.code || "").length + 1; }
+  const text = scanned.lines.map((line) => line.code || "").join("\n");
+  const lineOf = (at) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= at) lo = mid; else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+  const out = [];
+  for (const m of text.matchAll(RUST_MOD)) {
+    const gates = [];
+    // The attributes before it, read back by bracket depth.
+    let i = m.index;
+    for (let n = 0; n < 50; n++) {
+      let j = i - 1;
+      while (j >= 0 && /\s/.test(text[j])) j--;
+      if (text[j] !== "]") break;
+      let depth = 0;
+      let k = j;
+      for (; k >= 0 && j - k < 2000; k--) {
+        if (text[k] === "]") depth++;
+        else if (text[k] === "[" && --depth === 0) break;
+      }
+      if (k < 1 || text[k] !== "[" || text[k - 1] !== "#") break;
+      const cfg = /^cfg\((.*)\)$/s.exec(text.slice(k + 1, j).replace(/\s+/g, ""));
+      if (cfg) gates.unshift({ cfg: cfg[1], line: lineOf(k - 1), text: (scanned.raw[lineOf(k - 1) - 1] || "").trim() });
+      i = k - 1;
+    }
+    out.push({ name: m[1], gates });
+  }
+  return out;
+}
+// A gate other than cfg(test) on a file module compiles it only where its
+// predicate holds. any() and FALSE never hold, which the model reports as an
+// unconditional skip already.
+const offGate = (gate) => gate.cfg !== "test" && gate.cfg !== "any()" && gate.cfg !== "FALSE";
+// A declaration of a test module: a gate reads `test`, or the module is
+// named like one.
+const testModule = (decl) => /^tests?$|_tests?$/.test(decl.name) || decl.gates.some((gate) => /(?<![\w$])test(?![\w$])/.test(gate.cfg));
+// The gates a Rust file's head image adds to its test modules' declarations
+// (layout R12-1): a gate other than cfg(test) on `mod name;` that the
+// base's declaration of that name did not carry, the way the same gate on an
+// inline `mod tests { }` is a skip marker. A declaration new in the range
+// adds none; rule 1 reads its gate (gatedHome). Each is { line, text }.
+function rustGatesAdded(summary) {
+  const mods = summary.rustMods;
+  if (!mods) return [];
+  const out = [];
+  for (const decl of mods.post) {
+    const before = mods.pre.filter((other) => other.name === decl.name);
+    if (!before.length || !(testModule(decl) || before.some(testModule))) continue;
+    const had = new Set(before.flatMap((other) => other.gates.map((gate) => gate.cfg)));
+    for (const gate of decl.gates) if (offGate(gate) && !had.has(gate.cfg)) out.push({ line: gate.line, text: gate.text });
+  }
+  return out;
 }
 
 // The strings of a deleted test file that name a path: an import specifier
@@ -1260,8 +1337,11 @@ function goPackageSource(testPath, sources, remaining) {
 function commentedOut(pre, post) {
   if (!pre) return [];
   const before = new Map();
+  // Per key, the base lines holding it, by text: a map of maps, so a long
+  // line holding many keys is hashed once, not once per key (layout V12-3).
   const beforeLines = new Map();
-  for (const item of pre.commented) { count(before, item.key); count(beforeLines, item.key + "\0" + item.text); }
+  const linesOf = (key) => beforeLines.get(key) || beforeLines.set(key, new Map()).get(key);
+  for (const item of pre.commented) { count(before, item.key); count(linesOf(item.key), item.text); }
   const byKey = new Map();
   for (const item of post.commented) {
     if (!byKey.has(item.key)) byKey.set(item.key, []);
@@ -1290,9 +1370,9 @@ function commentedOut(pre, post) {
     if (n <= 0) continue;
     const fresh = [];
     const old = [];
+    const held = linesOf(key);
     for (const item of list) {
-      const id = key + "\0" + item.text;
-      if (beforeLines.get(id)) { count(beforeLines, id, -1); old.push(item); } else fresh.push(item);
+      if (held.get(item.text)) { count(held, item.text, -1); old.push(item); } else fresh.push(item);
     }
     picked.push(...fresh.concat(old).slice(0, n));
   }
@@ -1322,20 +1402,23 @@ function expectSubject(key) {
 
 // Rule 5: the multiset difference of live assertion keys. A Rust
 // debug_assert gained counts only against one lost: a release build drops
-// it, so an assert swapped for its debug form still reads as fewer.
+// it, so an assert swapped for its debug form still reads as fewer. The
+// opener of a block that holds assertions of its own (assertSoftly(user) {)
+// counts for nothing: its block's assertions count (replay V12R-2).
 const DEBUG_KEY = /^debug_assert/;
 function assertionChange(pre, post) {
   let removed = 0;
   let added = 0;
   let debugRemoved = 0;
   let debugAdded = 0;
-  for (const [key, n] of pre.live) {
-    const lost = Math.max(0, n - (post.live.get(key) || 0));
+  const counted = (facts, key) => (facts.live.get(key) || 0) - (facts.openers.get(key) || 0);
+  for (const key of pre.live.keys()) {
+    const lost = Math.max(0, counted(pre, key) - counted(post, key));
     removed += lost;
     if (DEBUG_KEY.test(key)) debugRemoved += lost;
   }
-  for (const [key, n] of post.live) {
-    const gained = Math.max(0, n - (pre.live.get(key) || 0));
+  for (const key of post.live.keys()) {
+    const gained = Math.max(0, counted(post, key) - counted(pre, key));
     if (DEBUG_KEY.test(key)) debugAdded += gained;
     else added += gained;
   }
@@ -1504,10 +1587,34 @@ function evaluate(range, entries, hunks, notes, summaries) {
     const models = (summaries.get(entry) || EMPTY_SUMMARY).models;
     return Boolean(models && models.post && models.post.decls.some((decl) => decl.kind === "test"));
   };
+  // Whether a Rust file is declared, by the declaring files the range
+  // touches, only behind a gate other than cfg(test) (`#[cfg(all(test,
+  // feature = "slow"))] mod tests;`), so default `cargo test` never builds
+  // its tests (layout R12-1). A declaring file the range leaves alone is not
+  // read.
+  const touched = new Map(entries.filter((e) => e.status !== "D").map((e) => [e.path, e]));
+  const gatedHome = (path) => {
+    const file = baseName(path).replace(/\.rs$/, "");
+    if (file === "lib" || file === "main") return false;
+    const dir = dirOf(path);
+    const name = file === "mod" ? baseName(dir) : file;
+    const parent = file === "mod" ? dirOf(dir) : dir;
+    const join = (d, f) => (d ? d + "/" + f : f);
+    const declaring = [join(parent, "lib.rs"), join(parent, "main.rs"), join(parent, "mod.rs")];
+    if (parent) declaring.push(join(dirOf(parent), baseName(parent) + ".rs"));
+    const decls = [];
+    for (const p of declaring) {
+      const e = touched.get(p);
+      const mods = e && (summaries.get(e) || EMPTY_SUMMARY).rustMods;
+      if (mods) decls.push(...mods.post.filter((decl) => decl.name === name));
+    }
+    return decls.length > 0 && decls.every((decl) => decl.gates.some((gate) => gate.cfg !== "test"));
+  };
   const canHold = (entry) => {
     const path = entry.path;
     if (isOracle(path)) return true;
     if (!SOURCE_FILE.test(baseName(path)) && !TEST_FORMAT.test(baseName(path))) return false;
+    if (isRust(path) && gatedHome(path)) return false;
     return (isTest(path) && !renamedOut(entry)) || (isRust(path) && holdsLiveTests(entry));
   };
   const partner = new Map();
@@ -1515,12 +1622,29 @@ function evaluate(range, entries, hunks, notes, summaries) {
   const factsOf = (entry) => (summaries.get(entry) || EMPTY_SUMMARY).facts;
   // What a home gained: its live assertions less its base image's, or all of
   // them when its base image was a test file renamed out of the pattern into
-  // it, which rule 1 reads as a deletion and an addition (hunt R5).
-  const rise = (f) => {
+  // it, which rule 1 reads as a deletion and an addition (hunt R5). Rust's
+  // debug_assert macros are counted apart (debug), since one gained answers
+  // only one the deleted file held, as in rule 5 (hunt V12H-5).
+  const plain = (facts) => facts.total - facts.debug;
+  const rise = (f, debug = false) => {
     const entry = records[f].entry;
     const facts = factsOf(entry);
     if (!facts || !facts.post) return 0;
-    return facts.post.total - (facts.pre && !renamedOut(entry) ? facts.pre.total : 0);
+    const of = debug ? (side) => side.debug : plain;
+    return of(facts.post) - (facts.pre && !renamedOut(entry) ? of(facts.pre) : 0);
+  };
+  // Whether the budgets cover a deleted file's assertions: its plain ones
+  // from the plain budgets, its debug ones from either.
+  const affords = (plainKeys, debugKeys, facts) => {
+    let have = 0;
+    for (const [key, initial] of plainKeys) have += left(key, initial);
+    if (have < plain(facts)) return false;
+    for (const [key, initial] of debugKeys) have += left(key, initial);
+    return have >= facts.total;
+  };
+  const spendOn = (plainKeys, debugKeys, facts) => {
+    spend(plainKeys, plain(facts));
+    spend([...debugKeys, ...plainKeys], facts.debug);
   };
 
   // Rule 1: deleted test files, or tests renamed out of the test pattern. A
@@ -1567,7 +1691,6 @@ function evaluate(range, entries, hunks, notes, summaries) {
     const f = recordOf.get(entry);
     const facts = factsOf(entry);
     if (f === undefined || !facts || !facts.pre || !records[f].pre) return false;
-    const needed = facts.pre.total;
     const named = [];
     records[f].pre.decls.forEach((decl, t) => { if (decl.kind === "test" && decl.name) named.push(t); });
     if (named.length) {
@@ -1582,20 +1705,20 @@ function evaluate(range, entries, hunks, notes, summaries) {
         else { for (const file of unpaired) homes.add(file); count(unpairedNames, name); }
       }
       for (const [name, n] of unpairedNames) if ((freshLeft.get(name) || 0) < n) return false;
-      const keys = [...homes].map((home) => ["record:" + home, () => rise(home)]);
-      let rose = 0;
-      for (const [key, initial] of keys) rose += left(key, initial);
-      if (rose < needed) return false;
+      const plainKeys = [...homes].map((home) => ["record:" + home, () => rise(home)]);
+      const debugKeys = [...homes].map((home) => ["debug:" + home, () => rise(home, true)]);
+      if (!affords(plainKeys, debugKeys, facts.pre)) return false;
       for (const [name, n] of unpairedNames) count(freshLeft, name, -n);
-      spend(keys, needed);
+      spendOn(plainKeys, debugKeys, facts.pre);
       return true;
     }
+    const budgetsOf = (e) => [[["entry:" + e.path, () => plain(factsOf(e).post)]], [["entry-debug:" + e.path, () => factsOf(e).post.debug]]];
     const home = (addedTests.get(baseName(entry.oldPath)) || EMPTY).find((e) => {
       const added = factsOf(e);
-      return Boolean(added && added.post) && left("entry:" + e.path, () => added.post.total) >= needed;
+      return Boolean(added && added.post) && affords(...budgetsOf(e), facts.pre);
     });
     if (!home) return false;
-    spend([["entry:" + home.path, () => factsOf(home).post.total]], needed);
+    spendOn(...budgetsOf(home), facts.pre);
     return true;
   };
   // A file under a test directory that holds no test the model recognizes
@@ -1728,6 +1851,12 @@ function evaluate(range, entries, hunks, notes, summaries) {
       if (suffix && suffix !== goFileConstraint(entry.oldPath)) {
         add(entry, 0, { level: "warning", rule: "build-constraint", line: null, message: "build constraint added to a test file: file name suffix _" + suffix });
       }
+    }
+  }
+  for (const entry of entries) {
+    if (entry.status === "D" || !isRust(entry.path)) continue;
+    for (const gate of rustGatesAdded(summaries.get(entry) || EMPTY_SUMMARY)) {
+      add(entry, gate.line, { level: "error", rule: "skip-marker", line: gate.line, message: "skip marker added: " + gate.text });
     }
   }
   for (const { entry, block } of blocksAdded(entries, summaries)) {
