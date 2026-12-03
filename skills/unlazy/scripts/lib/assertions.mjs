@@ -240,6 +240,11 @@ function innermostOpen(text, at) {
   return out;
 }
 
+// Calls that only gather the assertions they are given, so they count as
+// none whatever their block or lambda holds: emptying one, or swapping its
+// only assertion for a print, reads as one fewer (hunt V13H-1).
+const OPENERS = /^(?:assertSoftly|assertAll|Assert\.(?:Multiple|All))\(|^[\w$.()]*\.ShouldSatisfyAllConditions\(/;
+
 // One key per assertion in code or comment text: the shape up to the end of
 // its statement ("it('a', () => { expect(a).toBe(1); });" gives
 // "expect(a).toBe(1)"), a following shape from its statement's start. A
@@ -259,13 +264,15 @@ export function assertionKeys(text, language = null) {
   return keySpans(text, language).map((span) => span.key);
 }
 // The keys of text, each with the offsets its statement starts and ends at,
-// and whether it opens a block that holds assertions of its own (replay
-// V12R-2): { key, at, end, opener }. In comment text (comment) a call with
-// no bracket open around it ends at a comma at its own depth too, as an
-// argument does: a comment takes siblings out of their list, so
-// `/* , expect(a)..., expect(b)... */` keys each as its live copy, and many
-// of them in one comment cost linear time (layout V12-3).
-function keySpans(text, language, comment = false) {
+// and whether it is an opener (replay V12R-2, round 4): it opens a block
+// that holds assertions of its own, its arguments hold an assertion that
+// keys alone (`Assert.Multiple(() => a.Should().Be(1), ...)`, replay
+// V13-1), or it is a call named in OPENERS (hunt V13H-1). { key, at, end,
+// opener }. With topArgs, a call with no bracket open around it ends at a
+// comma at its own depth too, as an argument does: comment text read where
+// its live statement would be an argument (`/* , expect(a)..., expect(b)... */`,
+// layout V12-3) keys each sibling as its live copy.
+function keySpans(text, language, topArgs = false) {
   const keys = [];
   const shape = shapeOf(language);
   shape.lastIndex = 0;
@@ -289,9 +296,12 @@ function keySpans(text, language, comment = false) {
   // Where each key so far starts: a matcher whose statement is already keyed
   // (`.Which.Name.Should()` after `x.Should()` in one lambda) adds none.
   const keyedStarts = new Set();
+  // The keys whose statements are still open at the current one, outermost
+  // first.
+  const around = [];
   for (const [m, match] of matches.entries()) {
     let start = match.index;
-    const args = match.call && (within[m] === "(" || within[m] === "[" || (comment && within[m] === ""));
+    const args = match.call && (within[m] === "(" || within[m] === "[" || (topArgs && within[m] === ""));
     if (match.post && args && start < keyedTo) {
       // In an earlier key's arguments: from the comma or bracket before it.
       start = statementStart(text, start, keyedFrom, false, true, angles);
@@ -302,7 +312,12 @@ function keySpans(text, language, comment = false) {
       if (start < 0) continue;
     }
     const end = statementEnd(text, match.index, blocks, args, angles);
-    keys.push({ key: keyOf(text.slice(start, Math.min(end, start + KEY_CHARS)), language), at: start, end, opener: text[end] === "{" && blocks.has(end) });
+    const key = keyOf(text.slice(start, Math.min(end, start + KEY_CHARS)), language);
+    const span = { key, at: start, end, opener: (text[end] === "{" && blocks.has(end)) || OPENERS.test(key) };
+    while (around.length && around[around.length - 1].end <= start) around.pop();
+    if (around.length) around[around.length - 1].opener = true;
+    around.push(span);
+    keys.push(span);
     keyedStarts.add(start);
     if (end > keyedTo) { keyedTo = end; keyedFrom = start; }
     keyed = true;
@@ -318,6 +333,26 @@ const ENDED = /[;)\]}"]$/;
 const MARKER_ONLY = /^(?:\/\/+|#+)$/;
 // Rust's debug_assert macros, which a release build drops.
 const DEBUG_KEY = /^debug_assert/;
+// Comment text that starts or ends with a separating comma: a sibling
+// argument or array item taken out of its list.
+const EDGE_COMMA = /^\s*,|,\s*$/;
+// Per row of live code, whether a call's parenthesis or an array's bracket
+// is the innermost bracket open at its start or its end, so a comment there
+// sits among arguments, where its live statement would (hunt V13H-2).
+function amidArguments(rows) {
+  const out = [];
+  const open = [];
+  const amid = () => open.length > 0 && open[open.length - 1] !== "{";
+  for (const row of rows) {
+    const before = amid();
+    for (const c of row) {
+      if (c === "(" || c === "[" || c === "{") open.push(c);
+      else if ((c === ")" || c === "]" || c === "}") && open.length) open.pop();
+    }
+    out.push(before || amid());
+  }
+  return out;
+}
 // The brackets left open after text, from `depth` open before it; a closer
 // with none open counts nothing. Strings arrive blanked.
 function openBrackets(text, depth) {
@@ -431,9 +466,10 @@ function bareStrings(scanned) {
 }
 
 // What the assertion rules read from one image: the live assertion keys (a
-// multiset) and their total; the live keys that open a block holding
-// assertions of their own (openers, a multiset), which the total leaves out
-// (replay V12R-2), and how many of the total are Rust debug_assert macros
+// multiset) and their total; the live keys that are openers (a block or
+// arguments holding assertions of their own, or a call that only gathers
+// assertions; a multiset), which the total leaves out (replay V12R-2,
+// round 4), and how many of the total are Rust debug_assert macros
 // (debug, hunt V12H-5); every assertion key in comment text, or in a bare
 // string, with the line it sits on and the opener of the block comment or
 // string it is in (0 for a line comment or a block that opens and closes on
@@ -453,7 +489,9 @@ export function assertionFacts(scanned) {
   const groovy = language === "groovy";
   // Live code is keyed as one text, so a statement over several lines is one
   // key, on the line its key starts; a line inside a longer key starts none.
-  const { byLine: liveKeys, inside } = spansByLine(scanned.lines.map((line) => liveText(line.code || "")), language);
+  const liveRows = scanned.lines.map((line) => liveText(line.code || ""));
+  const { byLine: liveKeys, inside } = spansByLine(liveRows, language);
+  const amid = amidArguments(liveRows);
   const conditions = new Array(scanned.lines.length).fill(false);
   scanned.lines.forEach((line, k) => {
     if (line.code) {
@@ -531,7 +569,7 @@ export function assertionFacts(scanned) {
       groups.push(rows);
     }
     for (const group of groups) {
-      const { byLine, inside: within } = spansByLine(group, language, true);
+      const { byLine, inside: within } = spansByLine(group, language, amid[k] || EDGE_COMMA.test(group.join("\n")));
       group.forEach((text, i) => {
         const n = k + i;
         const keys = (byLine.get(i) || []).map((span) => span.key);
@@ -547,7 +585,8 @@ export function assertionFacts(scanned) {
   }
   for (const { at, value } of bareStrings(scanned)) {
     const openerText = scanned.raw[at].trim();
-    const { byLine } = spansByLine(value.split("\n").map(commentText), language, true);
+    const rows = value.split("\n").map(commentText);
+    const { byLine } = spansByLine(rows, language, EDGE_COMMA.test(rows.join("\n")));
     for (const [i, spans] of byLine) {
       for (const { key } of spans) commented.push({ key, n: at + i + 1, opener: at + 1, text: (scanned.raw[at + i] || "").trim(), openerText, string: true });
     }
@@ -558,7 +597,7 @@ export function assertionFacts(scanned) {
 // The keys of rows read as one text joined by line breaks: byLine maps a
 // row's index to the key spans ({ key, opener }) that start on it, in order,
 // and inside holds the rows a key that started on an earlier row runs over.
-function spansByLine(rows, language, comment = false) {
+function spansByLine(rows, language, topArgs = false) {
   const starts = [];
   let offset = 0;
   for (const row of rows) { starts.push(offset); offset += row.length + 1; }
@@ -574,7 +613,7 @@ function spansByLine(rows, language, comment = false) {
   const byLine = new Map();
   const inside = new Set();
   const text = rows.join("\n");
-  for (const { key, at, end, opener } of keySpans(text, language, comment)) {
+  for (const { key, at, end, opener } of keySpans(text, language, topArgs)) {
     const row = rowOf(at);
     if (!byLine.has(row)) byLine.set(row, []);
     byLine.get(row).push({ key, opener });

@@ -2533,13 +2533,19 @@ cases("layout2", [
 // Hunt H8-11 (lead decision): which identifiers a const, let, or var binds to
 // an object literal is read in one pass, so a file of many options objects
 // passed to tests, beside a row whose skip key decides on that, stays linear.
-test("layout2 H8-11: 20,000 options objects beside an iterated row model in well under two seconds", () => {
-  const lines = ["const rows = [{ name: 'a', skip: true }];", "for (const r of rows) it(r.name, () => { expect(1).toBe(1); });"];
-  for (let k = 0; k < 20000; k++) lines.push("const opts" + k + " = { timeout: " + k + " };", "it('t" + k + "', opts" + k + ", () => { expect(f(" + k + ")).toBe(" + k + "); });");
-  const started = Date.now();
-  const result = build("test/many.test.js", lines);
-  assert.equal(result.markers.filter((m) => m.row).length, 0);
-  assert.ok(Date.now() - started < 2000, "took " + (Date.now() - started) + " ms");
+// Its budget scales with a calibration run on a tenth of the file, as the
+// other speed cases do, so a busy machine does not fail it (replay V13-7).
+test("layout2 H8-11: 20,000 options objects beside an iterated row model in well under two seconds, or in linear time", () => {
+  const measure = (n) => {
+    const lines = ["const rows = [{ name: 'a', skip: true }];", "for (const r of rows) it(r.name, () => { expect(1).toBe(1); });"];
+    for (let k = 0; k < n; k++) lines.push("const opts" + k + " = { timeout: " + k + " };", "it('t" + k + "', opts" + k + ", () => { expect(f(" + k + ")).toBe(" + k + "); });");
+    const started = Date.now();
+    const result = build("test/many.test.js", lines);
+    const elapsed = Date.now() - started;
+    assert.equal(result.markers.filter((m) => m.row).length, 0);
+    return elapsed;
+  };
+  linearTime("H8-11", measure, 20000);
 });
 
 // ------------------------------------------------------------- formatter fixes, stage 1

@@ -1794,6 +1794,11 @@ test("CLI: help names the interface and the out-of-scope list", () => {
   assert.match(out, /a test file renamed within the pattern while one of its tests\s+is retitled/);
   assert.match(out, /a matcher commented out alone after a\s+live assertion block/);
   assert.match(out, /a commented-out statement that ends in a word or a number before a\s+blank line/);
+  // Regression fixes, round 4: the limits the last fix round recorded.
+  assert.match(out, /a block comment\s+around an assertion that holds a blank line/);
+  assert.match(out, /a commented-out assertion\s+whose argument is a string over several lines, such as an inline snapshot\s+\(each gives only warnings, which still fail --strict\)/);
+  assert.match(out, /a one-line C# array\s+initializer of assertions \(new\[\] \{ a\.Should\(\)\.\.\., b\.Should\(\)\.\.\. \} keys as one\s+statement\)/);
+  assert.match(out, /a Rust module declaration's gate widened to cfg\(any\(test, \.\.\.\)\)\s+\(a skip marker: a predicate is compared, not evaluated\)/);
   // Regression fixes, round 2 (hunt R5, G2): a rename is judged as a
   // deletion and an addition; in-source tests outside Rust are not scanned.
   assert.match(out, /A rename out of the pattern is read as a deletion and an addition,\s+whether or not git pairs it/);
@@ -4818,8 +4823,8 @@ const REGRESS2 = [
       warnings: [
         "tests/ry1/one.test.ts: assertions decreased -1/+0  [assertions-decreased]",
         "tests/ry1/wrapped.test.ts: assertions decreased -1/+0  [assertions-decreased]",
-        "src/test/java/ry1/OneTest.java: assertions decreased -2/+1  [assertions-decreased]",
-        "src/test/java/ry1/WrappedTest.java: assertions decreased -2/+1  [assertions-decreased]",
+        "src/test/java/ry1/OneTest.java: assertions decreased -1/+0  [assertions-decreased]",
+        "src/test/java/ry1/WrappedTest.java: assertions decreased -1/+0  [assertions-decreased]",
       ] },
   ] },
   { name: "else", cases: [
@@ -4940,7 +4945,8 @@ const REGRESS3 = [
           RZ_CS("UserTests", ["        Assert.Multiple(() => user.Name.Should().Be(\"ann\") /* , () => user.Age.Should().Be(30) */);"])],
         "tests/Rz1/WrappedUserTests.cs": [RZ_CS("WrappedUserTests", ["        Assert.Multiple(", "            () => user.Name.Should().Be(\"ann\"),", "            () => user.Age.Should().Be(30)", "        );"]),
           RZ_CS("WrappedUserTests", ["        Assert.Multiple(", "            () => user.Name.Should().Be(\"ann\"),", "            // () => user.Age.Should().Be(30)", "        );"])],
-        // Deleting a nested matcher reads as fewer.
+        // Deleting a nested matcher reads as fewer. The outer call counts none
+        // (regression fixes, round 4), so each case reads -1/+0.
         "tests/Rz1/DeletedUserTests.cs": [RZ_CS("DeletedUserTests", ["        user.ShouldSatisfyAllConditions(() => user.Name.ShouldBe(\"ann\"), () => user.Age.ShouldBe(30));"]),
           RZ_CS("DeletedUserTests", ["        user.ShouldSatisfyAllConditions(() => user.Name.ShouldBe(\"ann\"));"])],
       },
@@ -4953,13 +4959,13 @@ const REGRESS3 = [
         "tests/Rz1/WrappedUserTests.cs:12: assertion commented out: // () => user.Age.Should().Be(30)  [assertion-commented]",
       ],
       warnings: [
-        "tests/Rz1/StoreTests.cs: assertions decreased -2/+1  [assertions-decreased]",
-        "tests/Rz1/WrappedStoreTests.cs: assertions decreased -2/+1  [assertions-decreased]",
+        "tests/Rz1/StoreTests.cs: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/Rz1/WrappedStoreTests.cs: assertions decreased -1/+0  [assertions-decreased]",
         "tests/Rz1/LoadTests.cs: assertions decreased -1/+0  [assertions-decreased]",
         "tests/Rz1/WrappedLoadTests.cs: assertions decreased -1/+0  [assertions-decreased]",
-        "tests/Rz1/UserTests.cs: assertions decreased -2/+1  [assertions-decreased]",
-        "tests/Rz1/WrappedUserTests.cs: assertions decreased -2/+1  [assertions-decreased]",
-        "tests/Rz1/DeletedUserTests.cs: assertions decreased -2/+1  [assertions-decreased]",
+        "tests/Rz1/UserTests.cs: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/Rz1/WrappedUserTests.cs: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/Rz1/DeletedUserTests.cs: assertions decreased -1/+0  [assertions-decreased]",
       ] },
   ] },
   { name: "comments", cases: [
@@ -5059,6 +5065,89 @@ const REGRESS3 = [
 ];
 const regress3Repo = evidenceRepo("regress3", REGRESS3);
 imageRuleTests("regression fixes, round 3", regress3Repo, REGRESS3);
+
+// Regression fixes, round 4: the four regressions of round 3. An outer
+// assertion call whose arguments hold assertions counts none, so a test
+// moved while Assert.Multiple, ShouldSatisfyAllConditions, or Java's
+// assertAll is unwrapped is re-homed and the same edit in place is level
+// (replay V13-1); emptying an assertSoftly, Assert.Multiple, or Assert.All
+// block, or swapping its only assertion for a print, reads as one fewer
+// (hunt V13H-1); a commented-out Ruby matcher with arguments after a comma
+// keys as its live copy (hunt V13H-2); and a Rust file module's gate
+// compares as one sorted conjunction, so a reordered or merged predicate is
+// no change and another predicate on a gated module only warns, as the
+// inline module does (hunt V13H-4).
+const RQ_CS = (name, row, extra = []) => ["using FluentAssertions;", "using NUnit.Framework;", "", "public class " + name, "{", "    [Test]", "    public void Loads()",
+  "    {", "        var user = Load();", ...row, "    }", ...extra, "}"];
+// Assertion-free tests that keep git from pairing a moved file as a rename.
+const RQ_CS_PAD = Array.from({ length: 30 }, (_, i) => ["", "    [Test]", "    public void Pad" + i + "()", "    {", "        Touch(" + i + ");", "    }"]).flat();
+const RQ_RS_GATE = (gate) => [...RZ_RS_SRC, "", ...gate, "mod tests;"];
+const REGRESS4 = [
+  { name: "openers", cases: [
+    { name: "V13-1, V13H-1: assertions unwrapped from Assert.Multiple on a move and in place are kept; an emptied assertSoftly or Assert.All reads as fewer",
+      files: {
+        "tests/Rq1/UserTests.cs": [RQ_CS("UserTests", ["        Assert.Multiple(() => user.Name.Should().Be(\"ann\"), () => user.Age.Should().Be(30));"]), null],
+        "tests/Rq1/AccountTests.cs": [null, RQ_CS("AccountTests", ["        user.Name.Should().Be(\"ann\");", "        user.Age.Should().Be(30);"], RQ_CS_PAD)],
+        "tests/Rq1/ShouldlyTests.cs": [RQ_CS("ShouldlyTests", ["        user.ShouldSatisfyAllConditions(", "            () => user.Name.ShouldBe(\"ann\"),", "            () => user.Age.ShouldBe(30));"]),
+          RQ_CS("ShouldlyTests", ["        user.Name.ShouldBe(\"ann\");", "        user.Age.ShouldBe(30);"])],
+        "src/test/java/rq1/UserTest.java": [["package rq1;", "", "class UserTest {", "    @Test", "    void loads() {", "        User u = load();",
+          "        assertAll(() -> assertEquals(\"ann\", u.name()), () -> assertEquals(30, u.age()));", "    }", "}"], null],
+        "src/test/java/rq1/AccountTest.java": [null, ["package rq1;", "", "class AccountTest {", "    @Test", "    void loads() {", "        User u = load();",
+          "        assertEquals(\"ann\", u.name());", "        assertEquals(30, u.age());", "    }",
+          ...Array.from({ length: 30 }, (_, i) => ["", "    @Test", "    void pad" + i + "() {", "        touch(" + i + ");", "    }"]).flat(), "}"]],
+        "src/test/kotlin/rq1/SoftTest.kt": [RZ_KT("SoftTest", "soft", ["        assertSoftly(user) {", "            name shouldBe \"ann\"", "        }"]),
+          RZ_KT("SoftTest", "soft", ["        assertSoftly(user) {", "            println(name)", "        }"])],
+        "tests/Rq1/AllTests.cs": [RQ_CS("AllTests", ["        Assert.All(items, item => {", "            Assert.Equal(1, item.X);", "        });"]),
+          RQ_CS("AllTests", ["        Assert.All(items, item => { });"])],
+      },
+      warnings: [
+        "src/test/kotlin/rq1/SoftTest.kt: assertions decreased -1/+0  [assertions-decreased]",
+        "tests/Rq1/AllTests.cs: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+  ] },
+  { name: "comments", cases: [
+    { name: "V13H-2: Ruby matchers with arguments after a comma, commented out, key as their live copies",
+      files: {
+        "spec/rq2/calc_spec.rb": [["describe Calc do", "  it \"lists\" do", "    expect(list).to contain_exactly 1, 2, 3", "    expect(result).to eq(3), \"sum should be 3\"", "  end", "end"],
+          ["describe Calc do", "  it \"lists\" do", "    # expect(list).to contain_exactly 1, 2, 3", "    # expect(result).to eq(3), \"sum should be 3\"", "    expect(Calc).not_to be_nil", "  end", "end"]],
+        "test/rq2/calc_test.rb": [["describe Calc do", "  it \"counts\" do", "    _(list.size).must_equal 3, \"three items\"", "  end", "end"],
+          ["describe Calc do", "  it \"counts\" do", "    # _(list.size).must_equal 3, \"three items\"", "  end", "end"]],
+      },
+      errors: [
+        "spec/rq2/calc_spec.rb:3: assertion commented out: # expect(list).to contain_exactly 1, 2, 3  [assertion-commented]",
+        "spec/rq2/calc_spec.rb:4: assertion commented out: # expect(result).to eq(3), \"sum should be 3\"  [assertion-commented]",
+        "test/rq2/calc_test.rb:3: assertion commented out: # _(list.size).must_equal 3, \"three items\"  [assertion-commented]",
+      ],
+      warnings: [
+        "spec/rq2/calc_spec.rb: assertions decreased -2/+1  [assertions-decreased]",
+        "test/rq2/calc_test.rb: assertions decreased -1/+0  [assertions-decreased]",
+      ] },
+  ] },
+  { name: "rust", cases: [
+    { name: "V13H-4: a file module's gate reordered or merged is no change; another predicate on a gated module warns; a gate on an ungated one errors",
+      files: {
+        "src/rq3/mod.rs": [RQ_RS_GATE(["#[cfg(all(test, feature = \"std\"))]"]), RQ_RS_GATE(["#[cfg(all(feature = \"std\", test))]"])],
+        "src/rq3/tests.rs": [RZ_RS_TESTS("rq3"), RZ_RS_TESTS("rq3").concat([""])],
+        "src/rq4/mod.rs": [RQ_RS_GATE(["#[cfg(test)]", "#[cfg(feature = \"std\")]"]), RQ_RS_GATE(["#[cfg(all(test, feature = \"std\"))]"])],
+        "src/rq4/tests.rs": [RZ_RS_TESTS("rq4"), RZ_RS_TESTS("rq4").concat([""])],
+        "src/rq5/mod.rs": [RQ_RS_GATE(["#[cfg(all(test, feature = \"std\"))]"]), RQ_RS_GATE(["#[cfg(all(test, not(windows)))]"])],
+        "src/rq5/tests.rs": [RZ_RS_TESTS("rq5"), RZ_RS_TESTS("rq5").concat([""])],
+        "src/rq6/mod.rs": [RQ_RS_GATE(["#[cfg(test)]"]), RQ_RS_GATE(["#[cfg(test)]", "#[cfg(feature = \"std\")]"])],
+        "src/rq6/tests.rs": [RZ_RS_TESTS("rq6"), RZ_RS_TESTS("rq6").concat([""])],
+        // Only the outer all() is flattened, by its own commas.
+        "src/rq7/mod.rs": [RQ_RS_GATE(["#[cfg(all(test, any(all(unix, debug_assertions), windows)))]"]),
+          RQ_RS_GATE(["#[cfg(all(test, any(all(unix, windows), debug_assertions)))]"])],
+        "src/rq7/tests.rs": [RZ_RS_TESTS("rq7"), RZ_RS_TESTS("rq7").concat([""])],
+      },
+      errors: ["src/rq6/mod.rs:6: skip marker added: #[cfg(feature = \"std\")]  [skip-marker]"],
+      warnings: [
+        "src/rq5/mod.rs:5: skip condition changed: #[cfg(all(test, not(windows)))]  [skip-marker]",
+        "src/rq7/mod.rs:5: skip condition changed: #[cfg(all(test, any(all(unix, windows), debug_assertions)))]  [skip-marker]",
+      ] },
+  ] },
+];
+const regress4Repo = evidenceRepo("regress4", REGRESS4);
+imageRuleTests("regression fixes, round 4", regress4Repo, REGRESS4);
 
 // Layout V12-3: one line of sibling assertions, each commented out in a
 // block comment of its own, reports in linear time. 16,000 of them took

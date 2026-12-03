@@ -657,7 +657,7 @@ test("regress V12H-2: a type argument list is a bracket for a sibling assertion'
   // key's end; siblings in a list still key one by one, live and commented.
   const rs = ["x", "    let _ = [assert_eq!(parse::<HashMap<String, i32>>(s), m), assert!(ok)];"];
   assert.deepEqual(liveKeys("tests/parse.rs", rs), ["assert_eq!(parse::<HashMap<String,i32>>(s),m)", "assert!(ok)"]);
-  assert.deepEqual(commentedKeys("tests/parse.rs", ["x", "    // assert_eq!(parse::<HashMap<String, i32>>(s), m), assert!(ok)"]), ["assert_eq!(parse::<HashMap<String,i32>>(s),m)", "assert!(ok)"]);
+  assert.deepEqual(commentedKeys("tests/parse.rs", ["x", "    // let _ = [assert_eq!(parse::<HashMap<String, i32>>(s), m), assert!(ok)];"]), ["assert_eq!(parse::<HashMap<String,i32>>(s),m)", "assert!(ok)"]);
   // A following matcher looks back past a type argument list too.
   assert.deepEqual(keysOf("tests/U.Tests/UserTests.cs", "        await Task.WhenAll(Load<Dictionary<string, int>>(1).Should().NotThrowAsync(), Load<int>(2).Should().NotThrowAsync());"),
     ["Load<Dictionary<string,int>>(1).Should().NotThrowAsync()", "Load<int>(2).Should().NotThrowAsync()"]);
@@ -773,8 +773,9 @@ test("regress V12R-2: an assertion block's opener keys but does not count", () =
   assert.deepEqual([...both.openers], [["assertSoftly(user)", 1]]);
   const one = facts(kt, ["x", "        assertSoftly(user) { name shouldBe \"ann\" }"]);
   assert.equal(one.total, 1);
-  // A block left with no assertion is part of its statement, which counts.
-  const none = facts(kt, ["x", "        assertSoftly(user) { check(name) }"]);
+  // A block left with no assertion is part of its statement, which counts,
+  // unless the call only gathers assertions (hunt V13H-1, below).
+  const none = facts(kt, ["x", "        shouldNotThrowAny { check(name) }"]);
   assert.equal(none.total, 1);
   assert.equal(none.openers.size, 0);
   assert.deepEqual(commentedKeys(kt, ["x", "        // assertSoftly(user) {", "        //     name shouldBe \"ann\"", "        // }"]), ["assertSoftly(user)", "name shouldBe\"\""]);
@@ -817,6 +818,93 @@ test("regress V12H-5: debug_assert keys are counted apart", () => {
   const got = facts("src/util.rs", rows);
   assert.equal(got.total, 3);
   assert.equal(got.debug, 2);
+});
+
+// ------------------------------------------------------------- regression fixes, round 4
+
+// Replay V13-1 (lead decision): an outer assertion call whose arguments hold
+// assertions that key alone is an opener and counts none, as a block opener
+// does, so wrapping or unwrapping compares the inner assertions only.
+test("regress4 V13-1: an assertion call whose arguments hold keyed assertions counts none", () => {
+  const cs = "tests/U.Tests/UserTests.cs";
+  for (const rows of [
+    ["        Assert.Multiple(() => user.Name.Should().Be(\"ann\"), () => user.Age.Should().Be(30));"],
+    ["        Assert.Multiple(", "            () => user.Name.Should().Be(\"ann\"),", "            () => user.Age.Should().Be(30));"],
+    ["        user.ShouldSatisfyAllConditions(() => user.Name.ShouldBe(\"ann\"), () => user.Age.ShouldBe(30));"],
+    ["        users.Should().SatisfyRespectively(first => first.Name.Should().Be(\"ann\"), second => second.Age.Should().Be(30));"],
+    ["        Assert.All(items, x => Assert.True(x.Ok), x => Assert.Equal(1, x.N));"],
+  ]) {
+    const got = facts(cs, ["x", ...rows]);
+    assert.equal(got.total, 2, rows.join(" / "));
+    assert.equal([...got.openers.values()].reduce((a, b) => a + b, 0), 1, rows.join(" / "));
+  }
+  // Nested twice: both outer calls are openers.
+  assert.equal(facts(cs, ["x", "        Assert.Multiple(() => Assert.All(items, x => x.Ok.Should().BeTrue()));"]).total, 1);
+  // Java's assertAll of lambdas.
+  assert.equal(facts("src/test/java/a/ATest.java", ["x", "        assertAll(() -> assertEquals(1, a), () -> assertEquals(2, b));"]).total, 2);
+  // A plain assertion and one after it are no openers.
+  const plain = facts(cs, ["x", "        user.Name.Should().Be(\"ann\");", "        Assert.Equal(1, user.Id);"]);
+  assert.equal(plain.total, 2);
+  assert.equal(plain.openers.size, 0);
+});
+
+// Hunt V13H-1 (lead decision): a call that only gathers the assertions it is
+// given counts none whatever its block or lambda holds, so emptying it, or
+// swapping its only assertion for a print, reads as one fewer.
+test("regress4 V13H-1: an emptied assertSoftly, Assert.Multiple, or Assert.All counts none", () => {
+  for (const [path, rows] of [
+    ["src/test/kotlin/UserTest.kt", ["        assertSoftly(user) {", "        }"]],
+    ["src/test/kotlin/UserTest.kt", ["        assertSoftly(user) {", "            println(name)", "        }"]],
+    ["tests/CalcTests.cs", ["        Assert.Multiple(() => {", "        });"]],
+    ["tests/CalcTests.cs", ["        Assert.All(items, item => { });"]],
+    ["tests/CalcTests.cs", ["        user.ShouldSatisfyAllConditions(() => Console.WriteLine(user));"]],
+    ["src/test/java/a/ATest.java", ["        assertAll(() -> {", "        });"]],
+  ]) {
+    assert.equal(facts(path, ["x", ...rows]).total, 0, rows.join(" / "));
+  }
+  // Another call whose block holds no assertion still counts.
+  assert.equal(facts("src/test/kotlin/UserTest.kt", ["x", "        shouldNotThrowAny {", "        }"]).total, 1);
+  assert.equal(facts("tests/a.test.js", ["x", "  expect(() => {", "  }).not.toThrow();"]).total, 1);
+});
+
+// Hunt V13H-2 (lead decision): comment text reads in argument mode only
+// where its live statement would: inside a bracket the surrounding code
+// leaves open, or when the text starts or ends with a separating comma. A
+// Ruby matcher's arguments without parentheses and a failure message after
+// a comma stay in the key, as live.
+test("regress4 V13H-2: a commented statement outside any argument list keys whole, commas and all", () => {
+  for (const [path, mark, line] of [
+    ["spec/calc_spec.rb", "# ", "    expect(list).to contain_exactly 1, 2, 3"],
+    ["spec/calc_spec.rb", "# ", "    expect(result).to eq(3), \"sum should be 3\""],
+    ["spec/calc_spec.rb", "# ", "    expect(list).to include \"a\", \"b\""],
+    ["spec/calc_spec.rb", "# ", "    is_expected.to include 1, 2"],
+    ["test/calc_test.rb", "# ", "    _(list.size).must_equal 3, \"three items\""],
+  ]) {
+    const head = ["describe Calc do", "  it \"lists\" do"];
+    const key = liveKeys(path, [...head, line, "  end", "end"]);
+    assert.equal(key.length, 1, line);
+    assert.deepEqual(commentedKeys(path, [...head, line.replace(/^(\s*)/, "$1" + mark), "  end", "end"]), key, line);
+  }
+  // Siblings in an open call or array still key one by one, with or without
+  // a comma at the comment's edge.
+  const js = "tests/a.test.js";
+  assert.deepEqual(commentedKeys(js, ["it(\"a\", async () => {", "  await Promise.all([", "    expect(a).toBe(1),", "    // expect(b).toBe(2), expect(c).toBe(3)", "  ]);", "});"]),
+    ["expect(b).toBe(2)", "expect(c).toBe(3)"]);
+  assert.deepEqual(commentedKeys(js, ["it(\"a\", async () => {", "  await Promise.all([expect(a).toBe(1), /* expect(b).toBe(2), expect(c).toBe(3), */ expect(d).toBe(4)]);", "});"]),
+    ["expect(b).toBe(2)", "expect(c).toBe(3)"]);
+  // A trailing comment after the bracket opens, and a comment before the
+  // line closes it, sit among arguments too.
+  assert.deepEqual(commentedKeys(js, ["it(\"a\", async () => {", "  await Promise.all([expect(a).toBe(1), // expect(b).toBe(2), expect(c).toBe(3)", "  ]);", "});"]),
+    ["expect(b).toBe(2)", "expect(c).toBe(3)"]);
+  assert.deepEqual(commentedKeys(js, ["it(\"a\", async () => {", "  await Promise.all([expect(a).toBe(1),", "    /* expect(b).toBe(2), expect(c).toBe(3) */ ]);", "});"]),
+    ["expect(b).toBe(2)", "expect(c).toBe(3)"]);
+  // Items moved out of their list into a template statement read so too.
+  assert.deepEqual(facts(js, ["it(\"a\", async () => {", "  await Promise.all([expect(a).toBe(1)]);", "  `expect(b).toBe(2), expect(c).toBe(3),`;", "});"]).commented.map((item) => item.key),
+    ["expect(b).toBe(2)", "expect(c).toBe(3)"]);
+  // At the top of a block with no comma at its edge, a comma expression
+  // stays one statement, as live (the vocabulary's comma-expression entry).
+  assert.deepEqual(commentedKeys(js, ["it(\"a\", () => {", "  // expect(b).toBe(2), expect(c).toBe(3);", "});"]),
+    ["expect(b).toBe(2),expect(c).toBe(3)", "expect(c).toBe(3)"]);
 });
 
 // ------------------------------------------------------------- run

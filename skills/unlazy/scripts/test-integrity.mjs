@@ -156,7 +156,13 @@ setting is only a harness warning), assertions made through a custom helper
 or a library outside the known shapes, a matcher commented out alone after a
 live assertion block (} // .message shouldBe ...: fewer assertions, a
 warning), a commented-out statement that ends in a word or a number before a
-blank line (it ends its comment group, as prose does), a variable or call
+blank line (it ends its comment group, as prose does), a block comment
+around an assertion that holds a blank line, or a commented-out assertion
+whose argument is a string over several lines, such as an inline snapshot
+(each gives only warnings, which still fail --strict), a one-line C# array
+initializer of assertions (new[] { a.Should()..., b.Should()... } keys as one
+statement), a Rust module declaration's gate widened to cfg(any(test, ...))
+(a skip marker: a predicate is compared, not evaluated), a variable or call
 compared with itself (only literals count as tautologies), harness lines a
 pattern cannot
 read: a command after || other than true, :, or exit 0 (|| echo), a name
@@ -1165,20 +1171,59 @@ const offGate = (gate) => gate.cfg !== "test" && gate.cfg !== "any()" && gate.cf
 // A declaration of a test module: a gate reads `test`, or the module is
 // named like one.
 const testModule = (decl) => /^tests?$|_tests?$/.test(decl.name) || decl.gates.some((gate) => /(?<![\w$])test(?![\w$])/.test(gate.cfg));
+// The predicate a declaration's gates hold together: stacked cfg attributes
+// and all(...) flattened into one sorted conjunction, so a reordered or
+// merged predicate reads as the same one (hunt V13H-4).
+function conjunction(gates) {
+  const terms = new Set();
+  const add = (cfg) => {
+    const all = /^all\((.*)\)$/s.exec(cfg);
+    if (!all) { terms.add(cfg); return; }
+    const inner = all[1];
+    let depth = 0;
+    let from = 0;
+    for (let i = 0; i <= inner.length; i++) {
+      const c = inner[i];
+      if (c === "(") depth++;
+      else if (c === ")") depth--;
+      else if (i === inner.length || (c === "," && depth === 0)) {
+        if (i > from) add(inner.slice(from, i));
+        from = i + 1;
+      }
+    }
+  };
+  for (const gate of gates) add(gate.cfg);
+  return [...terms].sort().join(",");
+}
 // The gates a Rust file's head image adds to its test modules' declarations
-// (layout R12-1): a gate other than cfg(test) on `mod name;` that the
-// base's declaration of that name did not carry, the way the same gate on an
-// inline `mod tests { }` is a skip marker. A declaration new in the range
-// adds none; rule 1 reads its gate (gatedHome). Each is { line, text }.
+// (layout R12-1): a gate other than cfg(test) on `mod name;` whose predicate
+// no base declaration of that name held, the way the same gate on an inline
+// `mod tests { }` is a skip marker, or, when a base declaration was already
+// gated so, a changed skip condition (a warning, changed). A declaration new
+// in the range adds none; rule 1 reads its gate (gatedHome). Each is
+// { line, text, changed }.
 function rustGatesAdded(summary) {
   const mods = summary.rustMods;
   if (!mods) return [];
   const out = [];
+  const byName = new Map();
+  for (const decl of mods.pre) {
+    if (!byName.has(decl.name)) byName.set(decl.name, []);
+    byName.get(decl.name).push(decl);
+  }
   for (const decl of mods.post) {
-    const before = mods.pre.filter((other) => other.name === decl.name);
+    const before = byName.get(decl.name) || [];
     if (!before.length || !(testModule(decl) || before.some(testModule))) continue;
+    const off = decl.gates.filter(offGate);
+    const now = conjunction(decl.gates);
+    if (!off.length || before.some((other) => conjunction(other.gates) === now)) continue;
     const had = new Set(before.flatMap((other) => other.gates.map((gate) => gate.cfg)));
-    for (const gate of decl.gates) if (offGate(gate) && !had.has(gate.cfg)) out.push({ line: gate.line, text: gate.text });
+    if (before.some((other) => other.gates.some(offGate))) {
+      const gate = off.find((g) => !had.has(g.cfg)) || off[0];
+      out.push({ line: gate.line, text: gate.text, changed: true });
+    } else {
+      for (const gate of off) out.push({ line: gate.line, text: gate.text, changed: false });
+    }
   }
   return out;
 }
@@ -1403,8 +1448,10 @@ function expectSubject(key) {
 // Rule 5: the multiset difference of live assertion keys. A Rust
 // debug_assert gained counts only against one lost: a release build drops
 // it, so an assert swapped for its debug form still reads as fewer. The
-// opener of a block that holds assertions of its own (assertSoftly(user) {)
-// counts for nothing: its block's assertions count (replay V12R-2).
+// opener of a block or arguments that hold assertions of their own
+// (assertSoftly(user) {, Assert.Multiple(() => a.Should()...)), or of a call
+// that only gathers assertions, counts for nothing: the assertions inside
+// count (replay V12R-2, round 4).
 const DEBUG_KEY = /^debug_assert/;
 function assertionChange(pre, post) {
   let removed = 0;
@@ -1856,7 +1903,8 @@ function evaluate(range, entries, hunks, notes, summaries) {
   for (const entry of entries) {
     if (entry.status === "D" || !isRust(entry.path)) continue;
     for (const gate of rustGatesAdded(summaries.get(entry) || EMPTY_SUMMARY)) {
-      add(entry, gate.line, { level: "error", rule: "skip-marker", line: gate.line, message: "skip marker added: " + gate.text });
+      add(entry, gate.line, { level: gate.changed ? "warning" : "error", rule: "skip-marker", line: gate.line,
+        message: (gate.changed ? "skip condition changed: " : "skip marker added: ") + gate.text });
     }
   }
   for (const { entry, block } of blocksAdded(entries, summaries)) {
