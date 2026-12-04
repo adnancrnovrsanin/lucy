@@ -80,4 +80,4 @@ This is hardening, not a sandbox. git resolves from the inherited `PATH`, and th
 
 ## Reporting a vulnerability
 
-This copy is frozen at upstream commit 473d4b8 and fixes are ported by hand. For a defect in the scripts, check the upstream repository (Leonxlnx/unlazy) first and open a minimal reproduction there. For a defect in the Lucy adaptation (paths, hook registration, the vendored tests) or in the Lucy-authored `scripts/test-integrity.mjs`, open an issue in the Lucy repository. Omit sensitive details until a private channel exists.
+This copy tracks the upstream commit named by the Pin line in PROVENANCE.md, and fixes are ported by hand through the quarterly upstream diff (docs/model-release-audit.md, ADR-0021). For a defect in the scripts, check the upstream repository (Leonxlnx/unlazy) first and open a minimal reproduction there. For a defect in the Lucy adaptation (paths, hook registration, the vendored tests) or in the Lucy-authored `scripts/test-integrity.mjs`, open an issue in the Lucy repository. Omit sensitive details until a private channel exists.

@@ -129,6 +129,36 @@ test("task-brief for Task 6 leaves out Task 6b", OPTS, (t) => {
   assert.doesNotMatch(brief, /Task 6b|Six b body/);
 });
 
+test("task-brief for Task 7 keeps its deeper Task 7a sub-task and stops at Task 8", OPTS, (t) => {
+  const root = repo(t);
+  writeFileSync(
+    join(root, "plans", "nested.md"),
+    ["# Nested plan", "", "### Task 7: the parent task", "", "Seven body.", "", "#### Task 7a: a sub-task", "", "Seven a body.", "",
+      "### Task 8: the next task", "", "Eight body.", ""].join("\n"),
+  );
+
+  const r = run(root, "task-brief", "plans/nested.md", "7", "brief.md");
+
+  assert.equal(r.status, 0, r.stderr);
+  const brief = readFileSync(join(root, "brief.md"), "utf8");
+  assert.match(brief, /Seven body\.[\s\S]*#### Task 7a: a sub-task[\s\S]*Seven a body\./);
+  assert.doesNotMatch(brief, /Task 8|Eight body/);
+});
+
+test("task-brief warns about a stray fence that hides no Task heading and still writes the brief", OPTS, (t) => {
+  const root = repo(t);
+  writeFileSync(
+    join(root, "plans", "stray-fence.md"),
+    ["# Stray fence plan", "", "### Task 1: ends in an open fence", "", "One body.", "", "```", "trailing text", ""].join("\n"),
+  );
+
+  const r = run(root, "task-brief", "plans/stray-fence.md", "1", "brief.md");
+
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stderr, /warning: the code fence opened at line 7 of plans\/stray-fence\.md never closes; it hides no Task heading/);
+  assert.match(readFileSync(join(root, "brief.md"), "utf8"), /One body\.[\s\S]*trailing text/);
+});
+
 test("task-brief refuses a brief that an unclosed fence would run into later tasks", OPTS, (t) => {
   const root = repo(t);
   writeFileSync(

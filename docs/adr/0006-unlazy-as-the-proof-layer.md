@@ -1,7 +1,7 @@
 # 0006: unlazy is vendored as Lucy's proof layer
 
 Date: 2026-09-02
-Status: accepted; amended by ADR-0015, ADR-0019, and ADR-0021 (the upstream diff runs each quarter)
+Status: accepted; amended by ADR-0015, ADR-0019, and ADR-0021 (the upstream diff runs each quarter; the freeze point moved to 16671491)
 
 ## Context
 

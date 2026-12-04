@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { orientation } from "../hooks/lib/orientation.mjs";
+import { automaticEvidencePrefix, gateDefinitionDigest } from "../skills/unlazy/scripts/lib/gates.mjs";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
@@ -25,13 +26,19 @@ function age(root, path, days) {
   utimesSync(join(root, path), when, when);
 }
 
+// Evidence gate-check would write for a passing run of this CHECK and EXPECT.
+function passedEvidence(check, expect) {
+  return `${automaticEvidencePrefix(gateDefinitionDigest({ check, expect, cwd: null }))} exit=0; EXPECT=matched; ` +
+    `output-sha256=${"a".repeat(64)}; output-bytes=2; shell=bash`;
+}
+
 const LEDGER = [
   "# Gates: login form",
   "",
   "- [x] G1: the form submits",
   "  CHECK: node check.mjs",
   "  EXPECT: ok",
-  "  EVIDENCE: sha256:abc passed",
+  `  EVIDENCE: ${passedEvidence("node check.mjs", "ok")}`,
   "",
   "- [ ] G2: errors are announced",
   "  CHECK: node check2.mjs",
@@ -39,6 +46,21 @@ const LEDGER = [
   "  EVIDENCE: pending",
   "",
 ].join("\n");
+
+test("a passed gate whose CHECK was edited afterwards counts as unmet", () => {
+  const ledger = [
+    "# Gates: login form",
+    "",
+    "- [x] G1: the form submits",
+    "  CHECK: node check-edited.mjs",
+    "  EXPECT: ok",
+    `  EVIDENCE: ${passedEvidence("node check.mjs", "ok")}`,
+    "",
+  ].join("\n");
+  const root = project({ ".lucy/gates/GATES.md": ledger });
+
+  assert.match(orientation(root, { now: NOW }), /\.lucy\/gates\/GATES\.md: 1 of 1 gates unmet \(G1\)/);
+});
 
 test("a project without .lucy has no state block", () => {
   assert.equal(orientation(project({ "README.md": "# app\n" }), { now: NOW }), "");

@@ -33,7 +33,7 @@ Each PROVENANCE.md section that takes from one of the three upstreams carries ha
 
 - `Pin: <owner>/<repo> <full 40-character commit> <path> [<path> ...]`, one line per commit the section took text from, so a skill that later took lines from a newer commit has two or three.
 - `Pin: none (shape only)` for a section that borrowed a shape and copied no text.
-- `Reviewed: <full commit> <YYYY-MM-DD>`, the upstream head the last diff covered for that section.
+- `Reviewed: <full commit> <YYYY-MM-DD>`, the upstream head the last diff covered for that section. A shape-only section carries none, because it pins no path for the diff to read.
 
 No script reads these lines and no check enforces their form. A missed pin shows in step 1's grep; enforcement follows only if a quarter misses one.
 
@@ -45,7 +45,7 @@ No script reads these lines and no check enforces their form. A missed pin shows
    grep -n -E "^(## https://github.com/(obra/superpowers|mattpocock/skills|Leonxlnx/unlazy)|Pin:|Reviewed:)" skills/*/PROVENANCE.md
    ```
 
-   Add drafts/ and deprecated/ when they hold skills. A section heading naming one of the three repos with no `Pin:` line under it is a missed pin: fix it first. Read each section's Changed line for later takes and changes already declined.
+   Add drafts/ and deprecated/ when they hold skills. A section heading naming one of the three repos with no `Pin:` line under it is a missed pin. Fix it first. Read each section's Changed line for later takes and changes already declined.
 2. Clone each upstream into the OS temp directory, never into the repo:
 
    ```bash
@@ -60,7 +60,7 @@ No script reads these lines and no check enforces their form. A missed pin shows
    git -C <clone> diff --stat <from> origin/HEAD -- <path>
    ```
 
-   A path missing at HEAD is reported with its deleting commit (`git log --diff-filter=D -1 --format='%h %cs %s' origin/HEAD -- <path>`), never as an empty diff. superpowers squashes main to one commit per release: read RELEASE-NOTES.md for those releases, and check `git diff origin/main origin/dev -- skills/` for unreleased skill changes. For mattpocock read the per-skill changesets and CHANGELOG.md. When comparing a Lucy file with an upstream one, pass `--strip-trailing-cr`.
+   A path missing at HEAD is reported with its deleting commit (`git -C <clone> log --diff-filter=D -1 --format='%h %cs %s' origin/HEAD -- <path>`), never as an empty diff, but only when that commit is newer than the section's `Reviewed:` commit; an older deletion was reported by an earlier diff and is recorded in the Changed line. superpowers squashes main to one commit per release: read RELEASE-NOTES.md for those releases, and check `git diff origin/main origin/dev -- skills/` for unreleased skill changes. For mattpocock read the per-skill changesets and CHANGELOG.md. When comparing a Lucy file with an upstream one, pass `--strip-trailing-cr`.
 4. List upstream skills added or removed since the oldest pin:
 
    ```bash
@@ -70,7 +70,7 @@ No script reads these lines and no check enforces their form. A missed pin shows
    New skills that overlap Lucy are reading for a later phase, not ports.
 5. Classify every change as already in Lucy, irrelevant (with the reason), or a port candidate with its bar verdict under ADR-0021. A deterministic defect counts as observed only once it reproduces on Lucy's own files in a scratch directory; write the inputs and outputs down. A measured gain transfers only when Lucy's text at the insertion point matches upstream's and the measured model tier is one Lucy runs at that step. A candidate that fails either test joins the standing candidates (part 4). Write the classification to `.lucy/notes/<date>-upstream-diff.md`.
 6. Port each candidate that meets the bar as its own commit: test first for code, with a test that fails before the port, and a dated Changed entry in that skill's PROVENANCE.md. Add a `Pin:` line for the new commit the section now takes from.
-7. Move every reviewed section's `Reviewed:` line to the upstream head the diff covered, with the date. Pin and Reviewed corrections are metadata: record them once in the log row, not as Changed entries.
+7. Move every reviewed section's `Reviewed:` line to the upstream head the diff covered, with the date. Pin and Reviewed corrections are metadata, recorded once in the log row and never as Changed entries.
 8. Add the diff's row to the log (part 5).
 
 ## 4. Standing candidates
@@ -80,7 +80,7 @@ Each is measured upstream or plausible, and fails the bar today. The line after 
 - E1, per-task review against one final review (execute, subagent lane). On the three-rep fixture ADR-0017 cites, the per-task reviewers found nothing the final review missed, and mattpocock's implement-spec now ships the one-final-review shape. Moves with a two-lane fixture: a multi-task plan with planted defects run through both lanes, counting defects caught and cost per lane.
 - superpowers #2110, tdd: "other tests" means the project's suite, at the "Other tests fail? Fix them now." line. Lucy's text matches upstream's there, but the gain (1 of 12 to 8 of 12 sessions running the wider suite) was measured on Sonnet, Kimi, and GLM, below the mid tier where Lucy runs tdd. Moves with an addition arm: Lucy as it is against Lucy with the paragraph added, on a case with a broken neighbouring test, on the model Lucy runs tdd at; port when the arm with the paragraph wins by ADR-0021's keep margin (d of 3 or more on an outcome grader).
 - superpowers #2319, code-reviewer: "the spec is a vision document", so behaviour the spec is silent on is graded by what a reasonable user expects. Measured on a gpt-6-astra reviewer (a planted crash graded Minor 6 of 6 without it, Important 6 of 6 with it); Lucy's reviewer runs on the strongest Claude tier and has its own severity definitions. Moves with an addition arm on a planted crash on an implied input, reviewer on Lucy's tier, or with an observed Lucy review that graded such a defect Minor.
-- superpowers brainstorming interview changes (v7.0.0 to v7.0.2: ask why first, ask only when the answer changes what gets built, offer options with a recommendation, and the builder check). Measured against upstream's own interview, while Lucy's interview runs through grilling and domain-modeling, so the baseline does not transfer. Moves when brainstorm's questions draw a complaint: then a with and without trial in the audit.
+- superpowers brainstorming interview changes (v7.0.0 to v7.0.2: ask why first, ask only when the answer changes what gets built, offer options with a recommendation, and the builder check). Measured against upstream's own interview, while Lucy's interview runs through grilling and domain-modeling, so the baseline does not transfer. Moves when brainstorm's questions draw a complaint, which earns a with and without trial in the audit.
 - mattpocock fresh context per subagent (7739eae, #1341, "Some Codex models fork the parent conversation"). Lucy already has this rule for Codex in execute and review-changes (ADR-0007). Moves, as one sentence each, when a Codex fork is seen in grilling, codebase-design, or explore.
 
 ## 5. Audit log
@@ -89,4 +89,4 @@ One row per audit or diff. It is the committed record, since `.lucy/` is git-ign
 
 | Date | Trigger | Model or upstream range | Notional cost | Deleted or ported | Commits | Record |
 |---|---|---|---|---|---|---|
-| 2026-12-04 | First quarterly upstream diff | obra/superpowers b36e0829 (v6.3.0) to 22f0b463 (v7.0.2); mattpocock/skills 6654f6b to 5da0a43; Leonxlnx/unlazy 473d4b8 to 16671491 | 0 USD, no model runs | Ported: unlazy gate evidence binding and Windows identity (#31, #30), pin moved to 16671491; diagnose example that no longer prints the secret (#2375); execute task-brief ID and unclosed-fence guards and review-package empty-range guard (#2459, #2496, #2436, #2136); wizard template.sh replaced with upstream's after #770 reproduced. Pin corrections: the 11 "version 6.3.0" pins now name commit b36e0829c6d0140e93cfef2ca599b1b07d4a7797, "plugin cache copy" is dropped, every upstream section gained `Pin:` and `Reviewed:` lines, and domain-modeling, codebase-design, and resolve-conflicts record the GLOSSARY.md rename and the deleted upstream source. Not ported: #2110 and #2319, now standing candidates. | 34f3c71, 705a2b2, a683f00, 1849760, dcd3ac1 | `.lucy/notes/2026-12-04-upstream-diff.md` |
+| 2026-12-04 | First quarterly upstream diff | obra/superpowers b36e0829 (v6.3.0) to 22f0b463 (v7.0.2); mattpocock/skills 6654f6b to 5da0a43; Leonxlnx/unlazy 473d4b8 to 16671491 | 0 USD, no model runs | Ported: unlazy gate evidence binding and Windows identity (#31, #30), pin moved to 16671491; diagnose example that no longer prints the secret (#2375); execute task-brief ID and unclosed-fence guards and review-package empty-range guard (#2459, #2496, #2436, #2136); wizard template.sh replaced with upstream's after #770 reproduced. Pin corrections: the 11 "version 6.3.0" pins now name commit b36e0829c6d0140e93cfef2ca599b1b07d4a7797, "plugin cache copy" is dropped, every upstream section gained `Pin:` and `Reviewed:` lines, domain-modeling, codebase-design, and resolve-conflicts record the GLOSSARY.md rename and the deleted upstream source, and unlazy's Pin line names its scripts one by one so scripts/install-hooks.mjs stays out. Not ported: #2110 and #2319, now standing candidates. | 34f3c71, 705a2b2, a683f00, 1849760, dcd3ac1 | `.lucy/notes/2026-12-04-upstream-diff.md` |

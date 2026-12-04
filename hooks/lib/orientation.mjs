@@ -32,7 +32,9 @@ function gateLines(root) {
       lines.push(`${display(root, file)}: the ledger does not parse`);
       continue;
     }
-    const unmet = doc.gates.filter((gate) => gateState(gate, doc.abandoned).startsWith("unmet"));
+    // Every state but met and abandoned is unmet, stale-unmet included, the
+    // same test the Stop hook applies.
+    const unmet = doc.gates.filter((gate) => !["met", "abandoned"].includes(gateState(gate, doc.abandoned)));
     if (!unmet.length) continue;
     const ids = unmet.slice(0, MAX_IDS).map((gate) => gate.id).join(", ");
     const more = unmet.length > MAX_IDS ? `, +${unmet.length - MAX_IDS} more` : "";
