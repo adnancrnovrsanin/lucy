@@ -99,6 +99,7 @@ The checker validates a declared oracle. It cannot infer whether unrestricted En
 - **Test negative controls.** Before trusting an absence check, run the same logic against a known positive fixture and confirm that it fails. A missing file, wrong path, or malformed pattern can otherwise look like valid absence.
 - **Measure supplied numbers independently.** Do not make a number copied from the brief its own expectation. Make the script calculate the value from source data, apply the acceptance rule, and print a separate success marker.
 - **Review consequential manual gates by risk.** A contributor's single 17-gate course audit found that its only manual gate was also its most consequential. Use that observation as a prompt for stronger review, not as evidence of a general correlation between checkability and risk. Cite exact evidence and obtain a second review when the consequence warrants it.
+- **Keep the exit status and the failure output.** Let EXPECT match the oracle's own success marker, not an echo the CHECK adds: `npm test || echo GATE-OK`, `npm test & echo GATE-OK`, and `npm test; echo GATE-OK` all print the marker when the suite fails. A pipeline loses the oracle's status unless the CHECK re-raises it: `npm test | tail -n 20` reports `tail`'s status, so run the pipeline from a repository Node script, or as `bash -o pipefail -c '...'` with bash declared as a prerequisite (dash rejects a bare `set -o pipefail`). Let failure output reach gate-check unredirected, so a FAIL arrives with its reason; when a suite's output would pass the 1 MiB cap, write it to a file and print the file on failure, or let the script print a short failure summary. For an absence check, use a repository Node script that checks the path exists and the pattern is absent, or `n=$(grep -c X f); [ "$n" = 0 ] && echo CLEAN`, which fails on a missing file; `grep -q X f && echo FOUND || echo NOT_FOUND` passes whatever grep returns.
 - **Keep evidence decisive.** Automated successful evidence stores an output fingerprint, not raw output. For manual gates, record the smallest non-sensitive fact that proves the outcome; do not paste full logs into a ledger.
 
 ### Lint the ledger before working it
@@ -110,9 +111,37 @@ node scripts/gate-lint.mjs .lucy/gates/GATES.md
 node scripts/gate-lint.mjs --strict --json .lucy/gates/<scope>/gates/leaf-1.1.1.md
 ```
 
-Warnings are deliberately advisory lexical signals: a whole command that looks like a fixed-output emitter, an expectation drawn from vocabulary that failure output also uses, a slash-wrapped path-shaped regular expression, a title that names an activity rather than an outcome, a number that nothing measures, or a mostly manual ledger. The linter does not shell-parse commands, and neither a command prefix nor EXPECT text appearing in argv proves that an oracle cannot fail.
+Warnings are deliberately advisory lexical signals: a whole command that looks like a fixed-output emitter, an expectation drawn from vocabulary that failure output also uses, a slash-wrapped path-shaped regular expression, a title that names an activity rather than an outcome, a number that nothing measures, a mostly manual ledger, a CHECK whose exit status cannot fail the gate (`blind-check`, `masked-status`), or a CHECK that discards the oracle's failure output (`discarded-diagnostics`). `blind-check` is the one quality rule that can be an error: its error shapes pass a failing oracle on every shell gate-check can resolve. The linter reads a CHECK with a light lexical pass, not a shell grammar: it reads the operators and redirects at depth 0 and nothing inside quotes, substitutions, groups, or compound commands. Neither a command prefix nor EXPECT text appearing in argv proves that an oracle cannot fail.
 
-Default warnings print details plus `LINT OK (<N> warning(s))` and exit `0`, so the self-gate below remains useful without making every advisory fatal. `--strict` prints `LINT FINDINGS`, exits `1`, and emits no `LINT OK` marker. Exit `2` is a usage or shared-parser failure. A lint finding is a prompt to sharpen the gate, not proof that the outcome is wrong.
+The CHECK shapes are a closed list. The linter cannot know which shell will run the CHECK, so a shape is an error only when it is blind, or rejected, on every shell (sh, bash, dash, cmd.exe, and PowerShell); one sound shell makes it a warning. Each rule reports at most one finding per gate. An "EXPECT echo" below is an `echo` (or the named command) with literal arguments that contain EXPECT, that ends the CHECK, and whose output still reaches gate-check; a regex EXPECT counts only when it is a plain literal.
+
+- `blind-check` B1: `cmd || echo EXPECT`. An error; with `printf`, `Write-Output`, or `Write-Host` a warning, because the gate is sound where that command does not exist.
+- `blind-check` B2: `cmd & echo EXPECT`. An error; written `^&`, or with `printf` or the cmdlets, a warning, because cmd.exe reads `^&` as a literal argument.
+- `blind-check` B3: `cmd; echo EXPECT`, with any echo-family command. A warning, because cmd.exe does not split at `;`. It also warns on a sound list such as `set -e; npm test; echo GATE-OK`; `&&` before the echo is the fix.
+- `masked-status` M1: `|| true`, `|| :`, `|| exit 0`, `; true`, `; exit 0`, the same atoms test-integrity flags in harness files.
+- `masked-status` M5: a pipeline whose last stage is `cat`, `tee`, `tail`, `head`, `more`, `sort`, `uniq`, `sed`, `tr`, `cut`, or `wc`. Two exemptions only: a `set` item earlier in the list holds `pipefail`, or the next list item is `exit ${PIPESTATUS[N]}`.
+- `discarded-diagnostics` D1: a command's stderr ends at `/dev/null`, `nul`, or `$null`, as in `>/dev/null 2>&1` or `2>$null`.
+
+What the linter deliberately does not detect:
+
+- Anything inside quotes, command substitutions, `${ }`, backticks, groups (`( )`, `{ }`), compound commands (`for`, `while`, `until`, `if`, `case`, `select`), and inner shells (`bash -c '...'`, `node -e "..."`, `cmd /c "..."`). A group or compound command is judged only by the operators around it, so `{ oracle; echo GATE-OK; }` and `npm test || { echo GATE-OK; }` are not reported.
+- Unbalanced lines. An unbalanced quote, backtick, substitution, group, or compound command gives no finding; sh rejects such a line, but cmd.exe reads `'`, the backtick, `$( )`, `{ }`, and `#` as plain text and honours the operators after them.
+- Operators inside sh single quotes, `$( )`, or backslash escapes that cmd.exe still honours.
+- A `;` list that does not end in an EXPECT echo, such as `npm run build; npm test`, `cd app; npm test` (`cd app && npm test` is the fix), `out=$(npm test 2>&1); echo "$out"`, or a first-item banner such as `echo "running checks"; npm test`, which never runs the tests under cmd.exe.
+- A `||` branch that swallows the failure without printing EXPECT, other than M1's atoms: cmd's `|| exit /b 0`, `|| echo failed`, an echo with a non-literal argument or with its output redirected, `|| ver>nul`, `|| rem`, and `|| cd .`.
+- A single `&` not followed by an EXPECT echo, such as `npm run build & npm test`.
+- `&>` and `&>>` as a status problem (dash backgrounds the command); D1 still reports `&>/dev/null`.
+- A list item that starts with `!` as a word: `! grep -q FIXME f && echo CLEAN` turns every failure into success. The absence-check form above is the fix.
+- Failure hidden inside a script the CHECK calls; the linter reads the CHECK text only.
+- Runner flags that change what counts as a pass (`--passWithNoTests`, `--if-present`, `-u`); test-integrity reads them in harness files.
+- `trap ... EXIT` and `set +e` after `set -e`.
+- PowerShell-only forms: `$ErrorActionPreference` preambles, `& { } |`, `; $null`, bare string statements, `-ErrorAction SilentlyContinue`, `| Out-Null`.
+- Gates that fail closed on one shell, because they never pass there and show red at run time: `>/dev/null` under cmd.exe and PowerShell, `set -o pipefail` and `${PIPESTATUS[0]}` under dash, a `;` list under cmd.exe.
+- Any last pipeline stage outside M5's list, `grep` and `findstr` included: grep is then the output oracle.
+- A regex EXPECT that is not a plain literal; the B shapes never test it, because the linter runs no ledger pattern.
+- Discarded stdout alone.
+
+Default warnings print details plus `LINT OK (<N> warning(s))` and exit `0`, so the self-gate below remains useful without making every advisory fatal. An error finding, or with `--strict` any warning, prints `LINT FINDINGS`, exits `1`, and emits no `LINT OK` marker. Exit `2` is a usage error or a ledger the shared parser rejects. A lint finding is a prompt to sharpen the gate, not proof that the outcome is wrong.
 
 Make a ledger require its own quality by linting as a gate:
 

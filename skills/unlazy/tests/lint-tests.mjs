@@ -334,6 +334,81 @@ test("CLI: help retains trusted multiline formatting", () => {
   assert.match(out, /^usage: gate-lint\.mjs/m);
   assert.ok(out.split(/\r?\n/).length > 4, out);
   assert.doesNotMatch(out, /\\x0a/);
+  assert.match(out, /blind-check/);
+  assert.match(out, /not detected/);
+  assert.match(out, /^exit codes:.*\berrors?\b/m);
+});
+
+// ------------------------------------------------------------- CHECK shapes
+
+const ledger = (name, rows) => write(name, "# Gates: " + name + "\n\n" + rows.map(([id, title, check, expect]) =>
+  "- [ ] " + id + ": " + title + "\n  CHECK: " + check + "\n  EXPECT: " + expect + "\n  EVIDENCE: pending\n").join("\n"));
+
+const BLIND = ledger("blind.md", [["G1", "the suite is green", "npm test || echo GATE-OK", "GATE-OK"]]);
+const ADVISORY = ledger("advisory.md", [
+  ["G1", "the suite is green", "npm test || true", "GATE-OK"],
+  ["G2", "the suite is green", "npm test 2>&1 | tail -n 5", "GATE-OK"],
+  ["G3", "the suite is green", "npm test >/dev/null 2>&1 && echo GATE-OK", "GATE-OK"],
+]);
+
+test("lint: a failure branch that prints EXPECT is an error", () => {
+  const { out, code } = lint(BLIND);
+  assert.equal(code, 1, out);
+  assert.match(out, /^LINT FINDINGS: 1 error\(s\)/m);
+  assert.match(out, /^  ERROR G1: .*\[blind-check\]$/m);
+});
+
+test("lint: status masks and discarded diagnostics are advisory", () => {
+  const { out, code } = lint(ADVISORY);
+  assert.equal(code, 0, out);
+  assert.match(out, /^LINT OK \(3 warning\(s\)\)$/m);
+  for (const rule of ["masked-status", "discarded-diagnostics"]) assert.match(out, new RegExp("\\[" + rule + "\\]"));
+  assert.equal((out.match(/\[masked-status\]/g) || []).length, 2, out);
+});
+
+test("lint: --strict fails the advisory ledger", () => {
+  const { out, code } = lint("--strict", ADVISORY);
+  assert.equal(code, 1, out);
+  assert.match(out, /^LINT FINDINGS: 0 error\(s\), 3 warning\(s\)$/m);
+});
+
+test("lint: look-alike CHECKs from real ledgers stay clean", () => {
+  const rows = [
+    "npm test && echo GATE-OK",
+    "npm test 2>&1 >/dev/null && echo GATE-OK",
+    "npm test || echo GATE-OK && exit 1",
+    "npm test > test.log 2>&1 || { cat test.log; exit 1; }",
+    "pnpm lint | grep -q Valid || { echo invalid; exit 1; }",
+    "npm test 2>&1 | tail -n 50; exit ${PIPESTATUS[0]}",
+    "n=$(grep -c X f; true) && [ \"$n\" = 0 ] && echo GATE-OK",
+    "for id in a b; do pnpm forge work get $id | grep -q 'Valid' || { echo \"invalid: $id\"; exit 1; }; echo \"valid: $id\"; done && echo GATE-OK",
+    "npm test || echo GATE-OK",
+  ].map((check, k) => ["G" + (k + 1), "the suite is green", check, "GATE-OK"]);
+  const path = ledger("lookalike.md", rows);
+  writeFileSync(path, readFileSync(path, "utf8") + "\nABANDON: G9 the blind form is kept only to show abandoned gates are not linted\n");
+  const { out, code } = lint(path);
+  assert.equal(code, 0, out);
+  assert.equal(out.trim().split(/\r?\n/).pop(), "LINT OK", out);
+});
+
+test("lint: JSON reports the new rules' levels", () => {
+  const data = JSON.parse(lint("--json", BLIND, ADVISORY).out);
+  assert.equal(data.ok, false);
+  assert.equal(data.errors, 1);
+  assert.equal(data.warnings, 3);
+  const levels = data.findings.map((finding) => finding.rule + ":" + finding.level).sort();
+  assert.deepEqual(levels, ["blind-check:error", "discarded-diagnostics:warn", "masked-status:warn", "masked-status:warn"]);
+});
+
+test("lint: a capped report still shows the error", () => {
+  const rows = [];
+  for (let index = 1; index <= 70; index++) rows.push(["G" + index, "suite " + index + " is green", "npm test || true", "GATE-OK"]);
+  rows.push(["G71", "the suite is green", "npm test || echo GATE-OK", "GATE-OK"]);
+  const { out, code } = lint(ledger("capped.md", rows));
+  assert.equal(code, 1, out);
+  assert.match(out, /^  ERROR G71: .*\[blind-check\]$/m);
+  assert.match(out, /report truncated: 7 finding\(s\) omitted/);
+  assert.match(out, /^LINT FINDINGS: 1 error\(s\), 70 warning\(s\)$/m);
 });
 
 test("lint: a ledger the shared parser rejects exits 2, not 1", () => {

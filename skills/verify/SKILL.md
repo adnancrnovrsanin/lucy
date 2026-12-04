@@ -84,7 +84,7 @@ Wrong: "Should pass now" / "Looks correct"
 
 **Regression tests (TDD red-green):**
 ```
-Right: Write → Run (pass) → Revert fix → Run (must fail) → Restore → Run (pass)
+Right: Write → Run (pass) → Copy the fixed file → Revert fix → Diff against the fixed copy (fix lines gone) → Run (must fail) → Restore → Run (pass)
 Wrong: "I've written a regression test" (without red-green verification)
 ```
 

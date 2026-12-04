@@ -1,7 +1,7 @@
 # 0003: Lucy replaces superpowers with a three-tier skill system
 
 Date: 2026-08-27
-Status: accepted; amended by ADR-0006, ADR-0008, and ADR-0009 (the tier 2 ceiling is now 16), by ADR-0013 (verify keeps its name over the bundled /verify), and by ADR-0015 (a missing constitution is reported)
+Status: accepted; amended by ADR-0006, ADR-0008, and ADR-0009 (the tier 2 ceiling is now 16), by ADR-0013 (verify keeps its name over the bundled /verify), by ADR-0015 (a missing constitution is reported), and by ADR-0019 (later local changes and later upstream passages are dated in PROVENANCE)
 
 ## Context
 
@@ -26,4 +26,5 @@ The full skill map and the merge notes are in docs/superpowers/specs/2026-08-27-
 - Standing context cost has a ceiling: one short injection plus 13 descriptions, measured with the Skills row of /context against the superpowers baseline recorded before the build.
 - The model can only reach tier 2 skills on its own. A flow the user forgets to type does not run; the constitution's gates exist to suggest it.
 - Lucy owns its process text. Upstream improvements arrive only when someone diffs against upstream and ports them by hand.
+- Every later local change to a vendored or merged skill's files, and every later passage taken from its upstream, gets a dated entry in that skill's PROVENANCE.md Changed line.
 - If the SessionStart hook fails, no constitution loads and nothing fails loudly; /using-lucy reloads it by hand.

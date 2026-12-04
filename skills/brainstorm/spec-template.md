@@ -27,7 +27,7 @@ Modules built or modified, interfaces changed, schema and API contracts, technic
 
 ## Testing decisions
 
-The seams that get tests, what makes a good test here, prior art in the codebase.
+The seams that get tests and what each catches and misses, what makes a good test here, prior art in the codebase.
 
 ## Out of scope
 

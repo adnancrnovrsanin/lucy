@@ -10,7 +10,7 @@ Changed: the interview replaced by grilling and domain-modeling through the Skil
 ## https://github.com/mattpocock/skills, commit 6654f6b60cd9d5be8b54c6fafe44346dabeb3b76, paths skills/productivity/grill-me, skills/engineering/grill-with-docs, skills/engineering/to-spec
 
 Taken: the interview through grilling (grill-me) and through grilling plus domain-modeling (grill-with-docs); the spec sections from to-spec: problem statement, solution, user stories, implementation decisions with the no-paths-no-code rule and its prototype exception, testing decisions, out of scope.
-Changed: merged into spec-template.md together with superpowers' coverage list (architecture, components, data flow, error handling, testing) as an architecture section; "Further notes" became "Open questions" with the rule that it is empty before approval; a title, date, and status header added; the issue tracker publishing, the triage label, the setup pointer, and the no-interview rule dropped, since brainstorm interviews.
+Changed: merged into spec-template.md together with superpowers' coverage list (architecture, components, data flow, error handling, testing) as an architecture section; "Further notes" became "Open questions" with the rule that it is empty before approval; a title, date, and status header added; the issue tracker publishing, the triage label, the setup pointer, and the no-interview rule dropped, since brainstorm interviews. On 2026-12-04 spec-template.md's testing decisions line gained what each seam catches and misses, to match tdd's ask line.
 
 ## Tier
 

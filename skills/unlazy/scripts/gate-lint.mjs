@@ -10,26 +10,58 @@
 // hierarchy that is still pure prose discipline, and this lints it.
 //
 // This never executes a CHECK. It reads the ledger and judges its oracles.
+// lib/check-shape.mjs adds the CHECK shapes (blind-check, masked-status,
+// discarded-diagnostics; Lucy's local change, ADR-0019).
 //
 //   node gate-lint.mjs [options] <ledger.md ...>
 //     --strict   treat warnings as failures
 //     --json     machine-readable findings
 //
-// exit codes: 0 no strict failures, 1 strict findings, 2 usage or parse error.
+// exit codes: 0 no error and, with --strict, no warning; 1 an error finding
+// or, with --strict, any warning; 2 a usage error or a ledger the shared
+// parser rejects.
 //
 // Usable as a gate, so a ledger can require its own quality:
 //   CHECK: node scripts/gate-lint.mjs GATES.md
 //   EXPECT: LINT OK
 
 import { parseGates, readStableRegularFile } from "./lib/gates.mjs";
+import { checkShapes } from "./lib/check-shape.mjs";
 
 const HELP = `usage: gate-lint.mjs [--strict] [--json] <ledger.md ...>
 
 Audit gate quality, not gate completion. Report lexical signs of fixed-output
-oracles, weak expectations, manual measurements, and titles that name an
-activity instead of an outcome. Never executes a CHECK.
+oracles, weak expectations, manual measurements, titles that name an activity
+instead of an outcome, and CHECK lines whose exit status cannot fail the gate.
+Never executes a CHECK or a regex EXPECT.
 
-exit codes: 0 no strict failures, 1 strict findings, 2 usage or parse error.`;
+CHECK shapes, from a light lexical read of the CHECK, not a shell grammar:
+  blind-check, the one quality rule that can be an error:
+    B1  cmd || echo EXPECT (error; with printf, Write-Output, or Write-Host,
+        a warning)
+    B2  cmd & echo EXPECT (error; written ^&, or with printf or the cmdlets,
+        a warning)
+    B3  cmd; echo EXPECT, with any echo-family command (warning)
+  masked-status (warning):
+    M1  || true, || :, || exit 0, ; true, ; exit 0
+    M5  a pipeline into cat, tee, tail, head, more, sort, uniq, sed, tr, cut,
+        or wc; exempt when an earlier set item holds pipefail or the next
+        item is exit \${PIPESTATUS[N]}
+  discarded-diagnostics (warning):
+    D1  a command's stderr ends at /dev/null, nul, or $null
+
+not detected: anything inside quotes, substitutions, \${ }, backticks, groups,
+compound commands, or inner shells; unbalanced lines; a ; list that does not
+end in an EXPECT echo; a || branch that swallows the failure without printing
+EXPECT, other than M1's atoms; a single & not followed by an EXPECT echo; &> as
+a status problem; a leading !; failure inside a called script; runner flags;
+trap and set +e; PowerShell-only forms; gates that fail closed on one shell;
+any other last pipeline stage; a regex EXPECT that is not literal; discarded
+stdout alone. references/gates.md lists them in full.
+
+exit codes: 0 no error and, with --strict, no warning; 1 an error finding or,
+with --strict, any warning; 2 a usage error or a ledger the shared parser
+rejects.`;
 
 const KNOWN_OPTIONS = new Set(["--strict", "--json", "--help", "-h"]);
 const MAX_GATE_LEDGER_BYTES = 8 * 1024 * 1024;
@@ -106,9 +138,11 @@ if (!files.length) {
   process.exit(2);
 }
 
-// This is deliberately advisory and whole-command only. Shell text beginning
-// with `echo` can still chain a real verifier, and argv containing EXPECT says
-// nothing about what the called program prints or whether it exits zero.
+// The fixed-output test is deliberately advisory and whole-command only. Shell
+// text beginning with `echo` can still chain a real verifier, and argv
+// containing EXPECT says nothing about what the called program prints or
+// whether it exits zero. The CHECK shapes are a light lexical read of the
+// operators and redirects at depth 0 (lib/check-shape.mjs), not a shell grammar.
 const FIXED_OUTPUT_COMMAND = /^\s*(?:(?:echo|printf)(?:\s+[^&|;]*)?|true|:|exit\s+0)\s*$/i;
 // Tokens that appear in failure output as readily as in success output.
 const WEAK_EXPECT = new Set([
@@ -125,7 +159,13 @@ const add = (file, level, gate, rule, message) => {
   findingCount++;
   if (level === "error") errorCount++;
   else if (level === "warn") warningCount++;
-  if (findings.length >= MAX_REPORTED_FINDINGS) return;
+  if (findings.length >= MAX_REPORTED_FINDINGS) {
+    // A capped report still shows the line that failed it: an error replaces
+    // the last stored warning, and the omitted count stays right.
+    const last = level === "error" ? findings.map((f) => f.level).lastIndexOf("warn") : -1;
+    if (last === -1) return;
+    findings.splice(last, 1);
+  }
   findings.push({
     file: terminalSafe(file, 512),
     level: terminalSafe(level, 16),
@@ -187,6 +227,10 @@ for (const file of files) {
         add(file, "warn", id, "unmeasured-number",
           'title states a number that nothing measures: "' + title + '"');
       }
+    }
+
+    if (check) {
+      for (const shape of checkShapes(check, gate.expectation)) add(file, shape.level, id, shape.rule, shape.message);
     }
 
     if (ACTIVITY_START.test(title)) {
