@@ -8,6 +8,8 @@ This suite measures whether each of Lucy's 16 model-invoked skills loads when a 
 - `<skill>-near-miss`: a request that belongs to a neighbouring skill. The neighbour must load and this skill must not. unslop applies to any prose, so its near-miss is a code-only request where it must stay silent.
 - `no-skill-*`: plain questions where no Lucy skill other than unslop may load.
 
+On Claude Code a grader matches the skill name under any plugin prefix. verify-fires is the exception and requires `lucy:verify`, because Claude Code bundles a skill of its own named verify. A silent grader keeps any prefix, so verify-near-miss also fails when the bundled verify loads.
+
 Tags carry the expectation in a form every harness can read: `fires:<skill>` means the skill must load, `silent:<skill>` means it must not. check-all fails when a model-invoked skill has neither a suite of its own nor one `fires` and one `silent` case here (ADR-0014).
 
 Each case runs three times with `max_turns: 3` and only Read, Glob, Grep, and Skill. A case that expects an implementation skill states that the design is approved; otherwise it measures the constitution's brainstorm gate instead (see the baseline).
