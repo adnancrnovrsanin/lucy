@@ -17,10 +17,10 @@ Each case runs three times with `max_turns: 3` and only Read, Glob, Grep, and Sk
 Claude Code:
 
 ```bash
-claude plugin eval . --tag trigger --ablation none --no-publish --trust-plugin -j 4 --threshold 0 --max-cost-usd 25
+claude plugin eval . --tag trigger --ablation none --model claude-opus-5-5 --no-publish --trust-plugin -j 4 --threshold 0 --max-cost-usd 25
 ```
 
-`--no-publish` keeps the report local; without it the report is published to claude.ai.
+`--no-publish` keeps the report local; without it the report is published to claude.ai. `--model` names the model under test, here the first audit's; without it the eval child runs its own default, not the model your sessions use. Record the exact id in baseline.md. [docs/model-release-audit.md](../../docs/model-release-audit.md) says when to run the suite for a new model.
 
 OpenCode and Codex run the same cases through scripts/trigger-eval.mjs, which reads the tags, runs each case read-only in an empty directory, and grades the skills it finds in the harness's JSON output: an OpenCode `skill` tool event, or a Codex shell command that names a SKILL.md and returns its frontmatter. OpenCode runs with `--standalone`, because its shared background service ignores the client's environment, and with a permission allowlist of read, glob, grep, list, and skill; a denylist let the code-mode `execute` tool create git worktrees in real projects. Codex runs with `-s read-only`. Neither harness has a turn cap, so `max_turns` and `timeout_seconds` apply only to Claude Code; the runner stops a run after 300 seconds. A run that loads nothing and ends on a harness error, a non-zero exit, or no output is retried twice, then reported as an error and left out of the pass count.
 
