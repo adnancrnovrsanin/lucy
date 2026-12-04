@@ -4,9 +4,12 @@
 // probe.lucyState runs only after a lexical stage-lucy match, once per .lucy
 // directory, and not after an "unknown". The seven rules, the host mapping, and
 // what is not detected on purpose (each pinned by a no-rule test) are in ADR-0020.
+// Variables resolve, through shell-vars.mjs, only in the command directory and in
+// recursive-delete targets.
 
 import path from "node:path";
 
+import { createVars } from "./shell-vars.mjs";
 import { readCommands } from "./shell-words.mjs";
 
 const SAFER = {
@@ -37,15 +40,20 @@ export function classify(input, probe) {
   const start = input.cwd ? absolute(input.cwd, e) : null;
   let dir = { abs: start, text: start || input.cwd || "the command's directory" };
   const matches = [];
-  for (const { words, assigns } of readCommands(String(input.command ?? ""), input.dialect).commands) {
-    const name = words[0].literal ? words[0].value.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, "") : "";
-    const args = words.slice(1);
+  const text = String(input.command ?? "");
+  const vars = createVars(input.dialect, text.length);
+  e.resolve = vars.resolve;
+  for (const cmd of readCommands(text, input.dialect).commands) {
+    vars.enter(cmd);
+    const [head, ...args] = cmd.words;
+    const name = head && head.literal ? head.value.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, "") : "";
     if (CD.has(name)) dir = changeDir(args, dir, e);
     else if (POPD.has(name)) dir = { abs: null, text: "the directory popd returns to" };
     else {
-      const found = name === "git" ? git(args, assigns, dir, e) : [deletion(name, args, dir, e)];
+      const found = name === "git" ? git(args, cmd.assigns, dir, e) : [deletion(name, args, dir, e)];
       matches.push(...found.filter(Boolean));
     }
+    vars.leave(cmd);
   }
   const first = matches.find((m) => m.rule === "stage-lucy") || matches[0];
   return first ? { ...first, matches } : { rule: null, reason: "", suggestion: "", matches };
@@ -75,6 +83,7 @@ function underTemp(abs, e) {
 }
 
 function moveTo(word, dir, e) {
+  word = word && e.resolve(word);
   if (!word || !word.literal || word.value === "-") return { abs: null, text: word ? word.value : "the home directory" };
   const abs = resolvePath(word.value, dir.abs, e);
   return { abs, text: abs || word.value };
@@ -243,7 +252,7 @@ function deletion(name, args, dir, e) {
       const [opt, value] = v.toLowerCase().split(/:(.*)/s);
       if (opt.length > 1 && "-recurse".startsWith(opt) && (value === undefined || value === "$true")) recursive = true;
       if (opt.length > 2 && value === undefined && ["-filter", "-include", "-exclude"].some((o) => o.startsWith(opt))) k++;
-    } else targets.push(args[k]);
+    } else targets.push(e.resolve(args[k]));
   }
   if (!recursive || underTemp(dir.abs, e)) return null;
   for (const t of targets) {
