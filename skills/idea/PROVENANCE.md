@@ -4,6 +4,8 @@ Authored for Lucy on 2026-09-02.
 
 ## Shapes borrowed
 
+Pin: none (shape only)
+
 No text copied. Four skills from https://github.com/mattpocock/skills, commit 6654f6b60cd9d5be8b54c6fafe44346dabeb3b76, gave this mode its shape.
 
 - skills/productivity/grill-me: the stateless interview. The whole skill is one Skill tool call to grilling with no workspace, so state lives in the conversation. Step 2 of Run keeps that: grilling is reached through the Skill tool, and no file is written unless the user asks.
