@@ -114,6 +114,40 @@ test("task-start for a task the plan lacks exits 3 and leaves no empty brief", O
   assert.equal(existsSync(join(root, WORKSPACE, "task-9-brief.md")), false);
 });
 
+test("task-brief for Task 6 leaves out Task 6b", OPTS, (t) => {
+  const root = repo(t);
+  writeFileSync(
+    join(root, "plans", "lettered.md"),
+    ["# Lettered plan", "", "### Task 6: the base task", "", "Six body.", "", "### Task 6b: the inserted task", "", "Six b body.", ""].join("\n"),
+  );
+
+  const r = run(root, "task-brief", "plans/lettered.md", "6", "brief.md");
+
+  assert.equal(r.status, 0, r.stderr);
+  const brief = readFileSync(join(root, "brief.md"), "utf8");
+  assert.match(brief, /Six body\./);
+  assert.doesNotMatch(brief, /Task 6b|Six b body/);
+});
+
+test("task-brief refuses a brief that an unclosed fence would run into later tasks", OPTS, (t) => {
+  const root = repo(t);
+  writeFileSync(
+    join(root, "plans", "open-fence.md"),
+    ["# Open fence plan", "", "### Task 1: opens a fence", "", "```js", "assert.equal(greet(), 'hello');", "",
+      "### Task 2: hidden", "", "Two body.", "", "### Task 3: also hidden", "", "Three body.", ""].join("\n"),
+  );
+
+  const swallowed = run(root, "task-brief", "plans/open-fence.md", "1", "brief-1.md");
+  const hidden = run(root, "task-brief", "plans/open-fence.md", "3", "brief-3.md");
+
+  assert.equal(swallowed.status, 4, swallowed.stdout + swallowed.stderr);
+  assert.match(swallowed.stderr, /code fence opened at line 5 of plans\/open-fence\.md never closes/);
+  assert.equal(existsSync(join(root, "brief-1.md")), false);
+  assert.equal(hidden.status, 3, hidden.stdout + hidden.stderr);
+  assert.match(hidden.stderr, /never closes/);
+  assert.equal(existsSync(join(root, "brief-3.md")), false);
+});
+
 test("the workspace adds .lucy/ to .gitignore once, even when .lucy holds tracked files", OPTS, (t) => {
   const root = repo(t);
   mkdirSync(join(root, ".lucy"));
@@ -317,6 +351,23 @@ test("review-package checks BASE..HEAD only, not later commits or the working tr
     "INTEGRITY CLEAN",
     "(test-integrity exit status: 0)",
   ]);
+});
+
+test("review-package refuses an empty range or a HEAD not descended from BASE and writes no package", OPTS, (t) => {
+  const root = repo(t);
+  const base = git(root, "rev-parse", "HEAD");
+  commit(root, "greeting.txt");
+  const ahead = git(root, "rev-parse", "HEAD");
+
+  const empty = run(root, "review-package", PLAN, ahead, ahead, "empty.diff");
+  const backwards = run(root, "review-package", PLAN, ahead, base, "backwards.diff");
+
+  assert.equal(empty.status, 3, empty.stdout + empty.stderr);
+  assert.match(empty.stderr, /empty commit range/);
+  assert.equal(existsSync(join(root, "empty.diff")), false);
+  assert.equal(backwards.status, 3, backwards.stdout + backwards.stderr);
+  assert.match(backwards.stderr, /HEAD is not a descendant of BASE/);
+  assert.equal(existsSync(join(root, "backwards.diff")), false);
 });
 
 test("review-package without the unlazy skill says the check was not run and still writes the package", OPTS, (t) => {
