@@ -38,20 +38,22 @@ Never executes a CHECK or a regex EXPECT.
 CHECK shapes, from a light lexical read of the CHECK, not a shell grammar:
   blind-check, the one quality rule that can be an error:
     B1  cmd || echo EXPECT (error; with printf, Write-Output, or Write-Host,
-        a warning)
-    B2  cmd & echo EXPECT (error; written ^&, or with printf or the cmdlets,
-        a warning)
+        after a leading ! or exec, or with an echo cmd.exe prints
+        differently, a warning)
+    B2  cmd & echo EXPECT (error; written ^&, with printf or the cmdlets, or
+        with an echo cmd.exe prints differently, a warning)
     B3  cmd; echo EXPECT, with any echo-family command (warning)
   masked-status (warning):
     M1  || true, || :, || exit 0, ; true, ; exit 0
     M5  a pipeline into cat, tee, tail, head, more, sort, uniq, sed, tr, cut,
-        or wc; exempt when an earlier set item holds pipefail or the next
-        item is exit \${PIPESTATUS[N]}
+        or wc; exempt when an earlier set item turns pipefail on (-o
+        pipefail) or the next item, after ; or &&, is exit \${PIPESTATUS[0]}
   discarded-diagnostics (warning):
     D1  a command's stderr ends at /dev/null, nul, or $null
 
 not detected: anything inside quotes, substitutions, \${ }, backticks, groups,
-compound commands, or inner shells; unbalanced lines; a ; list that does not
+compound commands, or inner shells; unbalanced lines; operators inside sh
+quotes, $( ), or escapes that cmd.exe still honours; a ; list that does not
 end in an EXPECT echo; a || branch that swallows the failure without printing
 EXPECT, other than M1's atoms; a single & not followed by an EXPECT echo; &> as
 a status problem; a leading !; failure inside a called script; runner flags;

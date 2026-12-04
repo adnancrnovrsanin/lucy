@@ -336,6 +336,7 @@ test("CLI: help retains trusted multiline formatting", () => {
   assert.doesNotMatch(out, /\\x0a/);
   assert.match(out, /blind-check/);
   assert.match(out, /not detected/);
+  assert.match(out, /cmd\.exe still honours/);
   assert.match(out, /^exit codes:.*\berrors?\b/m);
 });
 
@@ -409,6 +410,15 @@ test("lint: a capped report still shows the error", () => {
   assert.match(out, /^  ERROR G71: .*\[blind-check\]$/m);
   assert.match(out, /report truncated: 7 finding\(s\) omitted/);
   assert.match(out, /^LINT FINDINGS: 1 error\(s\), 70 warning\(s\)$/m);
+});
+
+test("lint: a 1 MiB quoted argument after exit is linted in linear time", () => {
+  // The M1 atoms run on text whose quoted spans are blanked to spaces.
+  const path = ledger("long-exit.md", [["G1", "the verifier passes", "node verify.mjs; exit \"" + "a".repeat(1024 * 1024) + "\"", "VERIFY OK"]]);
+  const started = Date.now();
+  const { out, code } = lint(path);
+  assert.ok(Date.now() - started < 10000, "took " + (Date.now() - started) + "ms");
+  assert.equal(code, 0, out.slice(0, 500));
 });
 
 test("lint: a ledger the shared parser rejects exits 2, not 1", () => {

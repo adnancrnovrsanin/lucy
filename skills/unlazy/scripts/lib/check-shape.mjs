@@ -7,6 +7,9 @@
 //
 // - blind-check: a branch that runs when the command fails prints EXPECT.
 //   B1 `cmd || echo EXPECT`, B2 `cmd & echo EXPECT`, B3 `cmd; echo EXPECT`.
+//   B1 and B2 drop to a warning where one shell reads them soundly: printf
+//   or a cmdlet, `^&`, an echo cmd.exe prints differently, and for B1 a
+//   leading `!` or an earlier `exec`.
 // - masked-status: the command's status cannot fail the gate. M1 the failure-
 //   masking atoms shared with harness.mjs, M5 a pipeline into a judged stage.
 // - discarded-diagnostics: D1, a command's stderr ends at a null device.
@@ -23,10 +26,12 @@
 // The three failure-masking atoms of harness.mjs's FLAGS, with the same regex
 // source. Two lists kept aligned by tests/check-shape-tests.mjs, not a shared
 // module (ADR-0018, ADR-0019): change one, change the other and the test.
+// `exit\s*(?:\(\s*)?0` matches what `exit\s*\(?\s*0` did, but stays linear on
+// the long whitespace run a blanked quote leaves after `exit`.
 const MASKING_ATOMS = [
   /\|\|\s*(?:true|:)(?![\w-])/,
-  /\|\|\s*exit\s*\(?\s*0(?!\d)/,
-  /;\s*(?:true|exit\s*\(?\s*0(?!\d))(?![\w-])/,
+  /\|\|\s*exit\s*(?:\(\s*)?0(?!\d)/,
+  /;\s*(?:true|exit\s*(?:\(\s*)?0(?!\d))(?![\w-])/,
 ];
 
 // A pipeline whose last stage is one of these reports that stage's status.
@@ -42,8 +47,8 @@ const SPACE = new Set([" ", "\t", "\r"]);
 const DELIMITERS = new Set([" ", "\t", "\r", "\n", ";", "&", "|", "<", ">", "(", ")"]);
 const isDelimiter = (character) => character === undefined || DELIMITERS.has(character);
 
-const ABSENCE_FIX = "let EXPECT come from the oracle's own success output, and write an absence check as a repository Node script"
-  + " or as n=$(grep -c X f); [ \"$n\" = 0 ] && echo CLEAN, which fails on a missing file";
+const ABSENCE_FIX = "let EXPECT come from the oracle's own success output, and write an absence check as a repository Node script,"
+  + " or under a POSIX shell (--shell sh or UNLAZY_SHELL) as n=$(grep -c X f); [ \"$n\" = 0 ] && echo CLEAN, which fails on a missing file";
 
 // ------------------------------------------------------------- nested spans
 
@@ -428,7 +433,11 @@ const ECHO_FAMILY = (name) => {
 
 // The last list item, when it is an EXPECT echo: an echo-family command with
 // literal arguments that contain EXPECT and whose fd 1 still reaches gate-check.
-function expectEcho(item, expected) {
+// Returns { family, cmdSame }; cmdSame is false when cmd.exe would print
+// something else: a quoted or escaped name, an assignment prefix (cmd.exe takes
+// it as the command), or arguments whose text as written (quotes, backslashes,
+// and spacing kept, as cmd.exe's echo prints them) lacks EXPECT.
+function expectEcho(item, expected, text) {
   if (item.stages.length !== 1) return null;
   const stage = item.stages[0];
   const cmd = command(stage);
@@ -439,17 +448,48 @@ function expectEcho(item, expected) {
   const fd1 = streams(stage)[1];
   if (fd1 !== "out" && fd1 !== "err") return null;
   if (!cmd.args.map((w) => w.value).join(" ").includes(expected)) return null;
-  return family;
+  const lastArg = cmd.args[cmd.args.length - 1];
+  const written = lastArg ? text.slice(cmd.args[0].start, lastArg.start + lastArg.raw.length) : "";
+  const cmdSame = cmd.name.plain && cmd.name === stage.words[0] && written.includes(expected);
+  return { family, cmdSame };
 }
 
-function blindCheck(items, expected) {
+const leadingBang = (item) => Boolean(item.stages[0].words[0]) && item.stages[0].words[0].raw === "!";
+
+// Whether sh reads `... || echo EXPECT` soundly: a `!` leads an item of the
+// and-or list before the `||`, or an earlier foreground item is `exec` with a
+// command, which replaces the shell so the echo never runs.
+function shReadsOrSoundly(items) {
+  const n = items.length - 1;
+  for (let k = n - 1; k >= 0; k--) {
+    if (leadingBang(items[k])) return true;
+    if (items[k].op !== "&&" && items[k].op !== "||") break;
+  }
+  for (let k = 0; k < n; k++) {
+    const single = items[k].stages.length === 1 ? command(items[k].stages[0]) : null;
+    if (single && single.name.plain && single.name.value === "exec" && single.args.length && items[k + 1].op !== "&") return true;
+  }
+  return false;
+}
+
+function blindCheck(items, expected, text) {
   if (expected === null || items.length < 2) return null;
   const last = items[items.length - 1];
-  const family = expectEcho(last, expected);
-  if (!family) return null;
+  const echo = expectEcho(last, expected, text);
+  if (!echo) return null;
+  const { family, cmdSame } = echo;
   const isEcho = family === "echo";
   const shells = family === "printf" ? "sh, bash, and dash, and wherever printf is on PATH" : "PowerShell";
   if (last.op === "||") {
+    if (isEcho && !cmdSame) {
+      return { shape: "B1", level: "warn", message: "CHECK prints EXPECT with echo from a branch that runs when the command fails (||),"
+        + " so a failing oracle passes the gate under sh, bash, and dash (cmd.exe prints this echo differently); " + ABSENCE_FIX };
+    }
+    if (isEcho && shReadsOrSoundly(items)) {
+      return { shape: "B1", level: "warn", message: "CHECK prints EXPECT with echo from a branch that runs when the command fails (||);"
+        + " a leading ! or exec makes sh, bash, and dash read it soundly, but cmd.exe runs the echo whatever the command returns,"
+        + " so a failing oracle passes the gate there; " + ABSENCE_FIX };
+    }
     if (isEcho) {
       return { shape: "B1", level: "error", message: "CHECK prints EXPECT with echo from a branch that runs when the command fails (||),"
         + " so a failing oracle passes the gate on every shell; " + ABSENCE_FIX };
@@ -461,6 +501,10 @@ function blindCheck(items, expected) {
     if (last.caret) {
       return { shape: "B2", level: "warn", message: "CHECK separates the EXPECT " + family + " with ^&, which only cmd.exe reads as intended (a literal &);"
         + " sh, bash, dash, and PowerShell 7 run it whatever the command returns, so a failing oracle passes there; join with && instead" };
+    }
+    if (isEcho && !cmdSame) {
+      return { shape: "B2", level: "warn", message: "CHECK runs the EXPECT echo after a single &, which neither waits for the command nor reads its status,"
+        + " so a failing oracle passes the gate under sh, bash, and dash (cmd.exe prints this echo differently); join with && instead" };
     }
     if (isEcho) {
       return { shape: "B2", level: "error", message: "CHECK runs the EXPECT echo after a single &, which neither waits for the command nor reads its status,"
@@ -488,7 +532,14 @@ function maskedStatus(items, blank) {
   for (let k = 0; k < items.length; k++) {
     const item = items[k];
     const single = item.stages.length === 1 ? command(item.stages[0]) : null;
-    if (single && single.name.value === "set" && single.args.some((w) => w.value.includes("pipefail"))) pipefail = true;
+    // `set -o pipefail` (or -eo, -euo) turns it on, `set +o pipefail` off.
+    if (single && single.name.value === "set") {
+      for (let a = 0; a + 1 < single.args.length; a++) {
+        if (single.args[a + 1].value !== "pipefail") continue;
+        if (/^-[A-Za-z]*o$/.test(single.args[a].value)) pipefail = true;
+        else if (/^\+[A-Za-z]*o$/.test(single.args[a].value)) pipefail = false;
+      }
+    }
     if (item.stages.length < 2) continue;
     const last = command(item.stages[item.stages.length - 1]);
     if (!last || !last.name.literal) continue;
@@ -496,8 +547,10 @@ function maskedStatus(items, blank) {
     if (!JUDGED_LAST_STAGES.has(name)) continue;
     const next = items[k + 1];
     const nextCmd = next && next.stages.length === 1 ? command(next.stages[0]) : null;
-    const reraised = nextCmd && nextCmd.name.value === "exit" && nextCmd.args.length === 1
-      && /^\$\{PIPESTATUS\[\d+\]\}$/.test(nextCmd.args[0].raw);
+    // A re-raise counts only when it runs after the pipeline (; or &&) and
+    // returns the first stage's status.
+    const reraised = nextCmd && (next.op === ";" || next.op === "&&") && nextCmd.name.value === "exit" && nextCmd.args.length === 1
+      && nextCmd.args[0].raw === "${PIPESTATUS[0]}";
     if (pipefail || reraised) continue;
     const merged = item.pipes.some((p) => p.op === "|&")
       || item.stages.slice(0, -1).some((s) => s.redirects.some((r) => r.fd === 2 && r.op === ">&" && r.target && r.target.raw === "1"));
@@ -513,7 +566,8 @@ function maskedStatus(items, blank) {
   }
   return { shape: "M5", level: "warn", message: "CHECK pipes into " + first.name + ", whose exit status replaces the command's when pipefail is off,"
     + " so the gate rests on EXPECT alone" + (first.cut ? ", and " + first.name + " after 2>&1 can cut the failure lines from the output" : "")
-    + "; run it from a repository Node script, or as bash -o pipefail -c '...' with bash declared as a prerequisite" };
+    + "; run it from a repository Node script, or as bash -o pipefail -c \"...\" with bash declared as a prerequisite"
+    + " (double quotes, because cmd.exe splits a single-quoted pipeline)" };
 }
 
 function discardedDiagnostics(items) {
@@ -535,7 +589,7 @@ export function checkShapes(check, expectation) {
   const read = readList(String(check));
   if (!read) return [];
   const findings = [
-    blindCheck(read.items, expectText(expectation)),
+    blindCheck(read.items, expectText(expectation), String(check)),
     maskedStatus(read.items, read.blank),
     discardedDiagnostics(read.items),
   ].filter(Boolean);

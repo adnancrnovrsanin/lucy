@@ -156,7 +156,7 @@ A correct seam is one where the test exercises the **real bug pattern** as it oc
 If a correct seam exists:
 
 1. Turn the minimised repro into a failing test at that seam.
-2. Watch it fail. If you forced the red by mutating code or a fixture, copy the file before you mutate it, then `diff` against that copy (`git diff` only if `git status` showed the file clean before the mutation) to prove the mutation landed before you trust the red: an edit command can exit 0 and change nothing.
+2. Watch it fail. If you forced the red by mutating code or a fixture, copy the file to a scratch directory outside the source tree before you mutate it, then run `git diff --no-index <copy> <file>` to prove the mutation landed before you trust the red: it must exit 1 and show the lines you changed, because an edit command can exit 0 and change nothing. It works on untracked and ignored files, and in every shell; in PowerShell a bare `diff` is Compare-Object, which compares the two path strings.
 3. Apply the fix.
 4. Watch it pass.
 5. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.
@@ -173,6 +173,7 @@ Required before declaring done:
 - [ ] Regression test passes (or absence of seam is documented)
 - [ ] All `[DEBUG-...]` instrumentation removed (`grep` the prefix)
 - [ ] Throwaway prototypes deleted (or moved to a clearly-marked debug location)
+- [ ] Forced mutations restored from their copies, and the copies deleted
 - [ ] The hypothesis that turned out correct is stated in the commit / PR message, so the next debugger learns
 
 ## When there is no root cause

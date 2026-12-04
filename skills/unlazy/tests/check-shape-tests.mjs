@@ -52,6 +52,9 @@ test("blind: a failure branch that echoes EXPECT is an error", () => {
   const found = only("npm test || echo \"tests passed\"", "tests passed", "B1:error");
   assert.match(found[0].message, /grep -c/);
   assert.match(found[0].message, /Node script/);
+  // The shell form of the absence check never passes under cmd.exe.
+  assert.match(found[0].message, /POSIX shell/);
+  assert.ok(found[0].message.indexOf("Node script") < found[0].message.indexOf("grep -c"), found[0].message);
 });
 
 test("blind: issue 13's absence idiom is an error whichever branch EXPECT names", () => {
@@ -68,6 +71,38 @@ test("blind: printf and PowerShell cmdlets in the failure branch are warnings", 
   only("npm test || printf GATE-OK", "GATE-OK", "B1:warn");
   const found = only("npm test || Write-Output GATE-OK", "GATE-OK", "B1:warn");
   assert.match(found[0].message, /PowerShell/);
+});
+
+test("blind: a leading ! or exec before || is a warning, because sh reads it soundly", () => {
+  for (const check of [
+    "! node fail.mjs || echo GATE-OK",
+    "exec node fail.mjs || echo GATE-OK",
+    "! node a.mjs && node b.mjs || echo GATE-OK",
+    "exec node a.mjs; node b.mjs || echo GATE-OK",
+  ]) {
+    const found = only(check, "GATE-OK", "B1:warn");
+    assert.match(found[0].message, /cmd\.exe/);
+    assert.doesNotMatch(found[0].message, /every shell/);
+  }
+  // A ! in an earlier ; item, and an exec with only redirects, change nothing.
+  only("! node a.mjs; npm test || echo GATE-OK", "GATE-OK", "B1:error");
+  only("exec 2>&1; npm test || echo GATE-OK", "GATE-OK", "B1:error");
+});
+
+test("blind: an echo that cmd.exe prints differently from sh is a warning", () => {
+  for (const [check, expect] of [
+    ["npm test || \\echo GATE-OK", "GATE-OK"],
+    ["npm test || echo GATE\\-OK", "GATE-OK"],
+    ["npm test || FOO=1 echo GATE-OK", "GATE-OK"],
+    ["npm test || echo \"GATE\" \"OK\"", "GATE OK"],
+    ["npm test || echo GATE  OK", "GATE OK"],
+  ]) {
+    const found = only(check, expect, "B1:warn");
+    assert.match(found[0].message, /cmd\.exe/);
+  }
+  only("npm test & \\echo GATE-OK", "GATE-OK", "B2:warn");
+  only("npm test || echo \"tests passed\"", "tests passed", "B1:error");
+  only("npm test || echo GATE-OK >&2", "GATE-OK", "B1:error");
 });
 
 test("blind: a single & before the EXPECT echo is an error, ^& a warning naming cmd.exe", () => {
@@ -106,6 +141,9 @@ test("masked: a pipeline into a judged last stage is warned", () => {
   const cut = only("npm test 2>&1 | tail -n 20", "GATE-OK", "M5:warn");
   assert.match(cut[0].message, /cut/);
   assert.match(cut[0].message, /pipefail/);
+  // cmd.exe splits a single-quoted pipeline, so the fix names double quotes.
+  assert.match(cut[0].message, /bash -o pipefail -c "\.\.\."/);
+  assert.doesNotMatch(cut[0].message, /-c '/);
   for (const check of [
     "npm test | tee test.log",
     "npm test |& cat",
@@ -114,6 +152,12 @@ test("masked: a pipeline into a judged last stage is warned", () => {
     "npm test 2>&1 | tail -n 5; exit $?",
     "set -e; npm test | tail -n 5",
     "(npm test 2>&1; echo $? > rc) | tail -n 50; exit $(cat rc)",
+    // The exemptions hold only when they keep the oracle's status.
+    "npm test 2>&1 | tail -n 5 || exit ${PIPESTATUS[0]}",
+    "npm test | tail -n 5; exit ${PIPESTATUS[1]}",
+    "set +o pipefail; npm test 2>&1 | tail -n 5",
+    "set -o pipefail; set +o pipefail; npm test | tail -n 5",
+    "set -o errexit; npm test | tail -n 5",
   ]) {
     only(check, "GATE-OK", "M5:warn");
   }
@@ -161,6 +205,12 @@ test("controls: pipelines whose last stage is not judged or whose status is kept
     "set -euo pipefail; npm run build; npm test 2>&1 | tail -n 50",
     "npm test 2>&1 | tail -n 50; exit ${PIPESTATUS[0]}",
     "bash -o pipefail -c 'npm test 2>&1 | tail -n 50'",
+    "bash -o pipefail -c \"npm test 2>&1 | tail -n 50\"",
+    "set -o pipefail; npm test | tail -n 5",
+    "set -eo pipefail; npm test | tail -n 5",
+    "set -e -o pipefail; npm test | tail -n 5",
+    "set +o pipefail; set -o pipefail; npm test | tail -n 5",
+    "npm test | tail -n 5 && exit ${PIPESTATUS[0]}",
   ]) none(check);
 });
 
@@ -256,6 +306,11 @@ test("bounds: a 1 MiB pipeline and 1 MiB of open parentheses are read in linear 
     ["parens", "(".repeat(1024 * 1024), 0],
     ["bangs", "! ".repeat(512 * 1024) + "npm test", 0],
     ["pipelines", "a | cat; ".repeat(100 * 1024) + "a", null],
+    // The M1 atoms run on text whose quoted spans are blanked to spaces.
+    ["exit and spaces after ;", "npm test; exit" + " ".repeat(1024 * 1024), null],
+    ["exit and spaces after ||", "npm test || exit" + " ".repeat(1024 * 1024), null],
+    ["exit and a quoted MiB", "node verify.mjs; exit \"" + "a".repeat(1024 * 1024) + "\"", null],
+    ["exit( and spaces", "npm test || exit (" + " ".repeat(1024 * 1024), null],
   ]) {
     const started = Date.now();
     const found = shapes(check);
@@ -273,7 +328,7 @@ test("bounds: an unbalanced double quote makes the rest opaque", () => {
 // ------------------------------------------------------------- shell run
 
 // The two error shapes, run the way check-supervisor.mjs runs a CHECK, must be
-// green on every shell this machine has, or the error level is wrong.
+// green under sh on PATH and, on Windows, cmd.exe, or the error level is wrong.
 const ON_WINDOWS = process.platform === "win32";
 const SYSTEM_ROOT = String(process.env.SystemRoot || "C:\\Windows").toLowerCase();
 
@@ -290,7 +345,7 @@ function findSh() {
   return null;
 }
 
-test("shell run: the error shapes pass a failing oracle on every shell here", () => {
+test("shell run: the error shapes pass a failing oracle under sh and cmd.exe", () => {
   const dir = mkdtempSync(join(tmpdir(), "unlazy-shape-test-"));
   try {
     const slash = (path) => path.split("\\").join("/");

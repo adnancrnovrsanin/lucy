@@ -94,7 +94,7 @@ const FLAGS = [
   // Failure masking: the command exits 0 however the tests end. check-shape.mjs
   // carries a copy of these three atoms for gate-lint (ADR-0018, ADR-0019);
   // tests/check-shape-tests.mjs keeps the two lists aligned.
-  flag(/\|\|\s*(?:true|:)(?![\w-])/), flag(/\|\|\s*exit\s*\(?\s*0(?!\d)/), flag(/;\s*(?:true|exit\s*\(?\s*0(?!\d))(?![\w-])/),
+  flag(/\|\|\s*(?:true|:)(?![\w-])/), flag(/\|\|\s*exit\s*(?:\(\s*)?0(?!\d)/), flag(/;\s*(?:true|exit\s*(?:\(\s*)?0(?!\d))(?![\w-])/),
   // Make: a recipe that runs tests behind the ignore-errors prefix (`-rm -rf`
   // in a clean target is what the prefix is for), .IGNORE, and make -i.
   { kinds: ["make"], test: (text) => /^\t[@+]*-/.test(text) && RUNNER.test(text.replace(/^\t[@+-]*/, " ")) }, flag(/^\.IGNORE\s*:/, ["make"]),
