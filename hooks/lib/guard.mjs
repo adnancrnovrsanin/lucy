@@ -1,22 +1,9 @@
 // Lucy's guard (ADR-0020). classify(input, probe) reads every depth-0 simple
 // command and returns { rule, reason, suggestion, matches }: the first match in
-// text order (stage-lucy wins), or rule null. The closed rule list: force-push,
-// reset-hard, clean-force, worktree-force, recursive-delete, no-verify,
-// stage-lucy; adapters map a rule to ask, deny, or silence. Pure: no environment
-// reads, spawns, or file reads; probe.lucyState runs only after a lexical
-// stage-lucy match. Not detected, on purpose, each pinned by a no-rule test:
-// non-recursive deletes; plain `git worktree remove`; checkout -- . or -f,
-// restore, switch --discard-changes, stash drop and clear, branch -D, reset
-// --merge; push --delete, --mirror, :branch, --force-with-lease to main; delete
-// targets off the literal list (`.`, `*`, `.*`, `/*`, a temp root, other
-// absolute paths, paths under home, `${HOME}`, `$env:HOME`, `x/../../y`,
-// `./../x`, `C:foo`, UNC and `\\?\` paths, links); variables, globs,
-// assignments, xargs, find -delete; anything inside groups, substitutions,
-// compound commands, script blocks, here-strings, heredoc bodies; inner shells,
-// wrappers, interpreters, eval, iex, -EncodedCommand, rimraf; git aliases,
-// `git-push`, HUSKY=0, `git config core.hooksPath`, GIT_CONFIG_PARAMETERS, an
-// earlier `export GIT_DIR`; `git add -A`, `-u`, `commit -a` over tracked .lucy/
-// files; from a directory under temp, a `..` that climbs above it; typographic dashes.
+// text order (stage-lucy wins) or rule null, and every match in text order. Pure:
+// probe.lucyState runs only after a lexical stage-lucy match, once per .lucy
+// directory, and not after an "unknown". The seven rules, the host mapping, and
+// what is not detected on purpose (each pinned by a no-rule test) are in ADR-0020.
 
 import path from "node:path";
 
@@ -42,7 +29,9 @@ const hit = (rule, reason, suggestion = SAFER[rule]) => ({ rule, reason, suggest
 
 export function classify(input, probe) {
   const win = input.platform === "win32";
-  const e = { win, P: win ? path.win32 : path.posix, sh: input.dialect !== "powershell", probe, temps: [] };
+  const e = { win, P: win ? path.win32 : path.posix, sh: input.dialect !== "powershell", temps: [] };
+  const seen = new Map();
+  e.lucyState = (d) => (seen.has(d) || seen.set(d, [...seen.values()].includes("unknown") ? "unknown" : probe.lucyState(d)), seen.get(d));
   e.temps = (input.tempRoots || []).map((r) => absolute(r, e)).filter(Boolean);
   e.projectRoot = input.projectRoot ? absolute(input.projectRoot, e) : null;
   const start = input.cwd ? absolute(input.cwd, e) : null;
@@ -54,8 +43,8 @@ export function classify(input, probe) {
     if (CD.has(name)) dir = changeDir(args, dir, e);
     else if (POPD.has(name)) dir = { abs: null, text: "the directory popd returns to" };
     else {
-      const match = name === "git" ? git(args, assigns, dir, e) : deletion(name, args, dir, e);
-      if (match) matches.push(match);
+      const found = name === "git" ? git(args, assigns, dir, e) : [deletion(name, args, dir, e)];
+      matches.push(...found.filter(Boolean));
     }
   }
   const first = matches.find((m) => m.rule === "stage-lucy") || matches[0];
@@ -75,7 +64,8 @@ function resolvePath(p, base, e) {
     if (/^([\\/~$%]|[a-z]:)/i.test(p)) return null;
   } else if (p.startsWith("/")) return clean(p, e);
   else if (/^[~$]/.test(p)) return null;
-  return base ? clean(`${base}/${p}`, e) : null;
+  // A directory past 4 KiB is unresolved, so a long cd chain costs linear time.
+  return base && base.length + p.length < 4096 ? clean(`${base}/${p}`, e) : null;
 }
 
 // Strictly under a temp root: the root itself is not temp.
@@ -124,8 +114,9 @@ function git(args, assigns, dir, e) {
   const sub = args[k] ? args[k].value : "";
   const rest = args.slice(k + 1);
   const repo = voidedBy === undefined ? cdir : { abs: null, text: voidedBy };
-  return stageLucy(sub, rest, cdir, e) || forcePush(sub, rest) || resetHard(sub, rest, repo, e)
-    || cleanForce(sub, rest, repo, e) || worktreeForce(sub, rest, repo, e) || noVerify(sub, rest, configs);
+  const first = stageLucy(sub, rest, cdir, e) || forcePush(sub, rest) || resetHard(sub, rest, repo, e)
+    || cleanForce(sub, rest, repo, e) || worktreeForce(sub, rest, repo, e);
+  return [first, noVerify(sub, rest, configs)];
 }
 
 function forcePush(sub, rest) {
@@ -232,7 +223,7 @@ function stageLucy(sub, rest, dir, e) {
     const at = segs.indexOf(".lucy");
     if (at >= 0) lucyDirs.push(resolvePath(segs.slice(0, at + 1).join("/"), base, e));
   }
-  if (!lucyDirs.some((lucyDir) => lucyDir && e.probe.lucyState(lucyDir) === "ignored")) return null;
+  if (!lucyDirs.some((lucyDir) => lucyDir && e.lucyState(lucyDir) === "ignored")) return null;
   return hit("stage-lucy", ".lucy/ is Lucy's git-ignored working area and is never committed.");
 }
 

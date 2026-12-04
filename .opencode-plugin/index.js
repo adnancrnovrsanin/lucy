@@ -24,19 +24,21 @@ function projectDirectory(ctx) {
 
 // OpenCode runs commands in `SHELL` when it names bash, zsh, or sh; on Windows
 // otherwise in pwsh. The config `shell` key is not read (ADR-0020).
-function dialect(shell = "", platform = process.platform) {
+export function shellDialect(shell = "", platform = process.platform) {
   const name = shell.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, "");
   if (["bash", "zsh", "sh"].includes(name)) return "sh";
   return platform === "win32" ? "powershell" : "sh";
 }
 
+// One console.error line per process, however many setups or failing events.
+let warned = false;
+function warn(error) {
+  if (warned) return;
+  warned = true;
+  console.error(`Lucy guard failed: ${(error && error.message) || error}; shell commands are not checked`);
+}
+
 async function registerGuard(ctx, root) {
-  let warned = false;
-  const warn = (error) => {
-    if (warned) return;
-    warned = true;
-    console.error(`Lucy guard failed: ${(error && error.message) || error}; shell commands are not checked`);
-  };
   try {
     if (typeof ctx?.permission?.hook !== "function") return;
     const { classify } = await import("../hooks/lib/guard.mjs");
@@ -45,7 +47,7 @@ async function registerGuard(ctx, root) {
     await ctx.permission.hook("evaluate", (event) => {
       try {
         if (event.action !== "shell" || event.effect === "deny") return;
-        const base = { dialect: dialect(process.env.SHELL), cwd: root, projectRoot: root, tempRoots: tempRoots(), platform };
+        const base = { dialect: shellDialect(process.env.SHELL), cwd: root, projectRoot: root, tempRoots: tempRoots(), platform };
         let found = null;
         for (const command of event.resources) {
           const result = typeof command === "string" ? classify({ ...base, command }, defaultProbe) : { rule: null };

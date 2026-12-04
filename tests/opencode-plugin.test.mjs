@@ -194,6 +194,16 @@ if (hasGit) {
   console.log("# skipped the OpenCode stage-lucy check: git not found");
 }
 
+{
+  const { shellDialect } = await import(new URL("../.opencode-plugin/index.js", import.meta.url));
+  assert.equal(shellDialect(undefined, "win32"), "powershell", "without SHELL on Windows the guard reads PowerShell");
+  assert.equal(shellDialect("C:\\Program Files\\Git\\usr\\bin\\bash.exe", "win32"), "sh");
+  assert.equal(shellDialect("/bin/zsh", "win32"), "sh");
+  assert.equal(shellDialect("/usr/bin/fish", "win32"), "powershell");
+  assert.equal(shellDialect(undefined, "linux"), "sh");
+  assert.equal(shellDialect("/usr/bin/fish", "darwin"), "sh");
+}
+
 if (process.platform === "win32") {
   await withShell(undefined, async () => {
     assert.equal((await evaluate(root, ["Remove-Item -Recurse ..\\x"])).effect, "ask",
@@ -206,8 +216,8 @@ if (process.platform === "win32") {
   const original = console.error;
   console.error = (...args) => errors.push(args.join(" "));
   try {
-    const callback = await evaluator(root);
-    for (let k = 0; k < 2; k++) {
+    const callbacks = [await evaluator(root), await evaluator(root)];
+    for (const callback of [callbacks[0], callbacks[0], callbacks[1]]) {
       const event = {
         action: "shell",
         effect: "allow",
@@ -222,7 +232,7 @@ if (process.platform === "win32") {
   } finally {
     console.error = original;
   }
-  assert.equal(errors.length, 1, "one console.error line across two failing events");
+  assert.equal(errors.length, 1, "one console.error line per process, across setups and failing events");
   assert.match(errors[0], /^Lucy guard failed: broken event; shell commands are not checked$/);
 }
 

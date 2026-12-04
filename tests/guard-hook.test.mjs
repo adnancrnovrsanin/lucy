@@ -113,6 +113,26 @@ test("Claude Code auto mode: only no-verify asks and stage-lucy denies", { skip:
   }
 });
 
+test("Claude Code auto mode: stage-lucy wins over an earlier no-verify, and a no-verify beside another rule still asks", async () => {
+  const { classify } = await import("../hooks/lib/guard.mjs");
+  const answer = (command) => {
+    const output = respond(JSON.stringify(claudePayload(command, { permission_mode: "auto" })), {
+      argv: ["--host=claude-code"],
+      classify,
+      probe: { lucyState: () => "ignored" },
+    });
+    if (!output) return ["silent"];
+    const { permissionDecision, permissionDecisionReason } = output.hookSpecificOutput;
+    return [permissionDecision, /\(([a-z-]+)\)/.exec(permissionDecisionReason)[1]];
+  };
+  assert.deepEqual(answer("git commit -n -m a; git add .lucy/x.md"), ["deny", "stage-lucy"]);
+  assert.deepEqual(answer("git commit --no-verify -m x && git add .lucy/x"), ["deny", "stage-lucy"]);
+  assert.deepEqual(answer("git push --force --no-verify origin main"), ["ask", "no-verify"]);
+  assert.deepEqual(answer("git push -f --no-verify"), ["ask", "no-verify"]);
+  assert.deepEqual(answer("git -c core.hooksPath=x reset --hard"), ["ask", "no-verify"]);
+  assert.deepEqual(answer("git push --force origin main"), ["silent"]);
+});
+
 test("Claude Code: bypassPermissions, acceptEdits, plan, and dontAsk each ask", () => {
   for (const mode of ["bypassPermissions", "acceptEdits", "plan", "dontAsk"]) {
     assert.equal(decision(hook(claudePayload("git push --force origin main", { permission_mode: mode }))), "ask", mode);

@@ -336,6 +336,29 @@ test("every match is listed in text order", () => {
   assert.deepEqual(result.matches.map((m) => m.rule), ["reset-hard", "no-verify"]);
 });
 
+test("one git command lists its no-verify match next to another rule", () => {
+  for (const [command, first] of [
+    ["git push --force --no-verify origin main", "force-push"],
+    ["git push --no-verify --force origin main", "force-push"],
+    ["git -c core.hooksPath=/dev/null reset --hard", "reset-hard"],
+    ["git -c core.hooksPath=/dev/null push --force origin main", "force-push"],
+  ]) {
+    const result = run(command);
+    assert.equal(result.rule, first, command);
+    assert.deepEqual(result.matches.map((m) => m.rule), [first, "no-verify"], command);
+  }
+});
+
+test("stage-lucy: the probe runs once per .lucy directory, and not again after unknown", () => {
+  let calls = [];
+  run("git add .lucy/a .lucy/b && git add ./.lucy/d && git stage .lucy/e", { probe: probeSaying("not-ignored", calls) });
+  assert.deepEqual(calls, [`${ROOT}/.lucy`]);
+  calls = [];
+  const result = run("git add a/.lucy/x b/.lucy/y && git add c/.lucy/z", { probe: probeSaying("unknown", calls) });
+  assert.equal(result.rule, null);
+  assert.deepEqual(calls, [`${ROOT}/a/.lucy`]);
+});
+
 // Quoted text, heredocs, comments.
 cases("quoted", null, [
   "echo git push -f origin main",
@@ -423,6 +446,21 @@ cases("not detected", null, [
   "git add -A",
   "git commit -a -m x",
   "git worktree remove ../sibling",
+  "git clean --f",
+  "git clean --fo -d",
+  "git clean --forc",
+  "git worktree remove --f ../x",
+  "git worktree remove --fo ../x",
+  "git worktree remove --forc ../x",
+  "! git reset --hard",
+  "git push --force origin @",
+  "echo $((1<<2))\ngit reset --hard",
+  "del /s /q ..\\x",
+  "npx del-cli ../x",
+  "trash ../x",
+  "robocopy empty ../x /mir",
+  "rm .git/hooks/pre-commit",
+  "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=x git commit -m x",
 ]);
 cases("not detected ps", null, [
   "Remove-Item -Recurse '\\\\?\\D:\\other'",
@@ -523,6 +561,8 @@ test("bounds: 1 MiB inputs classify within 2 s", () => {
     "a | ".repeat(MiB / 4),
     "((((".repeat(MiB / 4),
     `cat <<'EOF'\n${"rm -rf / 'x\n".repeat(MiB / 12)}`,
+    "cd a; ".repeat(MiB / 6),
+    "git -C a ".repeat(MiB / 9),
   ]) {
     const started = Date.now();
     const result = run(command);

@@ -14,7 +14,6 @@ import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const CODEX_SENTENCE = "Codex cannot ask from a hook, so Lucy blocks this here. Show the user the command and the safer form; if they want it, they run it themselves. Do not retry it in another form.";
-const ALWAYS = new Set(["stage-lucy", "no-verify"]);
 
 function failed(error) {
   const message = String((error && error.message) || error).slice(0, 200);
@@ -50,7 +49,9 @@ export function respond(payloadText, options) {
     );
     let match = result.rule ? result : null;
     if (host === "claude-code" && payload.permission_mode === "auto") {
-      match = (result.matches || [result]).find((m) => ALWAYS.has(m.rule)) || null;
+      // stage-lucy wins wherever it sits; otherwise any no-verify, even one beside a silent rule.
+      const pool = result.matches || [result];
+      match = pool.find((m) => m.rule === "stage-lucy") || pool.find((m) => m.rule === "no-verify") || null;
     }
     if (!match) return null;
     const deny = host === "codex" || match.rule === "stage-lucy";

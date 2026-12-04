@@ -221,7 +221,8 @@ Which?
 Carry out the choice, then remove the worktree. Only after the user picks
 option 3, run `git clean -f` or `git worktree remove --force`; Lucy's guard
 may ask again. Never delete the files one by one with `rm` to get around it.
-Where the guard blocks (Codex), give the user the command to run.
+Where nobody can answer the guard's prompt (dontAsk mode, headless runs),
+give the user the command to run.
 
 **Otherwise:** The host environment owns this workspace. Leave it in
 place. If your platform provides a workspace-exit tool, use it.
