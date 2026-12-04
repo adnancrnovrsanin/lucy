@@ -57,6 +57,31 @@ function assertHookContract(value, label) {
   assert.match(stopHandler.command,
     /\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/unlazy\/scripts\/stop-hook\.mjs/,
     `${label} Stop must use the plugin-root unlazy hook command`);
+
+  // The guard (ADR-0020): one shell-form handler, fail open, no `if` or `args` anywhere.
+  assert.equal(value.hooks.PreToolUse?.length, 1, `${label} must define one PreToolUse group`);
+  const [guard] = value.hooks.PreToolUse;
+  assert.equal(guard.matcher, "Bash|PowerShell");
+  assert.deepEqual(guard.hooks, [{
+    type: "command",
+    command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"',
+    timeout: 10,
+    onFailure: "continue",
+  }], `${label} PreToolUse must run the guard with timeout 10 and onFailure continue`);
+  for (const groups of Object.values(value.hooks)) {
+    for (const handler of groups.flatMap((group) => group.hooks)) {
+      assert.ok(!("if" in handler) && !("args" in handler), `${label} handlers must not carry if or args`);
+    }
+  }
+}
+
+// Probe 2 put the guard over Codex's 300 ms bound (ADR-0020), so the Codex
+// manifest names a hook file with SessionStart and Stop only.
+function assertCodexHooks(manifest, codexHooks, sharedHooks) {
+  assert.equal(manifest.hooks, "./hooks/codex-hooks.json");
+  assert.deepEqual(Object.keys(codexHooks.hooks).sort(), ["SessionStart", "Stop"]);
+  assert.deepEqual(codexHooks.hooks.SessionStart, sharedHooks.hooks.SessionStart);
+  assert.deepEqual(codexHooks.hooks.Stop, sharedHooks.hooks.Stop);
 }
 
 const plugin = readJson(resolve(root, ".codex-plugin/plugin.json"));
@@ -94,6 +119,7 @@ for (const skill of readdirSync(resolve(root, "skills"))) {
 }
 
 assertHookContract(hooks, "hooks/hooks.json");
+assertCodexHooks(plugin, readJson(resolve(root, "hooks/codex-hooks.json")), hooks);
 
 const installHome = mkdtempSync(join(tmpdir(), "lucy-codex-hook-test-"));
 try {
@@ -197,6 +223,33 @@ try {
     "validator must reject a SessionStart matcher without its handler");
 } finally {
   rmSync(hookFixture, { recursive: true, force: true });
+}
+
+// The validator rejects a guard handler with `if`, a Codex hook file that gains
+// the guard, and a Codex hook file whose Stop group drifts from hooks/hooks.json.
+for (const [file, edit, message] of [
+  ["hooks/hooks.json", (value) => { value.hooks.PreToolUse[0].hooks[0].if = "Bash(git *)"; },
+    "validator must reject an if filter on the guard"],
+  ["hooks/codex-hooks.json", (value) => { value.hooks.PreToolUse = hooks.hooks.PreToolUse; },
+    "validator must keep the guard out of Codex"],
+  ["hooks/codex-hooks.json", (value) => { value.hooks.Stop[0].hooks[0].command = "node other.mjs"; },
+    "validator must keep the Codex SessionStart and Stop groups equal to hooks/hooks.json"],
+]) {
+  const fixture = mkdtempSync(join(tmpdir(), "lucy-codex-guard-contract-test-"));
+  try {
+    for (const path of [".agents", ".codex-plugin", "hooks", "skills"]) {
+      cpSync(resolve(root, path), resolve(fixture, path), { recursive: true });
+    }
+    mkdirSync(resolve(fixture, "scripts"), { recursive: true });
+    copyFileSync(resolve(root, "scripts/validate-codex-plugin.mjs"), resolve(fixture, "scripts/validate-codex-plugin.mjs"));
+    const value = readJson(resolve(fixture, file));
+    edit(value);
+    writeFileSync(resolve(fixture, file), JSON.stringify(value, null, 2));
+    const result = spawnSync(process.execPath, [resolve(fixture, "scripts/validate-codex-plugin.mjs")], { encoding: "utf8" });
+    assert.notEqual(result.status, 0, message);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 }
 
 const execute = readFileSync(resolve(root, "skills/execute/SKILL.md"), "utf8");

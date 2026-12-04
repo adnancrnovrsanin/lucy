@@ -1,0 +1,256 @@
+// The guard's reader (ADR-0020). readCommands(text, dialect) splits a shell
+// command into its depth-0 simple commands, each { words, assigns }. A word
+// carries its value after quote removal and whether it is literal (no expansion,
+// no unquoted glob character); assigns are the leading NAME=value words (sh).
+// Quotes, groups, substitutions, compound commands, script blocks, here-strings,
+// and heredoc bodies are opaque spans: skipped to their closer and never read as
+// commands. On unbalanced input sh keeps the commands of the complete lines
+// before the line where the unclosed span opened, and PowerShell reads nothing,
+// as each shell runs it. Iterative and linear. Pure, zero dependencies, Node 16+.
+
+const OPENERS = { if: "fi", for: "done", while: "done", until: "done", select: "done", case: "esac" };
+const KEYWORD = /(if|for|while|until|select|case|fi|done|esac|then|do|else|elif)(?=[\s;&|()<>]|$)/y;
+const COMMAND_FOLLOWS = new Set(["if", "while", "until", "then", "do", "else", "elif"]);
+const SPACE = " \t\r\f\v";
+const DELIM = " \t\r\n;&|()<>";
+const PS_SQ = "'‘’‚‛";
+const PS_DQ = "\"“”„";
+
+export function readCommands(text, dialect) {
+  const ps = dialect === "powershell";
+  const esc = ps ? "`" : "\\";
+  const sq = ps ? PS_SQ : "'";
+  const dq = ps ? PS_DQ : '"';
+  const n = text.length;
+  const commands = [];
+  let words = [], assigns = [], heredocs = [];
+  let word = null, redirect = false, cont = false, safe = 0, i = 0;
+
+  const begin = () => {
+    if (!word) word = { value: "", literal: true, quoted: false, assign: false };
+    cont = false;
+  };
+  const endWord = () => {
+    if (!word) return;
+    if (redirect) redirect = false;
+    else if (!ps && !words.length && word.assign) assigns.push(word.value);
+    else words.push({ value: word.value, literal: word.literal });
+    word = null;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length) commands.push({ words, assigns });
+    (words = []), (assigns = []), (redirect = false);
+  };
+  const finish = (unbalanced) => {
+    if (unbalanced) return { commands: ps ? [] : commands.slice(0, safe), unbalanced };
+    endCommand();
+    return { commands, unbalanced };
+  };
+  const toLineEnd = () => {
+    const e = text.indexOf("\n", i);
+    i = e < 0 ? n : e;
+  };
+
+  // After "<<" or "<<-": read the delimiter word and queue its body.
+  function heredoc() {
+    const strip = text[i] === "-";
+    if (strip) i++;
+    while (i < n && SPACE.includes(text[i])) i++;
+    let tag = "";
+    while (i < n && !DELIM.includes(text[i])) {
+      const c = text[i];
+      const j = c === "'" || c === '"' ? text.indexOf(c, i + 1) : -2;
+      if (j === -2) (tag += c === "\\" ? text[i + 1] || "" : c), (i += c === "\\" ? 2 : 1);
+      else (tag += text.slice(i + 1, j < 0 ? n : j)), (i = j < 0 ? n : j + 1);
+    }
+    heredocs.push({ tag, strip });
+  }
+
+  // Just after a newline: skip every queued heredoc body. An unterminated body
+  // runs to the end of the text, as bash runs it.
+  function bodies() {
+    for (const { tag, strip } of heredocs) {
+      while (i < n) {
+        const e = text.indexOf("\n", i) < 0 ? n : text.indexOf("\n", i);
+        const line = text.slice(i, e).replace(/\r$/, "").replace(strip ? /^\t+/ : /^(?!)/, "");
+        i = Math.min(e + 1, n);
+        if (line === tag) break;
+      }
+    }
+    heredocs = [];
+  }
+
+  // PowerShell block comments and here-strings: 1 skipped, 0 none here, -1 unclosed.
+  function atomic() {
+    const c = text[i];
+    const d = text[i + 1];
+    let close;
+    if (c === "<" && d === "#") close = /#>/g;
+    else if (c === "@" && d && (sq + dq).includes(d) && /^[ \t]*\r?\n/.test(text.slice(i + 2, i + 64))) {
+      close = new RegExp(`\\n[${sq.includes(d) ? sq : dq}]@`, "g");
+    } else return 0;
+    close.lastIndex = i + 2;
+    if (!close.exec(text)) return -1;
+    i = close.lastIndex;
+    return 1;
+  }
+
+  // At i, the opener of an opaque span? Advance past it and return its closer.
+  function opener(braceOpens) {
+    const c = text[i];
+    const d = text[i + 1];
+    let frame = null, len = 1;
+    if (sq.includes(c)) frame = "sq";
+    else if (dq.includes(c)) frame = "dq";
+    else if (!ps && c === "$" && (d === "'" || d === '"')) (frame = d === "'" ? "ansi" : "dq"), (len = 2);
+    else if (d === "(" && (c === "$" || (ps ? c === "@" : c === "<" || c === ">"))) (frame = ")"), (len = 2);
+    else if (d === "{" && (c === "$" || (ps && c === "@"))) (frame = "}"), (len = 2);
+    else if (c === "(") frame = ")";
+    else if (c === "{" && braceOpens) frame = "}";
+    else if (!ps && c === "`") frame = "bt";
+    if (frame) i += len;
+    return frame;
+  }
+
+  // Skips to the end of the span whose closer is on the stack. False at the end of the text.
+  function skip(stack) {
+    let atCmd = true, delim = true;
+    while (stack.length) {
+      if (i >= n) return false;
+      const top = stack[stack.length - 1];
+      const c = text[i];
+      const d = text[i + 1];
+      if (top === "sq") {
+        if (sq.includes(c)) ps && d && sq.includes(d) ? i++ : stack.pop();
+        i++;
+      } else if (top === "ansi" || top === "bt") {
+        if (c === "\\") i++;
+        else if (c === (top === "bt" ? "`" : "'")) stack.pop();
+        i++;
+      } else if (top === "dq") {
+        if (c === esc) i++;
+        else if (dq.includes(c)) ps && d && dq.includes(d) ? i++ : stack.pop();
+        else if (c === "$" && (d === "(" || (!ps && d === "{"))) stack.push(d === "(" ? ")" : "}"), i++;
+        else if (!ps && c === "`") stack.push("bt");
+        i++;
+      } else if (c === "\n") {
+        i++;
+        if (heredocs.length) bodies();
+        atCmd = delim = true;
+      } else if (SPACE.includes(c)) (i++), (delim = true);
+      else if (c === esc) (i += 2), (delim = atCmd = false);
+      else if (c === "#" && delim) toLineEnd();
+      else {
+        const a = ps ? atomic() : 0;
+        if (a < 0) return false;
+        if (a > 0) continue;
+        if (!ps && c === "<" && d === "<" && text[i + 2] !== "<") {
+          i += 2;
+          heredoc();
+          continue;
+        }
+        const frame = opener(true);
+        if (frame) {
+          stack.push(frame);
+          atCmd = delim = true;
+          continue;
+        }
+        if (c === ")" || c === "}" || ";&|".includes(c)) {
+          if (c === top) stack.pop();
+          i++;
+          atCmd = delim = true;
+          continue;
+        }
+        KEYWORD.lastIndex = i;
+        const m = !ps && delim ? KEYWORD.exec(text) : null;
+        if (m && atCmd && OPENERS[m[1]]) stack.push(OPENERS[m[1]]);
+        else if (m && atCmd && m[1] === top) stack.pop();
+        atCmd = !!m && COMMAND_FOLLOWS.has(m[1]);
+        i += m ? m[1].length : 1;
+        delim = false;
+      }
+    }
+    return true;
+  }
+
+  // Adds the text of a closed span to the current word.
+  function piece(start, frame) {
+    const inner = text.slice(start + (frame === "ansi" || text[start] === "$" ? 2 : 1), i - 1);
+    if (frame === "sq") word.value += ps ? inner.replace(/(['‘-‛])['‘-‛]/g, "$1") : inner;
+    else if (frame === "ansi") word.value += inner.replace(/\\([\s\S])/g, "$1");
+    else if (frame === "dq") {
+      if (/[$`]/.test(inner)) word.literal = false;
+      word.value += ps ? inner.replace(/`([\s\S])/g, "$1") : inner.replace(/\\([$`"\\\n])/g, "$1");
+    } else return (word.value += text.slice(start, i)), (word.literal = false);
+    word.quoted = true;
+  }
+
+  while (i < n) {
+    const c = text[i];
+    const d = text[i + 1];
+    if (c === "\n") {
+      endWord();
+      i++;
+      if (heredocs.length) bodies();
+      if (!cont) endCommand(), (safe = commands.length);
+    } else if (SPACE.includes(c)) endWord(), i++;
+    else if (c === esc && (d === "\n" || (d === "\r" && text[i + 2] === "\n"))) {
+      if (ps) endWord();
+      i += d === "\n" ? 2 : 3;
+    } else if (c === esc) begin(), (word.value += d || ""), (i += 2);
+    else if (c === "#" && !word) toLineEnd();
+    else if (ps && c === "<" && d === "#") {
+      endWord();
+      if (atomic() < 0) return finish(true);
+    } else if (c === ";" || c === "|" || (c === "&" && d === "&")) {
+      endCommand();
+      cont = c !== ";";
+      i += (c === "|" && (d === "|" || (!ps && d === "&"))) || c === "&" ? 2 : 1;
+    } else if (c === "&" && !ps && d === ">") {
+      endWord();
+      redirect = true;
+      i += text[i + 2] === ">" ? 3 : 2;
+    } else if (c === "&") {
+      if (!ps || word || words.length) endCommand(), (cont = false);
+      i++;
+    } else if (!ps && c === "<" && d === "<" && text[i + 2] !== "<") {
+      endWord();
+      i += 2;
+      heredoc();
+    } else if ((c === "<" || c === ">") && (ps || d !== "(")) {
+      if (word && !word.quoted && /^(\d+|\*)$/.test(word.value)) word = null;
+      else endWord();
+      i++;
+      for (let k = 0; k < 2 && i < n && "<>&|".includes(text[i]); k++) i++;
+      redirect = true;
+    } else if (ps && c === ",") endWord(), i++;
+    else {
+      const start = i;
+      let frame = null;
+      if (!ps && !word && !words.length) {
+        KEYWORD.lastIndex = i;
+        const m = KEYWORD.exec(text);
+        if (m && OPENERS[m[1]]) (frame = OPENERS[m[1]]), (i += m[1].length);
+      }
+      const here = ps && c === "@" ? atomic() : 0;
+      if (here < 0) return finish(true);
+      begin();
+      if (here > 0) {
+        (word.value += text.slice(start, i)), (word.literal = false);
+        continue;
+      }
+      if (!frame) frame = opener(ps || (word.value === "" && (d === undefined || " \t\r\n".includes(d))));
+      if (frame) {
+        if (!skip([frame])) return finish(true);
+        piece(start, frame);
+        continue;
+      }
+      if ("*?[{$".includes(c) || (c === "~" && !word.value)) word.literal = false;
+      if (!ps && c === "=" && !word.quoted && /^[A-Za-z_]\w*$/.test(word.value)) word.assign = true;
+      word.value += c;
+      i++;
+    }
+  }
+  return finish(false);
+}

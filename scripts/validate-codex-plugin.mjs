@@ -36,6 +36,8 @@ function validatePlugin(plugin) {
   expectEqual(plugin.name, "lucy", ".codex-plugin/plugin.json name");
   expectEqual(plugin.version, "0.6.0", ".codex-plugin/plugin.json version");
   expectEqual(plugin.skills, "./skills/", ".codex-plugin/plugin.json skills");
+  // Probe 2 put the guard over Codex's 300 ms bound, so Codex reads a hook file without it (ADR-0020).
+  expectEqual(plugin.hooks, "./hooks/codex-hooks.json", ".codex-plugin/plugin.json hooks");
 }
 
 function validateMarketplace(marketplace) {
@@ -156,6 +158,55 @@ function validateHooks() {
   }
   if (!/\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/unlazy\/scripts\/stop-hook\.mjs/.test(stopHandler.command || "")) {
     fail("hooks/hooks.json Stop must use the plugin-root unlazy hook command");
+  }
+
+  validateGuard(hooks);
+  validateCodexHooks(hooks);
+}
+
+// The guard (ADR-0020): one PreToolUse group running hooks/guard.mjs in shell
+// form, fail open, and no `if` or `args` on any handler (Codex would drop args
+// and run bare node; `if` would make the shared file mean different things).
+function validateGuard(hooks) {
+  const groups = hooks.hooks?.PreToolUse;
+  if (!Array.isArray(groups) || groups.length !== 1) {
+    fail("hooks/hooks.json must define exactly one PreToolUse group");
+  }
+  const [group] = groups;
+  expectEqual(group.matcher, "Bash|PowerShell", "hooks/hooks.json PreToolUse matcher");
+  if (!Array.isArray(group.hooks) || group.hooks.length !== 1) {
+    fail("hooks/hooks.json PreToolUse must have one handler");
+  }
+  const [handler] = group.hooks;
+  expectEqual(handler.type, "command", "hooks/hooks.json PreToolUse handler type");
+  expectEqual(handler.command, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"', "hooks/hooks.json PreToolUse command");
+  expectEqual(handler.timeout, 10, "hooks/hooks.json PreToolUse timeout");
+  expectEqual(handler.onFailure, "continue", "hooks/hooks.json PreToolUse onFailure");
+  if (handler.async !== undefined && handler.async !== false) {
+    fail("hooks/hooks.json PreToolUse must run synchronously");
+  }
+  const extra = Object.keys(handler).filter((key) => !["type", "command", "timeout", "onFailure", "async"].includes(key));
+  if (extra.length) {
+    fail(`hooks/hooks.json PreToolUse handler must not carry ${extra.join(", ")}`);
+  }
+  for (const [event, eventGroups] of Object.entries(hooks.hooks)) {
+    for (const each of eventGroups) {
+      if ((each.hooks || []).some((h) => "if" in h || "args" in h)) {
+        fail(`hooks/hooks.json ${event} handlers must not carry if or args`);
+      }
+    }
+  }
+}
+
+// Codex reads hooks/codex-hooks.json: the same SessionStart and Stop groups, no guard.
+function validateCodexHooks(hooks) {
+  const codex = readJson("hooks/codex-hooks.json");
+  const events = Object.keys(codex.hooks || {}).sort().join(",");
+  expectEqual(events, "SessionStart,Stop", "hooks/codex-hooks.json events");
+  for (const event of ["SessionStart", "Stop"]) {
+    if (JSON.stringify(codex.hooks[event]) !== JSON.stringify(hooks.hooks[event])) {
+      fail(`hooks/codex-hooks.json ${event} must equal the group in hooks/hooks.json`);
+    }
   }
 }
 

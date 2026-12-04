@@ -76,6 +76,32 @@ function hookSmoke(root) {
   if (stop.status !== 0 || stop.stdout.trim() !== "") {
     return { status: "fail", output: `stop-hook should print nothing here:\n${stop.stdout}${stop.stderr}` };
   }
+  return guardSmoke(root);
+}
+
+// The guard (ADR-0020). A force push has no temp exemption, so these hold
+// wherever the checkout lives.
+function guardSmoke(root) {
+  const claude = (command) => ({ cwd: root, permission_mode: "default", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
+  const codex = { ...claude("git push --force origin main"), turn_id: "t1", model: "m", permission_mode: "bypassPermissions" };
+  const env = { ...process.env };
+  delete env.PLUGIN_ROOT;
+  for (const [payload, expected] of [
+    [claude("git push --force origin main"), "ask"],
+    [claude("git status"), ""],
+    [codex, "deny"],
+  ]) {
+    const run = spawnSync(process.execPath, ["hooks/guard.mjs"], { cwd: root, input: JSON.stringify(payload), encoding: "utf8", env });
+    let decision = run.stdout.trim();
+    try {
+      if (decision) decision = JSON.parse(decision).hookSpecificOutput.permissionDecision;
+    } catch {
+      // Left as printed; the comparison below reports it.
+    }
+    if (run.status !== 0 || decision !== expected) {
+      return { status: "fail", output: `guard should print ${expected || "nothing"} for ${payload.tool_input.command}:\n${run.stdout}${run.stderr}` };
+    }
+  }
   return { status: "pass", output: "" };
 }
 

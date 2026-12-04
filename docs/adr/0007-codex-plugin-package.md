@@ -1,7 +1,7 @@
 # 0007: Native Codex package shares Lucy's skill tree
 
 Date: 2026-09-04
-Status: accepted
+Status: accepted; amended by ADR-0020 (guard hook)
 
 ## Context
 
@@ -27,3 +27,4 @@ The generic plugin-creator validator rejects Lucy's intentional Claude `disable-
 - The two marketplaces have distinct names. Codex installs use `lucy@lucy-codex`; Claude Code installs use `lucy@lucy`.
 - Codex hook execution remains gated by user trust. Documentation must not imply that installing or updating Lucy trusts hooks automatically.
 - Changes to the Codex manifest or marketplace require the repository validator. A generic plugin-creator validation failure for the shared Claude frontmatter does not make the Codex package invalid.
+- Since ADR-0020 the Codex manifest names `./hooks/codex-hooks.json`, which holds the SessionStart and Stop groups of hooks/hooks.json and no PreToolUse group, so Codex never loads the guard. Codex hashes the whole installed bundle before every hook run; probe 2 measured about 1.3 s per guarded call (354 ms hook run plus 973 ms bundle hash, medians), over the 300 ms bound. The validator keeps the two files' SessionStart and Stop groups equal. The new hook file changes the trust keys, so SessionStart and Stop need trust again after reinstall.

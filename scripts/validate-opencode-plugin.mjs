@@ -128,6 +128,36 @@ function validateConstitutionSource(module) {
   }
 }
 
+// The guard (ADR-0020): an evaluate hook that asks on a guarded shell command
+// and leaves a safe one alone. The project directory is a path outside temp
+// that need not exist, so the temp exemption cannot apply wherever this runs.
+async function validateGuardHook(plugin) {
+  const registered = {};
+  const project = process.platform === "win32" ? "C:\\lucy-guard-validate" : "/lucy-guard-validate";
+  await plugin.setup({
+    location: { directory: project, project: { directory: project } },
+    session: { hook: async (name, callback) => { registered[`session:${name}`] = callback; } },
+    permission: { hook: async (name, callback) => { registered[`permission:${name}`] = callback; } },
+  });
+
+  const evaluate = registered["permission:evaluate"];
+  if (typeof evaluate !== "function") {
+    fail("Lucy's OpenCode plugin must register a permission evaluate hook");
+  }
+
+  const reset = { action: "shell", resources: ["git reset --hard"], effect: "allow" };
+  await evaluate(reset);
+  expectEqual(reset.effect, "ask", "Lucy's guard effect for git reset --hard");
+  if (!/^Lucy guard \(reset-hard\): .+ Safer: /.test(reset.message || "")) {
+    fail("Lucy's guard must give its reason and the safer form");
+  }
+
+  const status = { action: "shell", resources: ["git status"], effect: "allow" };
+  await evaluate(status);
+  expectEqual(status.effect, "allow", "Lucy's guard effect for git status");
+  expectEqual(status.message, undefined, "Lucy's guard message for git status");
+}
+
 function validateDocumentation() {
   const readme = readFileSync(resolve(root, "README.md"), "utf8");
 
@@ -141,6 +171,7 @@ try {
   const { plugin, module } = await loadPlugin();
   await validateConstitutionHook(plugin);
   validateConstitutionSource(module);
+  await validateGuardHook(plugin);
   validateDocumentation();
   console.log("OpenCode plugin package is valid.");
 } catch (error) {

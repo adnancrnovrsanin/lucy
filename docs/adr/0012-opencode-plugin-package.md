@@ -1,7 +1,7 @@
 # 0012: OpenCode loads Lucy as a local plugin directory plus a skills source
 
 Date: 2026-11-30
-Status: accepted; amended by ADR-0015 (shared constitution loader and the state block)
+Status: accepted; amended by ADR-0015 (shared constitution loader and the state block) and ADR-0020 (guard hook)
 
 ## Context
 
@@ -15,6 +15,7 @@ Two shapes were considered: point OpenCode's `instructions` at `skills/using-luc
 - `setup` registers one `context` hook. It strips the frontmatter from `skills/using-lucy/SKILL.md`, wraps the body in the same `<LUCY>` block the Claude Code hook prints, and adds it as one system part when no `<LUCY>` part is present yet. It rereads the file when its modification time changes.
 - Skills reach OpenCode through the global `skills` array, not through the plugin. OpenCode's own discovery, precedence, and file watching stay in charge.
 - The unlazy Stop hook is not ported, because OpenCode V2 has no hook at the end of a session.
+- The plugin also registers Lucy's guard (ADR-0020) through `ctx.permission.hook("evaluate")`: on action `shell` it sets effect `ask`, or `deny` for staging `.lucy/`. It sits in its own try/catch after the context hook and fails open, and the project directory stands in for the command directory because the event carries no cwd.
 - `scripts/validate-opencode-plugin.mjs` holds the package's invariants, and `tests/opencode-plugin.test.mjs` proves the validator rejects a constitution that is not wrapped and one that keeps its frontmatter. The package version stays equal to the Claude Code and Codex manifests.
 
 ## Consequences
@@ -23,3 +24,4 @@ Two shapes were considered: point OpenCode's `instructions` at `skills/using-luc
 - The constitution reaches every OpenCode request, so a session keeps the gates across a context reload, and it costs its tokens on each request rather than once per session.
 - OpenCode sessions are not held open by an unmet gate ledger. The ledger and the checks in verify carry the gate there.
 - Three manifests now carry one version, and the validator fails when they drift.
+- The guard's decision matches Claude Code's, but its display does not: the terminal shows the command without the reason, `--auto` approves every ask, and a `cd` that OpenCode folds into its own directory handling never reaches the guard. The temp exemption sees only absolute targets.

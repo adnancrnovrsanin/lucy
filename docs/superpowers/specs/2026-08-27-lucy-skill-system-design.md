@@ -279,7 +279,7 @@ A side recommendation for this machine, outside Lucy: set rarely triggered third
 - The superpowers visual companion (dropped).
 - Automatic mode detection through a UserPromptSubmit hook.
 - Multi-harness adapters for Codex and OpenCode. superpowers' shims and porting guide are the reference when those tracks start.
-- git-guardrails as a Lucy hook (later).
+- git-guardrails as a Lucy hook (later). (2026-12-04: done as the guard hook, ADR-0020.)
 - Per-project Lucy configuration (where a project keeps its docs, which issue tracker it uses). `.lucy/` is its natural home when the need appears.
 - Matt's in-progress bucket (retro, setup-ts-deep-modules): watch.
 

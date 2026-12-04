@@ -1,7 +1,7 @@
 # 0015: Hooks are Node scripts, fail open, and report open work at session start
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted; amended by ADR-0020 (guard hook)
 
 ## Context
 
@@ -19,6 +19,9 @@ The 2026 harness research (Anthropic's long-running agent harness, the SessionSt
   | Claude Code, Codex | SessionStart (startup, resume, clear, compact) | hooks/session-start.mjs | fail open |
   | Claude Code, Codex | Stop | skills/unlazy/scripts/stop-hook.mjs | fail open; blocks only on unmet gates |
   | OpenCode | session context | .opencode-plugin/index.js | fail open |
+  | Claude Code | PreToolUse (Bash, PowerShell; Monitor commands arrive as Bash) | hooks/guard.mjs | fail open; a systemMessage names the failure |
+  | Codex (not shipped: probe 2 measured about 1.3 s per guarded call, ADR-0020) | PreToolUse (Bash) | hooks/guard.mjs | fail open; a systemMessage names the failure; denies where Claude Code asks |
+  | OpenCode | permission evaluate (action shell) | .opencode-plugin/index.js with hooks/lib/guard.mjs | fail open (catches its own errors; one line in the server log) |
 
   A new hook adds a row here.
 - session-start.mjs prints the constitution and, when there is open work, a `<LUCY-STATE>` block for the session's cwd. A missing constitution is reported in additionalContext and in systemMessage, so the user sees it too.
@@ -33,3 +36,4 @@ The 2026 harness research (Anthropic's long-running agent harness, the SessionSt
 - Changing a hook command changes its hash, so Codex asks to trust Lucy's hooks again through /hooks.
 - OpenCode builds the state block on every model request. It is a handful of small file reads; a session sees new gate results without a restart.
 - The dev machine's settings point at the hook through scripts/install-dev-hooks.mjs, which must be re-run after a hook path changes (AGENTS.md).
+- The guard (ADR-0020) runs on every shell call: about 117 ms median per call on Claude Code in shell form through Git Bash, in process on OpenCode, and not at all on Codex. With both Claude Code installs it runs twice in parallel, for about one hook's wall time, with the same answer.

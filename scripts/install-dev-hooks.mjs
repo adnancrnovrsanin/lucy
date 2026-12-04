@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Install or remove Lucy's two hooks in $HOME/.claude/settings.json for the
+// Install or remove Lucy's three hooks in $HOME/.claude/settings.json for the
 // dev machine, where Lucy runs from symlinks rather than as an installed
 // plugin. Adapted from Leonxlnx/unlazy scripts/install-hooks.mjs at commit
 // 473d4b80421c36d733042434cd4b938f81a19ef1 (MIT; notice in
@@ -9,7 +9,9 @@
 //
 // SessionStart (startup|resume|clear|compact): <this node> <repo>/hooks/session-start.mjs
 // Stop: <this node> $HOME/.claude/skills/unlazy/scripts/stop-hook.mjs
-// Both commands end with " --lucy-hook-v1"; that marker is how Lucy's groups
+// PreToolUse (Bash|PowerShell): <this node> <repo>/hooks/guard.mjs --host=claude-code,
+//   timeout 10, onFailure continue (ADR-0020)
+// Every command ends with " --lucy-hook-v1"; that marker is how Lucy's groups
 // are recognised on later runs and on uninstall. Other hooks are preserved.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -40,6 +42,15 @@ const entries = {
     hooks: [{
       type: "command",
       command: quote(process.execPath) + " " + quote(join(HOME, ".claude", "skills", "unlazy", "scripts", "stop-hook.mjs")) + " " + MARKER,
+    }],
+  },
+  PreToolUse: {
+    matcher: "Bash|PowerShell",
+    hooks: [{
+      type: "command",
+      command: quote(process.execPath) + " " + quote(join(REPO, "hooks", "guard.mjs")) + " --host=claude-code " + MARKER,
+      timeout: 10,
+      onFailure: "continue",
     }],
   },
 };

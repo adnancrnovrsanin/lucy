@@ -12,10 +12,11 @@ Lucy replaces the superpowers plugin. Its skills are merged from superpowers 6.3
 - inspect holds reviewers that judge an implementation against quality factors for forms, data tables, and details pages, on the current diff by default or a named scope such as all forms, all tables, or all details pages. Its scan, skills/inspect/scripts/scan.mjs, exits non-zero on error findings, and every finding names the craft section that fixes it.
 - The remaining user-invoked skills are brainstorm, plan, execute, promote, handoff, wizard, idea, explore, teach, and lucy.
 - Flows write under .lucy/ in the project (specs, plans, runs, notes, handoffs, ideas, gates, inspections). Only promote moves anything into the project's own files. unlazy's Stop hook keeps a session from ending while gates are unmet.
+- A PreToolUse guard asks before force pushes to main or master, `git reset --hard`, forced `git clean`, `git worktree remove --force`, `--no-verify`, and recursive deletes of a root, a home directory, a `.git` directory, or a `..` path, and refuses to stage `.lucy/`. It is a belt, not a sandbox: it reads only literal spellings, and ADR-0020 lists what it does not see.
 
 ## Claude Code development machine
 
-Clone, link every shipped and draft skill into ~/.claude/skills as symlinks, and wire the two hooks into ~/.claude/settings.json:
+Clone, link every shipped and draft skill into ~/.claude/skills as symlinks, and wire the three hooks into ~/.claude/settings.json:
 
 ```bash
 scripts/link-skills.sh
@@ -31,7 +32,7 @@ A git pull keeps skills current. New skills start in drafts/ (linked locally, no
 /plugin install lucy@lucy
 ```
 
-Skills arrive namespaced, for example /lucy:brainstorm, and the hooks come with the plugin. Lucy's hooks (SessionStart and Stop) and the unlazy checker need Node 16 or newer; without Node no constitution loads.
+Skills arrive namespaced, for example /lucy:brainstorm, and the hooks come with the plugin. Lucy's hooks (SessionStart, Stop, and the PreToolUse guard) and the unlazy checker need Node 16 or newer; without Node no constitution loads.
 
 ## Codex installation
 
@@ -59,6 +60,8 @@ codex plugin add lucy@lucy-codex
 
 For a local checkout, rerun the remove and add commands after changing the plugin. Open `/hooks`, inspect Lucy's hook commands, and explicitly trust them only when they point to the expected files. Installing Lucy does not trust hooks automatically.
 
+Codex has no guard. It hashes the whole plugin bundle before every hook run, which put the guard at about 1.3 s per shell call, so the Codex manifest names hooks/codex-hooks.json, which holds only SessionStart and Stop (ADR-0020). After a reinstall that changes the hooks, trust them again in `/hooks`.
+
 Invoke a Lucy skill in Codex with its plugin-qualified selector, for example `$lucy:brainstorm`.
 
 ## OpenCode installation
@@ -78,15 +81,17 @@ Invoke a skill by its ID, for example `@brainstorm`, or ask the agent to load on
 
 The unlazy Stop hook has no OpenCode equivalent. OpenCode V2 has no hook at the end of a session, so a session there is not held back by an unmet gate ledger; the ledger and the checks in verify are what enforce the gates.
 
+The plugin also runs Lucy's guard on shell commands through OpenCode's permission hook: it asks before the commands listed above and refuses to stage `.lucy/`. The terminal shows the command but not the guard's reason, and `--auto` approves its asks.
+
 ## Layout
 
 - AGENTS.md: the rules for working in this repo, for any agent. .claude/CLAUDE.md only imports it.
 - LICENSE and NOTICE: Lucy is Apache-2.0; vendored or adapted skills keep the licence in their own LICENSE file.
 - .claude-plugin/: Claude Code plugin and marketplace manifests
 - .codex-plugin/: Codex plugin manifest
-- .opencode-plugin/: OpenCode plugin package, which injects the constitution
+- .opencode-plugin/: OpenCode plugin package, which injects the constitution and runs the guard
 - .agents/plugins/marketplace.json: Codex marketplace manifest
-- hooks/: hooks.json, session-start.mjs (constitution plus the <LUCY-STATE> block), lib/ (shared with .opencode-plugin)
+- hooks/: hooks.json, codex-hooks.json (Codex, without the guard), session-start.mjs (constitution plus the <LUCY-STATE> block), guard.mjs (the PreToolUse guard), lib/ (shared with .opencode-plugin)
 - skills/: shipped skills, flat, one directory each with SKILL.md, agents/openai.yaml, PROVENANCE.md, and LICENSE where vendored
 - drafts/: work in progress, never shipped
 - deprecated/: retired, neither linked nor shipped
