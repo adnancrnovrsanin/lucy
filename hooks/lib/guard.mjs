@@ -21,6 +21,7 @@ const SAFER = {
   "stage-lucy": "Stage the other paths only; to keep a .lucy/ file in the repository, the user runs promote, which moves it into the project.",
 };
 const CD = new Set(["cd", "chdir", "pushd", "set-location", "sl", "push-location"]), POPD = new Set(["popd", "pop-location"]);
+const LIST = new Set(["start", ";", "\n", "&"]);
 const PS_DELETE = new Set(["remove-item", "rm", "ri", "del", "erase", "rd", "rmdir"]);
 const NO_VERIFY = new Set(["commit", "push", "merge", "rebase", "am", "pull"]);
 // Options whose value is the next word: git's global ones, push's, and commit's long ones.
@@ -43,13 +44,22 @@ export function classify(input, probe) {
   const text = String(input.command ?? "");
   const vars = createVars(input.dialect, text.length);
   e.resolve = vars.resolve;
-  for (const cmd of readCommands(text, input.dialect).commands) {
+  const commands = readCommands(text, input.dialect).commands;
+  // A cd is taken to succeed. A list sent to "&" keeps its cd steps to itself; after
+  // "||" a cd in the list may have failed, so the directory is unknown until the list ends.
+  let listDir = dir, okDir = null;
+  const unknown = (to) => ({ abs: null, text: to.text === dir.text ? to.text : `${dir.text} or ${to.text}` });
+  for (const [k, cmd] of commands.entries()) {
     vars.enter(cmd);
+    if (LIST.has(cmd.conn)) (dir = cmd.conn === "&" ? listDir : okDir || dir), (listDir = dir), (okDir = null);
+    else if (cmd.conn === "||" && dir !== listDir && !okDir) (okDir = dir), (dir = unknown(listDir));
     const [head, ...args] = cmd.words;
     const name = head && head.literal ? head.value.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, "") : "";
-    if (CD.has(name)) dir = changeDir(args, dir, e);
-    else if (POPD.has(name)) dir = { abs: null, text: "the directory popd returns to" };
-    else {
+    if (CD.has(name) || POPD.has(name)) {
+      const to = CD.has(name) ? changeDir(args, dir, e) : { abs: null, text: "the directory popd returns to" };
+      // An sh pipeline element runs in a subshell; one after "|" or "||" may not run here at all.
+      if (!e.sh || !commands[k + 1] || commands[k + 1].conn !== "|") dir = cmd.conn === "|" || cmd.conn === "||" ? unknown(to) : to;
+    } else {
       const found = name === "git" ? git(args, cmd.assigns, dir, e) : [deletion(name, args, dir, e)];
       matches.push(...found.filter(Boolean));
     }

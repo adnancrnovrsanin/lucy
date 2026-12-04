@@ -10,6 +10,8 @@
 // the text. Linear: a value stops at 4 KiB, and all resolved text at 64 KiB plus
 // eight times the command's length. Pure, zero dependencies, Node 16+.
 
+import { readCommands } from "./shell-words.mjs";
+
 const MAX = 4096;
 const LIST_START = new Set(["start", ";", "\n", "&"]);
 // Names the shell sets itself, or that change how later words split.
@@ -17,21 +19,33 @@ const SH_KEEP = /^(IFS|PWD|OLDPWD|CDPATH|RANDOM|SRANDOM|SECONDS|LINENO|BASHPID|P
 const PS_KEEP = /^(_|psitem|pwd|args|input|this|matches|lastexitcode|true|false|null|home|error|foreach|switch|myinvocation|psboundparameters|executioncontext|host|pid|psscriptroot|pscommandpath|stacktrace|sender|eventargs|event|ofs)$/i;
 // Commands that can set or unset a variable here (clear every name), and those that
 // can also define a function, alias, trap, or attribute, or run unseen code (stop).
-const SH_CLEAR = new Set(["read", "unset", "export", "mapfile", "readarray", "getopts", "let", "set", "shift", "wait", "[["]);
-const SH_STOP = new Set(["eval", "source", ".", "declare", "typeset", "local", "readonly", "alias", "trap", "builtin", "command", "exec", "enable", "coproc", "!", "time", "fc"]);
+// zsh's own setters and precommand modifiers count too, since OpenCode may run zsh.
+const SH_CLEAR = new Set(["read", "unset", "export", "getopts", "let", "set", "shift", "wait", "[[", "vared", "zparseopts", "getln", "zstyle", "zformat", "strftime", "zregexparse"]);
+const SH_STOP = new Set(["eval", "source", ".", "declare", "typeset", "local", "readonly", "alias", "trap", "builtin", "command", "exec", "enable", "coproc", "!", "time", "fc",
+  "mapfile", "readarray", "jobs", "integer", "float", "private", "noglob", "nocorrect", "repeat", "autoload", "zmodload", "emulate", "disable", "functions", "zle", "sched"]);
 const SPECIAL = new Set([":", "break", "continue", "exit", "export", "return", "set", "shift", "times", "unset"]);
 const PS_STOP = new Set(["set-variable", "new-variable", "remove-variable", "clear-variable", "sv", "nv", "rv", "clv", "set", "invoke-expression", "iex", ".", "import-module", "ipmo", "add-type", "set-alias", "new-alias", "sal", "nal", "invoke-command", "icm"]);
-const PS_OUTVAR = /^-(outvariable|ov|errorvariable|ev|warningvariable|wv|informationvariable|iv|pipelinevariable|pv)(:|$)/i;
+// Parameters that write a variable, under any prefix PowerShell accepts, and their aliases.
+const PS_VARIABLE = ["outvariable", "errorvariable", "warningvariable", "informationvariable", "pipelinevariable", "variable", "sessionvariable", "responseheadersvariable", "statuscodevariable", "bindingvariable"];
+const PS_VAR_ALIAS = new Set(["ov", "ev", "wv", "iv", "pv", "sv", "rhv"]);
+const psWritesVar = (v) => {
+  const p = /^-([a-z]+)(:|$)/i.exec(v);
+  const name = p && p[1].toLowerCase();
+  return !!p && (name.includes("var") || PS_VAR_ALIAS.has(name) || (name.length > 1 && name.includes("v") && PS_VARIABLE.some((n) => n.startsWith(name))));
+};
 const REF = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/y;
 const PS_ASSIGN = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))[ \t]*=(?!=)[ \t]*([\s\S]*)$/;
 const PS_STRING = /^('[^'‘’‚‛]*(?:''[^'‘’‚‛]*)*'|"[^"“”„`]*(?:""[^"“”„`]*)*")(?:\s+#[\s\S]*|\s*)$/;
+// Any assignment's targets: a type, then variables with members or indexes, comma separated.
+const PS_TARGETS = /(?:\[[^\]\n]*\][ \t]*)*(?:\$(?:\{[^}\n]*\}|[\w:]+)(?:\.\w+|\[[^\]\n]*\])*[ \t]*(?:,[ \t]*)?)+(?:\?\?|[-+*\/%])?=(?!=)[ \t]*/y;
 
 export function createVars(dialect, size) {
   const ps = dialect === "powershell";
   const key = (name) => (ps ? name.toLowerCase() : name);
   // map: values every later command sees; pending: assignments of the and-or list
   // in progress, valid while only "&&" follows them, kept at its end if first in it.
-  let map = new Map(), pending = new Map(), stopped = false, split = false, budget = 65536 + 8 * size;
+  // at: the index of the command being read, so a pipeline drops what its element set.
+  let map = new Map(), pending = new Map(), stopped = false, split = false, budget = 65536 + 8 * size, at = -1;
   const kill = (name) => (map.delete(key(name)), pending.delete(key(name)), name === "IFS" && (split = true));
   // After a command that may have set IFS, unquoted references stay unresolved.
   const clear = (splits = true) => ((map = new Map()), (pending = new Map()), (split = split || splits));
@@ -81,7 +95,7 @@ export function createVars(dialect, size) {
 
   function settle(name, value, first) {
     if (value === null || (ps ? PS_KEEP : SH_KEEP).test(name) || (budget -= value.length) < 0) return kill(name);
-    pending.set(key(name), { value, first });
+    pending.set(key(name), { value, first, at });
   }
 
   // sh NAME=value: unquoted text with no expansion, quoted text, and "$NAME" of a resolved name.
@@ -96,16 +110,38 @@ export function createVars(dialect, size) {
 
   function enter(cmd) {
     if (stopped) return;
+    const drop = (test) => pending.forEach((p, k) => test(p) && (map.delete(k), pending.delete(k)));
     if (LIST_START.has(cmd.conn)) {
       for (const [k, p] of pending) cmd.conn !== "&" && p.first ? map.set(k, p.value) : map.delete(k);
       pending.clear();
-    } else if (ps || cmd.conn !== "&&") {
-      // In PowerShell an assignment followed by && or | takes the whole chain's output.
-      for (const k of pending.keys()) map.delete(k);
-      pending.clear();
-    }
+    } else if (ps) drop(() => true); // In PowerShell an assignment followed by && or | takes the whole chain's output.
+    // An sh assignment first in its list ran, whatever follows; one after "&&" only on that
+    // path; one just before "|" ran in a pipeline element.
+    else if (cmd.conn === "||") drop((p) => !p.first);
+    else if (cmd.conn === "|") drop((p) => p.at === at);
+    at++;
     if (cmd.opaque > 1) stopped = true;
     else if (cmd.opaque) clear();
+  }
+
+  // PowerShell: the literal $NAME = 'text' form sets NAME. Any other assignment drops
+  // what it may change, and its right-hand side is checked as a command of its own.
+  function leavePs(cmd, first, ok) {
+    const m = PS_ASSIGN.exec(cmd.src);
+    const string = m && PS_STRING.exec(m[3]);
+    if (string) return settle(m[1] || m[2], ok ? expand(string[1], true) : null, first);
+    let from = 0;
+    for (let t; ((PS_TARGETS.lastIndex = from), (t = PS_TARGETS.exec(cmd.src))); from = PS_TARGETS.lastIndex) {
+      if (from === 0 && m) kill(m[1] || m[2]);
+      else if (/\$(?!env:|\{env:)/i.test(t[0])) clear(false);
+    }
+    const rest = cmd.src.slice(from);
+    const words = from ? (readCommands(rest, "powershell").commands[0] || { words: [] }).words : cmd.words;
+    if (!words.length || /^\$env:/i.test(words[0].raw)) return;
+    // A statement or value that starts with a variable or a literal is an expression, not
+    // a command; a variable statement such as "$D ++" may change it.
+    if (!(from ? /^[&.]/.test(rest) : cmd.call) && /^[$'"‘’‚‛“”„@\d(\[]/.test(words[0].raw)) return from || !words[0].raw.startsWith("$") || clear(false);
+    return leaveCommand(words);
   }
 
   function leave(cmd) {
@@ -113,13 +149,12 @@ export function createVars(dialect, size) {
     const first = LIST_START.has(cmd.conn);
     // An assignment in a pipeline or after || may not have run in this shell.
     const ok = cmd.conn !== "|" && cmd.conn !== "||";
-    const [head, ...args] = cmd.words;
-    if (!ps && !head) return cmd.rawAssigns.forEach((raw) => assign(raw, first, ok));
-    if (!head) return;
-    const m = ps && PS_ASSIGN.exec(cmd.src);
-    const string = m && PS_STRING.exec(m[3]);
-    if (m) return settle(m[1] || m[2], string && ok ? expand(string[1], true) : null, first);
-    if (ps && /^\$env:/i.test(head.raw)) return;
+    if (ps) return leavePs(cmd, first, ok);
+    if (!cmd.words.length) return cmd.rawAssigns.forEach((raw) => assign(raw, first, ok));
+    leaveCommand(cmd.words, cmd, first, ok);
+  }
+
+  function leaveCommand([head, ...args], cmd, first, ok) {
     const word = resolve(head);
     const path = word.value;
     const name = path.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, "");
@@ -128,14 +163,14 @@ export function createVars(dialect, size) {
     if (/[$`]/.test(head.raw) && !word.literal) stopped = true;
     else if (ps && (PS_STOP.has(name) || /[\\/]/.test(path) || /\.psm?1$/.test(name))) stopped = true;
     else if (ps && args.some((w) => /variable:/i.test(w.raw))) stopped = true;
-    else if (ps) args.some((w) => PS_OUTVAR.test(w.value)) && clear();
+    else if (ps) args.some((w) => psWritesVar(w.value)) && clear();
     else if (SH_STOP.has(name)) stopped = true;
     else if (/^[A-Za-z_]\w*(\[|\+=)/.test(head.raw)) clear();
     else if (name === "export" && args.length && args.every((w) => /^[A-Za-z_]\w*=/.test(w.raw))) {
       args.forEach((w) => assign(w.raw, first, ok));
-    } else if (SH_CLEAR.has(name) || (name === "printf" && args.some((w) => w.value.startsWith("-v")))) {
+    } else if (SH_CLEAR.has(name) || (/^(printf|print)$/.test(name) && args.some((w) => /^-\w*v/.test(w.value)))) {
       clear(!/^(set|shift|unset)$/.test(name));
-    }
+    } else if ((name === "test" || name === "[") && args.some((w) => w.value.includes("["))) clear(); // test -v 'a[D=0]' assigns D
   }
 
   return { enter, leave, resolve };

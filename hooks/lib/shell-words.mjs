@@ -5,7 +5,8 @@
 // are the leading NAME=value words (sh), rawAssigns their raw text. conn is the
 // connector before the command ("start", ";", "\n", "&&", "||", "|", "&"); opaque
 // is 1 when its text holds a span that may change variables in this shell, 2 when
-// one may also define a function, 0 otherwise; src is its raw text. A command with
+// one may also define a function, 0 otherwise; src is its raw text; call is true
+// after PowerShell's call operator, which is not a word. A command with
 // no words (assignments or redirections only) is kept for conn and opaque.
 // Quotes, groups, substitutions, compound commands, script blocks, here-strings,
 // and heredoc bodies are opaque spans: skipped to their closer and never read as
@@ -35,7 +36,7 @@ export function readCommands(text, dialect) {
   let word = null, redirect = false, cont = false, safe = 0, i = 0;
 
   const begin = (at = i) => {
-    if (!word) word = { value: "", literal: true, quoted: false, assign: false, start: at, level: 0 };
+    if (!word) word = { value: "", literal: true, quoted: false, assign: false, eq: false, start: at, level: 0 };
     if (meta.start < 0) meta.start = at;
     cont = false;
   };
@@ -202,7 +203,8 @@ export function readCommands(text, dialect) {
       // command, or function body may define a function (2), a subshell may not (1);
       // substitutions are read from the raw word by codeLevel.
       const lead = text[start];
-      const sub = word.value === "" || word.value.endsWith("=") ? 1 : 2;
+      // Read the text, not the growing value, so adjacent spans cost linear time.
+      const sub = word.start === start || text[start - 1] === "=" ? 1 : 2;
       const level = ps ? (lead === "$" && text[start + 1] === "{" ? 0 : 2) : lead === "(" ? sub : /[{\w]/.test(lead) ? 2 : 0;
       return (word.level = Math.max(word.level, level)), (word.value += text.slice(start, i)), (word.literal = false);
     }
@@ -227,7 +229,10 @@ export function readCommands(text, dialect) {
       endWord();
       if (atomic() < 0) return finish(true);
     } else if (c === ";" || c === "|" || (c === "&" && d === "&")) {
-      endCommand(c === ";" ? ";" : c === "&" ? "&&" : d === "|" ? "||" : "|");
+      const conn = c === ";" ? ";" : c === "&" ? "&&" : d === "|" ? "||" : "|";
+      // PowerShell 7 continues a pipeline or chain on a line that starts with its operator.
+      if (ps && meta.start < 0 && conn !== ";") meta.conn = conn;
+      endCommand(conn);
       cont = c !== ";";
       i += (c === "|" && (d === "|" || (!ps && d === "&"))) || c === "&" ? 2 : 1;
     } else if (c === "&" && !ps && d === ">") {
@@ -236,6 +241,7 @@ export function readCommands(text, dialect) {
       i += text[i + 2] === ">" ? 3 : 2;
     } else if (c === "&") {
       if (!ps || word || words.length) endCommand("&"), (cont = false);
+      else meta.call = true;
       i++;
     } else if (!ps && c === "<" && d === "<" && text[i + 2] !== "<") {
       endWord();
@@ -272,7 +278,9 @@ export function readCommands(text, dialect) {
         continue;
       }
       if ("*?[{$".includes(c) || (c === "~" && !word.value)) word.literal = false;
-      if (!ps && c === "=" && !word.quoted && /^[A-Za-z_]\w*$/.test(word.value)) word.assign = true;
+      // Only a word's first "=" can make it an assignment, so a word of many costs linear time.
+      if (!ps && c === "=" && !word.quoted && !word.eq && /^[A-Za-z_]\w*$/.test(word.value)) word.assign = true;
+      if (c === "=") word.eq = true;
       word.value += c;
       i++;
     }

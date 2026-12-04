@@ -212,10 +212,12 @@ test("same-command variables: a lab reset through a variable passes, a root dele
   assert.equal(decision(hook(claudePayload("D=/; rm -rf $D", { permission_mode: "auto" }))), "silent");
 });
 
-test("same-command variables: an assignment that may not have run leaves the lab reset asking", () => {
+test("same-command variables: an assignment or cd that may not have run leaves the lab reset asking", () => {
   const lab = tmpdir().replace(/\\/g, "/");
   assert.equal(decision(hook(claudePayload(`false && D="${lab}/x"; cd "$D" && git reset -q --hard base`))), "ask");
-  assert.equal(decision(hook(claudePayload(`D="${lab}/x" || true; cd "$D" && git reset -q --hard base`))), "ask");
+  assert.equal(decision(hook(claudePayload(`D="${lab}/x" | cat; cd "$D" && git reset -q --hard base`))), "ask");
+  assert.equal(decision(hook(claudePayload(`$D = '${lab}/x'\n| Split-Path -Leaf\nSet-Location $D; git reset --hard`, { tool_name: "PowerShell" }))), "ask");
+  assert.equal(decision(hook(claudePayload(`D="${lab}/x"; cd "$D" || git reset -q --hard base`))), "ask");
 });
 
 test("fail open: bad input is silent and a thrown error names itself", () => {
