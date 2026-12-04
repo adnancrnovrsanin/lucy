@@ -4,7 +4,11 @@
 import { spawnSync as nodeSpawnSync } from "node:child_process";
 import { win32 } from "node:path";
 
-export const WINDOWS_TASKKILL_TIMEOUT_MS = 1000;
+// With every core busy, starting taskkill.exe and walking the tree takes
+// seconds; a helper stopped at its budget leaves the tree running, and only
+// the supervisor gets the fallback kill. Five seconds still bounds a broken
+// helper inside the gate timeout path.
+export const WINDOWS_TASKKILL_TIMEOUT_MS = 5000;
 
 export function windowsTaskkillPath(env = process.env) {
   const normalizeRoot = (value) => String(value || "").replace(/\//g, "\\").replace(/\\+$/, "");

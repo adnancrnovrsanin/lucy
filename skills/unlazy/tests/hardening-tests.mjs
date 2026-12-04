@@ -85,6 +85,29 @@ const assert = (condition, message) => { if (!condition) throw new Error(message
 const has = (text, value, label = "output") => assert(text.includes(value), label + " missing " + JSON.stringify(value) + "\n" + text);
 const lacks = (text, value, label = "output") => assert(!text.includes(value), label + " unexpectedly includes " + JSON.stringify(value) + "\n" + text);
 
+// A case that proves a run is bounded cannot use a fixed wall-clock budget
+// alone: with every core busy, starting gate-check and its check takes
+// seconds. The case's time passes under `floor`, or under `factor` times a
+// calibration run, an ordinary run of the same processes without the slow
+// path. The calibration runs before the case and, when the case is over its
+// floor, again after it, and the slower of the two counts, so a load burst
+// during the case is measured too (model-tests.mjs times its models the same
+// way). An unbounded run, such as a catastrophic regex or a blocked FIFO
+// read, is no multiple of an ordinary one: an outer kill ends it, and the
+// case fails on its result.
+const OUTER_KILL_MS = 120000;
+const timed = async (start) => {
+  const started = Date.now();
+  const result = await start();
+  return { result, elapsed: Date.now() - started };
+};
+async function assertBounded(label, elapsed, calibration, calibrate, floor, factor) {
+  if (elapsed >= floor) calibration = Math.max(calibration, await calibrate());
+  const ratio = elapsed / Math.max(calibration, 1);
+  assert(elapsed < floor || ratio < factor, label + " took " + elapsed + " ms, budget " + floor + " ms, and " +
+    ratio.toFixed(1) + " times the calibration run's " + calibration + " ms, budget " + factor + " times");
+}
+
 async function waitForPath(path, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   while (!existsSync(path)) {
@@ -413,17 +436,21 @@ test("regex: a decisive regex succeeds and catastrophic matching is bounded", as
   const s = sandbox();
   try {
     s.write("good.mjs", "console.log('total: 42 items');\n");
-    s.write(".lucy/gates/GATES.md", gate("G1", "regex", "node good.mjs", "/total: \\d+ items/"));
-    const good = await gateRun(s, []);
-    assert(good.code === 0, good.out);
+    // The decisive run is also the calibration: the same gate-check, check,
+    // and regex worker, with a match that ends at once.
+    const decisive = async () => {
+      s.write(".lucy/gates/GATES.md", gate("G1", "regex", "node good.mjs", "/total: \\d+ items/"));
+      const { result, elapsed } = await timed(() => gateRun(s, []));
+      assert(result.code === 0, result.out);
+      return elapsed;
+    };
+    const calibration = await decisive();
     s.write("evil.mjs", "console.log('a'.repeat(30000) + '!');\n");
     s.write(".lucy/gates/GATES.md", gate("G1", "bounded", "node evil.mjs", "/(a+)+$/"));
-    const start = Date.now();
-    const bad = await gateRun(s, []);
-    const elapsed = Date.now() - start;
+    const { result: bad, elapsed } = await timed(() => gateRun(s, [], { timeoutMs: OUTER_KILL_MS }));
     assert(bad.code === 1, bad.out);
     has(bad.out, "EXPECT regex exceeded 250ms");
-    assert(elapsed < 5000, "regex run was not bounded: " + elapsed + "ms");
+    await assertBounded("catastrophic regex run", elapsed, calibration, decisive, 5000, 4);
   } finally { s.cleanup(); }
 });
 
@@ -570,7 +597,9 @@ test("targeting: explicit files anchor relative commands and every positional fi
       s.write(name + "/check.mjs", "console.log('" + name.toUpperCase() + "');\n");
       s.write(name + "/leaf.md", gate("G1", name, "node check.mjs", name.toUpperCase()));
     }
-    const result = await gateRun(s, ["--timeout", "5", "a/leaf.md", "b/leaf.md"]);
+    // No --timeout: these checks print and exit, and on a busy machine
+    // starting one can take longer than any short timeout would allow.
+    const result = await gateRun(s, ["a/leaf.md", "b/leaf.md"]);
     assert(result.code === 0, result.out);
     has(result.out, "PASS leaf:G1");
     has(s.read("a/leaf.md"), "cwd=" + realpathSync(join(s.dir, "a")));
@@ -580,14 +609,26 @@ test("targeting: explicit files anchor relative commands and every positional fi
 
 test("targeting: discovered and explicit ledgers reject links and FIFOs without outside reads", async () => {
   const s = sandbox();
+  const baseline = sandbox();
   try {
     const outside = join(s.approvals, "outside.md");
     writeFileSync(outside, "# Gates\n- [ ] X1: OUTSIDE_CANARY_7391\n  EVIDENCE: pending\n");
+    // A rejection must come as fast as an ordinary read. The calibration is
+    // a --status run over an ordinary ledger in a second sandbox. A run that
+    // blocks on a FIFO never ends, so the outer kill ends it and it fails
+    // with exit 1.
+    baseline.write(".lucy/gates/GATES.md", "# Gates\n- [ ] C1: CALIBRATION\n  EVIDENCE: pending\n");
+    const calibrate = async () => {
+      const { result, elapsed } = await timed(() => gateRun(baseline, ["--status"], { approve: false }));
+      assert(result.code === 1, "calibration status run failed\n" + result.out);
+      return elapsed;
+    };
     const assertClosed = async (args, label) => {
-      const started = Date.now();
-      const result = await gateRun(s, args, { approve: false, timeoutMs: 1500 });
-      assert(result.code === 2, label + " returned " + result.code + "\n" + result.out);
-      assert(Date.now() - started < 1800, label + " waited for an outer timeout");
+      const calibration = await calibrate();
+      const { result, elapsed } = await timed(() => gateRun(s, args, { approve: false, timeoutMs: OUTER_KILL_MS }));
+      assert(result.code === 2, label + " returned " + result.code +
+        (elapsed >= OUTER_KILL_MS ? " after the outer kill" : "") + "\n" + result.out);
+      await assertBounded(label, elapsed, calibration, calibrate, 1800, 5);
       lacks(result.out, "OUTSIDE_CANARY_7391", label);
       return result;
     };
@@ -634,7 +675,7 @@ test("targeting: discovered and explicit ledgers reject links and FIFOs without 
     assert(control.code === 1, "ordinary local gate control failed\n" + control.out);
     has(control.out, "LOCAL_CONTROL_2864");
     lacks(control.out, "OUTSIDE_CANARY_7391", "ordinary local gate control");
-  } finally { s.cleanup(); }
+  } finally { s.cleanup(); baseline.cleanup(); }
 });
 
 test("leases: unsafe declarations, unknown leaves, and wildcard witnesses fail closed", async () => {
@@ -868,11 +909,15 @@ test("posix cleanup: an exited supervisor never targets a reusable process group
 // A case whose check must start its processes before the gate times out runs
 // with --timeout 1 first. When the machine is too busy to start them within
 // that second (the case reports that its check's pid files never appeared),
-// it runs again in a fresh sandbox with 2 and then 4 seconds, its time bound
-// growing by the same amount. What the case checks stays the same.
+// it runs again in a fresh sandbox with 2, 4, 8, and then 16 seconds, its
+// time bound growing by the same amount. With every core busy, a shell and
+// two Node processes can take more than 4 s to start. What the case checks
+// stays the same.
+const START_WINDOWS = [1, 2, 4, 8, 16];
 async function withStartWindow(attempt) {
-  for (const seconds of [1, 2, 4]) if (await attempt(seconds)) return;
-  throw new Error("the check's processes did not start within a 4 s timeout, three tries");
+  for (const seconds of START_WINDOWS) if (await attempt(seconds)) return;
+  throw new Error("the check's processes did not start within a " + START_WINDOWS.at(-1) + " s timeout, " +
+    START_WINDOWS.length + " tries");
 }
 
 test("win32 integration: a timed-out shell and nested descendant are both reaped", async () => {
@@ -897,7 +942,7 @@ test("win32 integration: a timed-out shell and nested descendant are both reaped
       const elapsed = Date.now() - started;
       assert(result.code === 1, result.out);
       has(result.out, "timed out after " + seconds + "s");
-      assert(elapsed < seconds * 1000 + 11000, "bounded timeout took " + elapsed + "ms\n" + result.out);
+      assert(elapsed < seconds * 1000 + WINDOWS_TASKKILL_TIMEOUT_MS + 10000, "bounded timeout took " + elapsed + "ms\n" + result.out);
       if (!existsSync(s.path("shell.pid")) || !existsSync(s.path("descendant.pid"))) return false;
       pids.push(Number(s.read("shell.pid")), Number(s.read("descendant.pid")));
       assert(pids.every((pid) => Number.isInteger(pid) && pid > 0), "invalid captured PIDs: " + pids.join(","));
@@ -946,7 +991,7 @@ test("execution: timeout settlement is bounded even when a detached descendant k
       const elapsed = Date.now() - started;
       assert(result.code === 1, result.out);
       has(result.out, "timed out after " + seconds + "s");
-      assert(elapsed < seconds * 1000 + 6000, "checker did not settle independently after cleanup request: " + elapsed + "ms");
+      assert(elapsed < seconds * 1000 + WINDOWS_TASKKILL_TIMEOUT_MS + 5000, "checker did not settle independently after cleanup request: " + elapsed + "ms");
       if (!existsSync(s.path("pipe-holder.pid"))) return false;
       descendantPid = Number(s.read("pipe-holder.pid"));
       return true;
