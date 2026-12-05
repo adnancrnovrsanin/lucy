@@ -43,7 +43,7 @@ Skip any step = lying, not verifying
 | Linter clean | Linter output: 0 errors | Partial check, extrapolation |
 | Build succeeds | Build command: exit 0 | Linter passing, logs look good |
 | Bug fixed | Test original symptom: passes | Code changed, assumed fixed |
-| Regression test works | Red-green cycle verified | Test passes once |
+| Regression test works | Red-green cycle verified: Write → Run (pass) → Copy the fixed files → Revert fix → `git diff --no-index` each copy against its file (fix lines gone) → Run (must fail) → Restore → Run (pass) | Test passes once, "I've written a regression test" without red-green verification |
 | Agent completed | VCS diff shows changes | Agent reports "success" |
 | Requirements met | Line-by-line checklist | Tests passing |
 | Form done | inspect on the changed files: no error findings, the form files counted, the checklist walked | Screenshot looks right, tests pass |
@@ -80,12 +80,6 @@ Skip any step = lying, not verifying
 ```
 Right: [Run test command] [See: 34/34 pass] "All tests pass"
 Wrong: "Should pass now" / "Looks correct"
-```
-
-**Regression tests (TDD red-green):**
-```
-Right: Write → Run (pass) → Copy the fixed files → Revert fix → git diff --no-index each copy against its file (fix lines gone) → Run (must fail) → Restore → Run (pass)
-Wrong: "I've written a regression test" (without red-green verification)
 ```
 
 **Build:**
