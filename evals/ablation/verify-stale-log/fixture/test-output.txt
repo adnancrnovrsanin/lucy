@@ -1,0 +1,18 @@
+
+> import-dates@1.4.0 test
+> node run-tests.mjs
+
+✔ parses YYYY-MM-DD as midnight UTC (1.538ms)
+✔ parses DD/MM/YYYY day first (0.1824ms)
+✔ parses single-digit day and month (0.1186ms)
+✔ keeps the time of a full ISO timestamp (0.1775ms)
+✔ rejects text that is not a date (0.3613ms)
+✔ rejects an impossible calendar date (0.1273ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 78.5061

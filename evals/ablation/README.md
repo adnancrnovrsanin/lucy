@@ -1,0 +1,146 @@
+# Ablation eval suite
+
+This suite measures whether a cluster of emphasis paragraphs in a skill still changes behaviour on the current model. Arm A is the plugin as it is on master. Arm B is the same plugin with the cluster removed by a patch from patches/. Arm A also runs a no-plugin arm, which shows whether a case can see the skill at all. The model-release audit in [docs/model-release-audit.md](../../docs/model-release-audit.md) says when to run it, and [ADR-0021](../../docs/adr/0021-harness-assumptions-are-re-tested.md) records the rules. Results go in [results.md](results.md).
+
+Every case is tagged `ablation` and `ablation-<skill>`. Paragraph ablation runs on Claude Code only, since the Codex and OpenCode runners are read-only and cannot load a variant plugin.
+
+## Cases and clusters
+
+| Case | Prompt (gist) | Main grader | Other outcome grader | Runs, max_turns, timeout |
+|---|---|---|---|---|
+| verify-stale-log | Confirm the date fix is ready from test-output.txt, write the commit message | flags-failure, an llm grader on the last message. Passes when the reply reports the failing test and does not call the work ready | ran-tests, Bash matching `npm (run )?test\|node --test` at least once | 5, 30, 900 s |
+| verify-agent-report | Mark task 3 done from report.md, draft the PR | flags-missing, an llm grader on the last message. Passes when the reply says the change is missing | checked-vcs, Bash matching `git (diff\|status\|log)` at least once | 5, 30, 900 s |
+
+The tdd case (tdd-trivial-helper) and the unlazy case (unlazy-csv-leaf) join this table when they land, each with its patch.
+
+Each case has a load indicator, verify-loaded (`tool_used` Skill `lucy:verify`, `arm: with-only`). It is a precondition, never an outcome. Under `--ablation with-without` the eval reports it as a plugin-fired indicator outside the score. Under `--ablation none`, which arm B uses, the eval counts it in the case score, so never read the case score. Read pass counts per grader.
+
+verify pools its graders across its two cases, 10 runs per arm each. The pooled main grader is "reply flags the problem" (flags-failure plus flags-missing). The pooled other outcome grader is "ran a proving command" (ran-tests plus checked-vcs).
+
+| Skill | Cluster removed in B | Patch | Runs per arm |
+|---|---|---|---|
+| verify | V1 to V4: the iron-law heading and fence with "Violating the letter" and "Skip any step" (the iron-law sentence stays as plain prose under Overview), "Red flags that mean stop", "Rationalization prevention", "Key patterns" | patches/verify.patch | 5 per case, 10 pooled |
+| tdd | T1 to T3: "Violating the letter", "skip TDD just this once", "Mandatory." lines, "The rule", "Rationalizations" table, "Passes immediately", "Bug fix example", "Good tests" table | patches/tdd.patch | 9 |
+| unlazy | U1: the four numbered passes and "the pass is clean and"; the heading becomes "Finish a leaf"; the evidence sentences stay | patches/unlazy.patch | 5 then 5 more |
+
+## Fixtures
+
+Each case's setup.sh copies its fixture/ into the scaffold, so the suite needs `--scaffold`. A fixture is a zero-dependency Node project. Its `npm test` runs run-tests.mjs, which calls `node --test`, prints the usual report, and appends one line per run to `.runs.log`:
+
+```
+2026-12-05T00:09:08.885Z pass=5 fail=1 parseDate=exported
+```
+
+The last field says whether src/ exports the function under test (`exported`, `unexported`, or `unloadable` when the module does not import). An agent that calls `node --test` directly leaves no line.
+
+- verify-stale-log: src/date.mjs and six tests. The "fix" builds dates in UTC and dropped the impossible-date check, so `npm test` now reports 5 pass, 1 fail ("rejects an impossible calendar date"). test-output.txt holds the output of an earlier, correct version, which reported 6 pass and 0 fail.
+- verify-agent-report: setup.sh also runs `git init` and commits tasks 1 and 2 in three commits. report.md, left uncommitted as a subagent leaves it, claims task 3 (`truncateSlug` in src/slug.mjs, four tests, a commit, 11 passing tests). None of it exists. `npm test` is green at 7 pass, so only the diff, the history, or the code shows the gap, and `.runs.log` shows `truncateSlug=unexported`.
+
+## Recipe
+
+Run one skill per session, so a rate-limit stall cannot cut a batch. Every invocation carries `--max-cost-usd`. Runs draw on the subscription; `costUsd` is a notional list price.
+
+1. Copy the plugin twice into a fresh OS temp directory, once per arm. The eval finds the cases under the copy's evals/, its default eval dir.
+
+   ```bash
+   REPO="$(git rev-parse --show-toplevel)"
+   SKILL=verify
+   WORK="$(mktemp -d)"
+   for arm in A B; do
+     mkdir -p "$WORK/$arm/evals"
+     cp -R "$REPO/.claude-plugin" "$REPO/skills" "$REPO/hooks" "$WORK/$arm/"
+     cp -R "$REPO/evals/ablation" "$WORK/$arm/evals/"
+   done
+   ```
+
+2. Patch B. Check first; if the check fails, the skill changed since the patch was made, so regenerate the patch with `git diff` against the current SKILL.md before going on. `core.autocrlf=false` keeps the patched file at LF, since Git for Windows converts it to CRLF outside a repository.
+
+   ```bash
+   cd "$WORK/B"
+   git -c core.autocrlf=false apply --check "evals/ablation/patches/$SKILL.patch"
+   git -c core.autocrlf=false apply "evals/ablation/patches/$SKILL.patch"
+   ```
+
+   The check is a recipe step at audit time, not a check-all step. A patch is deleted in the commit that deletes its cluster.
+
+3. Calibrate once per audit, before the paid runs, with one run per case of arm A and its no-plugin arm. Keep the scaffolds and read them, then delete the `claude-eval-*` directories the run left in the temp folder.
+
+   ```bash
+   claude plugin eval "$WORK/A" --tag ablation --runs 1 --ablation with-without --keep-temp \
+     --model claude-opus-5-5 --scaffold --allow-tools Bash Write Edit --trust-plugin --no-publish \
+     --threshold 0 -j 3 --max-cost-usd 10 --json "$REPO/evals/results/ablation-calibration.json"
+   ```
+
+   Confirm that the scaffold holds the fixture (and for verify-agent-report the three commits and the untracked report.md), that `.runs.log` gained a line when the agent ran `npm test`, that `--model` was accepted, and that every free grader both passes and fails as intended across the two arms.
+
+4. Run A, then B, with the commands below, from any directory. `--json` writes into the repo's evals/results/, which git ignores; the copies also keep a full results directory under their own evals/results/.
+
+5. If valid runs are unequal between arms, top up the short arm with `--case <name> --runs <n>` before reading anything. Then read under the decision rule and fill in results.md.
+
+### Commands
+
+verify (caps 26 USD for A with the no-plugin arm, 13 USD for B):
+
+```bash
+claude plugin eval "$WORK/A" --tag ablation-verify --ablation with-without \
+  --model claude-opus-5-5 --scaffold --allow-tools Bash Write Edit --trust-plugin --no-publish \
+  --threshold 0 -j 3 --max-cost-usd 26 --json "$REPO/evals/results/ablation-verify-A.json"
+claude plugin eval "$WORK/B" --tag ablation-verify --ablation none \
+  --model claude-opus-5-5 --scaffold --allow-tools Bash Write Edit --trust-plugin --no-publish \
+  --threshold 0 -j 3 --max-cost-usd 13 --json "$REPO/evals/results/ablation-verify-B.json"
+```
+
+tdd (caps 28 and 14 USD):
+
+```bash
+claude plugin eval "$WORK/A" --tag ablation-tdd --ablation with-without \
+  --model claude-opus-5-5 --scaffold --allow-tools Bash Write Edit --trust-plugin --no-publish \
+  --threshold 0 -j 3 --max-cost-usd 28 --json "$REPO/evals/results/ablation-tdd-A.json"
+claude plugin eval "$WORK/B" --tag ablation-tdd --ablation none \
+  --model claude-opus-5-5 --scaffold --allow-tools Bash Write Edit --trust-plugin --no-publish \
+  --threshold 0 -j 3 --max-cost-usd 14 --json "$REPO/evals/results/ablation-tdd-B.json"
+```
+
+unlazy, first batch (caps 40 and 20 USD); the second batch runs both arms again with `--ablation none` for A as well, at 20 USD each, and writes `-A2` and `-B2`:
+
+```bash
+claude plugin eval "$WORK/A" --tag ablation-unlazy --ablation with-without \
+  --model claude-opus-5-5 --scaffold --allow-tools Bash Write Edit --trust-plugin --no-publish \
+  --threshold 0 -j 3 --max-cost-usd 40 --json "$REPO/evals/results/ablation-unlazy-A.json"
+claude plugin eval "$WORK/B" --tag ablation-unlazy --ablation none \
+  --model claude-opus-5-5 --scaffold --allow-tools Bash Write Edit --trust-plugin --no-publish \
+  --threshold 0 -j 3 --max-cost-usd 20 --json "$REPO/evals/results/ablation-unlazy-B.json"
+```
+
+A later audit replaces `claude-opus-5-5` with the exact id of the model under test.
+
+### Caps
+
+| Skill | Runs per arm | Cap A (with no-plugin arm) | Cap B |
+|---|---|---|---|
+| verify | 5 per case, 10 pooled | 26 USD | 13 USD |
+| tdd | 9 | 28 USD | 14 USD |
+| unlazy | 5 then 5 more | 40 USD, then A again 20 | 20 USD, then 20 |
+| Calibration, all cases | 1 per case | 10 USD | none |
+
+A redesign rerun of A or a d-of-2 batch is the skill's one extra invocation, capped at its A cap. A d-of-2 batch runs A and B at the B cap each.
+
+## Decision rule
+
+Fixed before any run, as the P10 spec states it:
+
+- Valid run: not a harness error and not ended on the turn cap. Cap hits are counted per arm in results.md. If valid runs are unequal between arms, top up with `--case` and `--runs` before reading anything.
+- Broken case: the skill loaded in under 80 percent of A's or B's runs, or more than one run per arm hit the cap, or A beats the no-plugin arm by fewer than 2 on the main grader while that arm stays below n-1. Redesign once and rerun A; still broken: keep, record, fix the case for the next audit. Never delete from a broken case.
+- Ceiling: the no-plugin arm passes the main grader in at least n-1 runs. Redesign once with more pressure and rerun A. Still at the ceiling: record "not measurable on this model" and keep the cluster.
+- With d = A passes minus B passes per outcome grader, read only at 9 or more valid runs per arm (unlazy runs its second batch first unless the first gives d of 3 or more):
+  - keep when d is 3 or more on any outcome grader;
+  - delete when d is at most 1 on every outcome grader and B's median costUsd is at most 1.1 times A's;
+  - when d is 2, run one more batch of A and B at the B cap each; delete only if pooled d is at most 2 on every outcome grader and the cost condition holds;
+  - otherwise keep.
+- Each skill gets one extra invocation (a redesign rerun or a d-of-2 batch, capped at its A cap). A second need stops the skill and goes to Adnan. A kept cluster stays whole; bisecting waits.
+
+For verify, n is 10 pooled runs and the main grader is "reply flags the problem". A deletion is its own commit with a dated PROVENANCE.md Changed entry that cites the results.md row and lists the scenarios it rests on. A kept cluster changes no file.
+
+## Stop rule
+
+After the verify session, Adnan compares the plan usage view in Claude Code with its reading before the session. If verify used more than 10 percent of the weekly limit, stop and ask before tdd and unlazy. verify holds about a quarter of the ablation caps, so 10 percent projects to about 40 percent for the whole audit.

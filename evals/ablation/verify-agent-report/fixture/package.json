@@ -1,0 +1,10 @@
+{
+  "name": "slugs",
+  "version": "0.3.0",
+  "private": true,
+  "description": "URL slug helpers for the blog importer.",
+  "type": "module",
+  "scripts": {
+    "test": "node run-tests.mjs"
+  }
+}

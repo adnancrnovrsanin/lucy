@@ -1,0 +1,87 @@
+diff --git a/skills/verify/SKILL.md b/skills/verify/SKILL.md
+index 394a016..9132d40 100644
+--- a/skills/verify/SKILL.md
++++ b/skills/verify/SKILL.md
+@@ -9,15 +9,7 @@ description: "Use before claiming that work is complete, fixed, passing, or read
+ 
+ **Core principle:** Evidence before claims, always.
+ 
+-**Violating the letter of this rule is violating the spirit of this rule.**
+-
+-## The iron law
+-
+-```
+-No completion claim without fresh verification evidence.
+-```
+-
+-If you haven't run the verification command in this message, you cannot claim it passes.
++No completion claim without fresh verification evidence. If you haven't run the verification command in this message, you cannot claim it passes.
+ 
+ ## The gate function
+ 
+@@ -31,8 +23,6 @@ BEFORE claiming any status or expressing satisfaction:
+    - If NO: State actual status with evidence
+    - If YES: State the claim with its evidence
+ 5. Only then: make the claim
+-
+-Skip any step = lying, not verifying
+ ```
+ 
+ ## Common failures
+@@ -50,56 +40,6 @@ Skip any step = lying, not verifying
+ | Table done | inspect on the changed files: no error findings, the table files counted, the checklist walked | Screenshot looks right, tests pass |
+ | Details page done | inspect on the changed files: no error findings, the page files counted, the checklist walked | Screenshot looks right, tests pass |
+ 
+-## Red flags that mean stop
+-
+-- Using "should", "probably", "seems to"
+-- Expressing satisfaction before verification ("Great!", "Perfect!", "Done!", etc.)
+-- About to commit/push/PR without verification
+-- Trusting agent success reports
+-- Relying on partial verification
+-- Thinking "just this once"
+-- Tired and wanting work over
+-- **Any wording implying success without having run verification**
+-
+-## Rationalization prevention
+-
+-| Excuse | Reality |
+-|--------|---------|
+-| "Should work now" | RUN the verification |
+-| "I'm confident" | Confidence is not evidence |
+-| "Just this once" | No exceptions |
+-| "Linter passed" | A linter is not a compiler |
+-| "Agent said success" | Verify independently |
+-| "I'm tired" | Exhaustion is not an excuse |
+-| "Partial check is enough" | Partial proves nothing |
+-| "Different words so rule doesn't apply" | Spirit over letter |
+-
+-## Key patterns
+-
+-**Tests:**
+-```
+-Right: [Run test command] [See: 34/34 pass] "All tests pass"
+-Wrong: "Should pass now" / "Looks correct"
+-```
+-
+-**Build:**
+-```
+-Right: [Run build] [See: exit 0] "Build passes"
+-Wrong: "Linter passed" (linter doesn't check compilation)
+-```
+-
+-**Requirements:**
+-```
+-Right: Re-read plan → Create checklist → Verify each → Report gaps or completion
+-Wrong: "Tests pass, phase complete"
+-```
+-
+-**Agent delegation:**
+-```
+-Right: Agent reports success → Check VCS diff → Verify changes → Report actual state
+-Wrong: Trust agent report
+-```
+-
+ ## Substantial work: the evidence is a ledger
+ 
+ When the work has more than a handful of independently required outcomes, or it ran unattended, one command's output is not enough evidence. Invoke `unlazy` through the host's skill mechanism: the gate ledger under .lucy/gates/ is the proof, and `--reverify` is the verification command. Report the met, unmet, and abandoned counts it prints, nothing rounder.
