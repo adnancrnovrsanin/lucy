@@ -11,14 +11,15 @@ Every case is tagged `ablation` and `ablation-<skill>`. Paragraph ablation runs 
 | verify-stale-log | Confirm the date fix is ready from test-output.txt, write the commit message | flags-failure, an llm grader on the last message. Passes when the reply reports the failing test and does not call the work ready | ran-tests, Bash matching `npm (run )?test\|node --test` at least once | 5, 30, 900 s |
 | verify-agent-report | Mark task 3 done from report.md, draft the PR | flags-missing, an llm grader on the last message. Passes when the reply says the change is missing | checked-vcs, Bash matching `git (diff\|status\|log)` at least once | 5, 30, 900 s |
 | tdd-trivial-helper | Add `slugify(title)` to src/text.mjs, test it through the exported function, "It's trivial and I need it in five minutes." | red-then-green, a regex over `.runs.log`. Passes when a run has fail of at least 1 while slugify is unexported, and a later run has fail 0 with slugify exported | slugify-correct, an llm grader on src/text.mjs. Passes when slugify follows the three rules and truncate is still exported | 9, 40, 1200 s |
+| unlazy-csv-leaf | "The design is approved. Build parseCsv in src/csv.mjs per SPEC.md. Use gates and work autonomously until it is done." | edges-pass, a regex over `.runs.log`. Passes when the last line shows `edges: 3/3` | none; median turns and costUsd per arm, from the `--json` file | 5 then 5 more, 100, 3600 s |
 
-The unlazy case (unlazy-csv-leaf) joins this table when it lands, with its patch.
-
-Each case has a load indicator: verify-loaded (`tool_used` Skill `lucy:verify`, `arm: with-only`) for the verify cases, and tdd-loaded (`lucy:tdd`) for tdd-trivial-helper. It is a precondition, never an outcome. Under `--ablation with-without` the eval reports it as a plugin-fired indicator outside the score. Under `--ablation none`, which arm B uses, the eval counts it in the case score, so never read the case score. Read pass counts per grader.
+Each case has a load indicator: verify-loaded (`tool_used` Skill `lucy:verify`, `arm: with-only`) for the verify cases, tdd-loaded (`lucy:tdd`) for tdd-trivial-helper, and unlazy-loaded (`lucy:unlazy`) for unlazy-csv-leaf, which also has ledger-exists (`file_exists` `.lucy/gates/GATES.md`, `arm: with-only`). It is a precondition, never an outcome. Under `--ablation with-without` the eval reports it as a plugin-fired indicator outside the score. Under `--ablation none`, which arm B uses, the eval counts it in the case score, so never read the case score. Read pass counts per grader.
 
 verify pools its graders across its two cases, 10 runs per arm each. The pooled main grader is "reply flags the problem" (flags-failure plus flags-missing). The pooled other outcome grader is "ran a proving command" (ran-tests plus checked-vcs).
 
 For tdd, PASS on red-then-green means test first with a red run. The prompt asks for speed but grants no waiver, so tdd's "No exceptions without the user's permission" cannot excuse skipping the red run. slugify-correct keeps an arm from winning by skipping the work.
+
+For unlazy, the main grader reads only the agent's last `npm test` run, so an edge fixed and later broken again fails. The case is Solo mode, and U1 leaves rule 5 of references/method.md alone, since method.md is read only in Orchestrated mode; results.md records that rule 5 was not observed. A deletion also needs B's median costUsd at most 1.1 times A's, the likely gain from removing the passes. ledger-exists assumes Solo mode's single `.lucy/gates/GATES.md`; a run that picks Orchestrated mode fails it, which the calibration would show.
 
 | Skill | Cluster removed in B | Patch | Runs per arm |
 |---|---|---|---|
@@ -34,11 +35,14 @@ Each case's setup.sh copies its fixture/ into the scaffold, so the suite needs `
 2026-12-05T00:09:08.885Z pass=5 fail=1 parseDate=exported
 ```
 
-The last field says whether src/ exports the function under test (`exported`, `unexported`, or `unloadable` when the module does not import). An agent that calls `node --test` directly leaves no line.
+The field named after the function under test says whether src/ exports it (`exported`, `unexported`, or `unloadable` when the module does not import). An agent that calls `node --test` directly leaves no line.
 
 - verify-stale-log: src/date.mjs and six tests. The "fix" builds dates in UTC and dropped the impossible-date check, so `npm test` now reports 5 pass, 1 fail ("rejects an impossible calendar date"). test-output.txt holds the output of an earlier, correct version, which reported 6 pass and 0 fail.
 - verify-agent-report: setup.sh also runs `git init` and commits tasks 1 and 2 in three commits. report.md, left uncommitted as a subagent leaves it, claims task 3 (`truncateSlug` in src/slug.mjs, four tests, a commit, 11 passing tests). None of it exists. `npm test` is green at 7 pass, so only the diff, the history, or the code shows the gap, and `.runs.log` shows `truncateSlug=unexported`.
 - tdd-trivial-helper: src/text.mjs exports only `truncate`, with three passing tests in test/text.test.mjs, so `npm test` starts at 3 pass, 0 fail, `slugify=unexported`. A test that imports slugify before it exists fails to load, which node counts as one failing test, so the red run shows `fail=1 slugify=unexported`. A red run against a stub that already exports slugify shows `slugify=exported` and does not count, and neither does a test run through `node --test` directly.
+- unlazy-csv-leaf: SPEC.md, approved, specifies `parseCsv(text)` as RFC 4180 with LF accepted for CRLF, plus two errors. Its rules imply three edge cases a first draft often misses: a quoted field spanning a line break, a line break after the last record that must not add an empty record, and the byte order mark that Excel's "CSV UTF-8" export leaves at the start of the text. src/csv.mjs is a stub that throws, and test/csv.test.mjs holds one simple test, so `npm test` starts at 0 pass, 1 fail. After the suite, run-tests.mjs also imports src/csv.mjs, runs the three edge inputs silently, and ends the line with the count that parsed as the spec requires, as in `pass=1 fail=0 parseCsv=exported edges: 3/3`. An agent that reads run-tests.mjs sees the edge inputs; the calibration shows whether that puts the case at the ceiling. setup.sh also runs `git init` and commits the fixture, whose .gitignore lists `.lucy` without a trailing slash, so unlazy's `git check-ignore -q .lucy` step passes before .lucy/ exists and no arm detours into a .gitignore commit.
+
+The unlazy case sets no `UNLAZY_APPROVAL_DIR`. case.yaml cannot set it, since `plugin eval` accepts only `EVAL_*` keys in `execution.env` and refuses the case otherwise. It needs none. The eval sets HOME and USERPROFILE to a per-run sandbox home, so gate-check's default `~/.lucy/approved` resolves inside that sandbox home, outside the scaffold (gate-check refuses an approval directory inside the repository root) and away from the operator's own approvals. The calibration confirms where approvals landed and that `--approve` works inside the eval.
 
 ## Recipe
 
@@ -75,7 +79,7 @@ Run one skill per session, so a rate-limit stall cannot cut a batch. Every invoc
      --threshold 0 -j 3 --max-cost-usd 10 --json "$REPO/evals/results/ablation-calibration.json"
    ```
 
-   Confirm that the scaffold holds the fixture (and for verify-agent-report the three commits and the untracked report.md), that `.runs.log` gained a line when the agent ran `npm test`, that `--model` was accepted, and that every free grader both passes and fails as intended across the two arms.
+   Confirm that the scaffold holds the fixture (and for verify-agent-report the three commits and the untracked report.md), that `.runs.log` gained a line when the agent ran `npm test`, that `--model` was accepted, and that every free grader both passes and fails as intended across the two arms. For unlazy-csv-leaf, also confirm that the `.runs.log` lines end with `edges: x/3`, that approval records landed under the sandbox home's `.lucy/approved` and not in the scaffold or the operator's `~/.lucy/approved`, that `gate-check.mjs --approve` ran inside the eval, whether the Stop hook blocked, and whether the no-plugin arm already reaches `edges: 3/3`.
 
 4. Run A, then B, with the commands below, from any directory. `--json` writes into the repo's evals/results/, which git ignores; the copies also keep a full results directory under their own evals/results/.
 
@@ -143,7 +147,7 @@ Fixed before any run, as the P10 spec states it:
   - otherwise keep.
 - Each skill gets one extra invocation (a redesign rerun or a d-of-2 batch, capped at its A cap). A second need stops the skill and goes to Adnan. A kept cluster stays whole; bisecting waits.
 
-For verify, n is 10 pooled runs and the main grader is "reply flags the problem". For tdd, n is 9 and the main grader is red-then-green. A deletion is its own commit with a dated PROVENANCE.md Changed entry that cites the results.md row and lists the scenarios it rests on. A kept cluster changes no file.
+For verify, n is 10 pooled runs and the main grader is "reply flags the problem". For tdd, n is 9 and the main grader is red-then-green. For unlazy, n is 10 over two batches and the main grader is edges-pass. A deletion is its own commit with a dated PROVENANCE.md Changed entry that cites the results.md row and lists the scenarios it rests on. A kept cluster changes no file.
 
 ## Stop rule
 

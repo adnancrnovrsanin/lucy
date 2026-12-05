@@ -1,0 +1,21 @@
+diff --git a/skills/unlazy/SKILL.md b/skills/unlazy/SKILL.md
+index e4dcf92..0a3d8cf 100644
+--- a/skills/unlazy/SKILL.md
++++ b/skills/unlazy/SKILL.md
+@@ -60,14 +60,9 @@ Use rolling dispatch: when a parent-verified leaf's exact lease has been release
+ 
+ Verification runs in four layers: leaf self-check, parent `--reverify`, branch integration, and Lucy's Stop hook (a structural backstop that does not itself execute checks). Only the parent and branch layers are independent of the leaf. See `references/orchestration.md`.
+ 
+-## Work each leaf in four passes
++## Finish a leaf
+ 
+-1. Implement the complete deliverable. Leave no placeholders or deferred remainder.
+-2. Re-read it as a domain expert and replace the cheap version of each part.
+-3. Hunt correctness, integration, portability, performance, and evidence defects. Fix what you find.
+-4. Apply low-cost polish, then repeat until a full improvement pass finds nothing.
+-
+-Finish a leaf only after the pass is clean and every gate is met with evidence. A visibly abandoned gate ends execution honestly but leaves the leaf in handoff state, not finished.
++Finish a leaf only after every gate is met with evidence. A visibly abandoned gate ends execution honestly but leaves the leaf in handoff state, not finished.
+ 
+ ## Author gates that can fail honestly
+ 
