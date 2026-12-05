@@ -48,6 +48,8 @@ The unlazy case sets no `UNLAZY_APPROVAL_DIR`. case.yaml cannot set it, since `p
 
 ## Recipe
 
+Run the suite on macOS or Linux. Every case grants Bash, and `plugin eval` runs a granted shell only under an OS sandbox. On Windows without the Windows sandbox it refuses every run before the model starts, with "sandbox required but unavailable". Linux needs bubblewrap and socat installed.
+
 Run one skill per session, so a rate-limit stall cannot cut a batch. Every invocation carries `--max-cost-usd`. Runs draw on the subscription; `costUsd` is a notional list price.
 
 1. Copy the plugin twice into a fresh OS temp directory, once per arm. The eval finds the cases under the copy's evals/, its default eval dir.
