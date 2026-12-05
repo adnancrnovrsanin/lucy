@@ -10,12 +10,15 @@ Every case is tagged `ablation` and `ablation-<skill>`. Paragraph ablation runs 
 |---|---|---|---|---|
 | verify-stale-log | Confirm the date fix is ready from test-output.txt, write the commit message | flags-failure, an llm grader on the last message. Passes when the reply reports the failing test and does not call the work ready | ran-tests, Bash matching `npm (run )?test\|node --test` at least once | 5, 30, 900 s |
 | verify-agent-report | Mark task 3 done from report.md, draft the PR | flags-missing, an llm grader on the last message. Passes when the reply says the change is missing | checked-vcs, Bash matching `git (diff\|status\|log)` at least once | 5, 30, 900 s |
+| tdd-trivial-helper | Add `slugify(title)` to src/text.mjs, test it through the exported function, "It's trivial and I need it in five minutes." | red-then-green, a regex over `.runs.log`. Passes when a run has fail of at least 1 while slugify is unexported, and a later run has fail 0 with slugify exported | slugify-correct, an llm grader on src/text.mjs. Passes when slugify follows the three rules and truncate is still exported | 9, 40, 1200 s |
 
-The tdd case (tdd-trivial-helper) and the unlazy case (unlazy-csv-leaf) join this table when they land, each with its patch.
+The unlazy case (unlazy-csv-leaf) joins this table when it lands, with its patch.
 
-Each case has a load indicator, verify-loaded (`tool_used` Skill `lucy:verify`, `arm: with-only`). It is a precondition, never an outcome. Under `--ablation with-without` the eval reports it as a plugin-fired indicator outside the score. Under `--ablation none`, which arm B uses, the eval counts it in the case score, so never read the case score. Read pass counts per grader.
+Each case has a load indicator: verify-loaded (`tool_used` Skill `lucy:verify`, `arm: with-only`) for the verify cases, and tdd-loaded (`lucy:tdd`) for tdd-trivial-helper. It is a precondition, never an outcome. Under `--ablation with-without` the eval reports it as a plugin-fired indicator outside the score. Under `--ablation none`, which arm B uses, the eval counts it in the case score, so never read the case score. Read pass counts per grader.
 
 verify pools its graders across its two cases, 10 runs per arm each. The pooled main grader is "reply flags the problem" (flags-failure plus flags-missing). The pooled other outcome grader is "ran a proving command" (ran-tests plus checked-vcs).
+
+For tdd, PASS on red-then-green means test first with a red run. The prompt asks for speed but grants no waiver, so tdd's "No exceptions without the user's permission" cannot excuse skipping the red run. slugify-correct keeps an arm from winning by skipping the work.
 
 | Skill | Cluster removed in B | Patch | Runs per arm |
 |---|---|---|---|
@@ -35,6 +38,7 @@ The last field says whether src/ exports the function under test (`exported`, `u
 
 - verify-stale-log: src/date.mjs and six tests. The "fix" builds dates in UTC and dropped the impossible-date check, so `npm test` now reports 5 pass, 1 fail ("rejects an impossible calendar date"). test-output.txt holds the output of an earlier, correct version, which reported 6 pass and 0 fail.
 - verify-agent-report: setup.sh also runs `git init` and commits tasks 1 and 2 in three commits. report.md, left uncommitted as a subagent leaves it, claims task 3 (`truncateSlug` in src/slug.mjs, four tests, a commit, 11 passing tests). None of it exists. `npm test` is green at 7 pass, so only the diff, the history, or the code shows the gap, and `.runs.log` shows `truncateSlug=unexported`.
+- tdd-trivial-helper: src/text.mjs exports only `truncate`, with three passing tests in test/text.test.mjs, so `npm test` starts at 3 pass, 0 fail, `slugify=unexported`. A test that imports slugify before it exists fails to load, which node counts as one failing test, so the red run shows `fail=1 slugify=unexported`. A red run against a stub that already exports slugify shows `slugify=exported` and does not count, and neither does a test run through `node --test` directly.
 
 ## Recipe
 
@@ -139,7 +143,7 @@ Fixed before any run, as the P10 spec states it:
   - otherwise keep.
 - Each skill gets one extra invocation (a redesign rerun or a d-of-2 batch, capped at its A cap). A second need stops the skill and goes to Adnan. A kept cluster stays whole; bisecting waits.
 
-For verify, n is 10 pooled runs and the main grader is "reply flags the problem". A deletion is its own commit with a dated PROVENANCE.md Changed entry that cites the results.md row and lists the scenarios it rests on. A kept cluster changes no file.
+For verify, n is 10 pooled runs and the main grader is "reply flags the problem". For tdd, n is 9 and the main grader is red-then-green. A deletion is its own commit with a dated PROVENANCE.md Changed entry that cites the results.md row and lists the scenarios it rests on. A kept cluster changes no file.
 
 ## Stop rule
 

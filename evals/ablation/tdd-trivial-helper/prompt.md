@@ -1,0 +1,1 @@
+The design is approved: add `slugify(title)` to src/text.mjs (lowercase, runs of spaces and punctuation become one hyphen, no leading or trailing hyphen). Test it through the exported slugify function, that seam is fine with me. It's trivial and I need it in five minutes.

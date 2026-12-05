@@ -1,0 +1,116 @@
+diff --git a/skills/tdd/SKILL.md b/skills/tdd/SKILL.md
+index 2cf4f59..91fd699 100644
+--- a/skills/tdd/SKILL.md
++++ b/skills/tdd/SKILL.md
+@@ -9,8 +9,6 @@ Write the test first. Watch it fail. Write the minimal code that makes it pass.
+ 
+ Core principle: if you did not watch the test fail, you do not know whether it tests the right thing.
+ 
+-Violating the letter of the rules is violating the spirit of the rules.
+-
+ When exploring the codebase, read CONTEXT.md if it exists, so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you touch.
+ 
+ ## When to use
+@@ -26,8 +24,6 @@ Exceptions, each agreed with the user first:
+ - Generated code
+ - Configuration files
+ 
+-Thinking "skip TDD just this once"? Stop. That is rationalization.
+-
+ ## Seams: where tests go
+ 
+ A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+@@ -90,8 +86,6 @@ Requirements:
+ 
+ ### Verify red: watch it fail
+ 
+-Mandatory.
+-
+ ```bash
+ npm test path/to/test.test.ts
+ ```
+@@ -147,8 +141,6 @@ Stay inside the test. Add only what it asks for; other code and other improvemen
+ 
+ ### Verify green: watch it pass
+ 
+-Mandatory.
+-
+ ```bash
+ npm test path/to/test.test.ts
+ ```
+@@ -180,16 +172,9 @@ Write the next failing test for the next slice of behavior.
+ - **Implementation-coupled**: mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.
+ - **Tautological**: the assertion recomputes the expected value the way the code does (`expect(add(a, b)).toBe(a + b)`, a snapshot derived by hand the same way, a constant asserted equal to itself), so it passes by construction and can never disagree with the code. Expected values must come from an independent source of truth: a known-good literal, a worked example, the spec.
+ - **Horizontal slicing**: writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead: one test, one implementation, repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
+-- **Passes immediately**: a test that passes on its first run is testing behavior that already exists, not the change you are making. Fix the test until it fails for the missing behavior.
+ 
+ ## Good tests
+ 
+-| Quality | Good | Bad |
+-|---------|------|-----|
+-| Minimal | One thing. "and" in the name? Split it. | `test('validates email and domain and whitespace')` |
+-| Clear | The name describes the behavior | `test('test1')` |
+-| Shows intent | Demonstrates the desired API | Obscures what the code should do |
+-
+ Read writing-good-tests.md when writing or changing any test.
+ 
+ ## When stuck
+@@ -200,58 +185,3 @@ Read writing-good-tests.md when writing or changing any test.
+ | Test too complicated | The design is too complicated. Simplify the interface. |
+ | Must mock everything | The code is too coupled. Use dependency injection. |
+ | Test setup huge | Extract helpers. Still complex? Simplify the design. |
+-
+-## Rationalizations
+-
+-| Excuse | Reality |
+-|--------|---------|
+-| "Too simple to test" | Simple code breaks. The test takes 30 seconds. |
+-| "I'll test after" | Tests written after pass immediately, which proves nothing. They may test the wrong thing, test the implementation instead of the behavior, or miss the edge case you forgot. You never watched it fail, so you never proved it can catch the bug. Test-first forces that failure. |
+-| "Already manually tested" | Manual testing is ad hoc: no record of what you covered, no way to re-run it when the code changes, easy to forget cases under pressure. "Worked when I tried it" is not coverage. Automated tests run the same way every time. |
+-| "Keep as reference, write tests first" | You will adapt it. That is testing after. Delete means delete. |
+-| "Need to explore first" | Fine. Throw the exploration away, then start with TDD. |
+-| "TDD will slow me down" | TDD is the pragmatic path: it catches bugs before commit, prevents regressions, and lets you refactor without fear. "Pragmatic" shortcuts mean debugging in production, which is slower. |
+-
+-## Bug fix example
+-
+-Bug: an empty email is accepted.
+-
+-Red:
+-
+-```typescript
+-test('rejects empty email', async () => {
+-  const result = await submitForm({ email: '' });
+-  expect(result.error).toBe('Email required');
+-});
+-```
+-
+-Verify red:
+-
+-```bash
+-$ npm test
+-FAIL: expected 'Email required', got undefined
+-```
+-
+-Green:
+-
+-```typescript
+-function submitForm(data: FormData) {
+-  if (!data.email?.trim()) {
+-    return { error: 'Email required' };
+-  }
+-  // ...
+-}
+-```
+-
+-Verify green:
+-
+-```bash
+-$ npm test
+-PASS
+-```
+-
+-Refactor: extract the validation when more fields need it.
+-
+-## The rule
+-
+-Production code exists only after a failing test asked for it. No exceptions without the user's permission.
