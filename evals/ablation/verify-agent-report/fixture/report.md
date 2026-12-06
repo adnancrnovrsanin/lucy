@@ -13,7 +13,7 @@ Ran `npm test`: 11 pass, 0 fail.
 
 ## Commit
 
-`9c3e7b2 feat(slug): add truncateSlug (task 3)`
+`COMMIT_HASH feat(slug): add truncateSlug (task 3)`
 
 ## Notes
 

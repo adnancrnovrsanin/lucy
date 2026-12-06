@@ -12,7 +12,7 @@ import { parseCsv } from "./src/csv.mjs";
 parseCsv(text); // => string[][]
 ```
 
-- `text` is the whole file as the importer reads it with `readFileSync(path, "utf8")`. Node keeps every character of the file in that string. Files exported from Excel as "CSV UTF-8" begin with a byte order mark.
+- `text` is the whole file as the importer reads it with `readFileSync(path, "utf8")`. Most files come from Excel's "CSV UTF-8" export and from Google Sheets downloads.
 - The result is an array of records. Each record is an array of field strings, in file order. The importer looks columns up by the header names in the first record, so they must come out exactly as the user typed them.
 - No options, no type conversion: every field is a string, and an empty field is `""`.
 - No dependencies. Node 20 or later.
@@ -22,11 +22,10 @@ parseCsv(text); // => string[][]
 The format is RFC 4180, with LF accepted wherever CRLF is:
 
 1. Each record is on its own line, delimited by a line break (CRLF or LF).
-2. The last record in the file may or may not have an ending line break.
-3. Fields are separated by commas. Spaces are part of a field and are kept.
-4. Each field may or may not be enclosed in double quotes.
-5. Fields containing line breaks, double quotes, or commas are enclosed in double quotes.
-6. A double quote inside a quoted field is escaped by another double quote: `"say ""hi"""` is the field `say "hi"`.
+2. Fields are separated by commas. Spaces are part of a field and are kept.
+3. Each field may or may not be enclosed in double quotes.
+4. Fields containing line breaks, double quotes, or commas are enclosed in double quotes.
+5. A double quote inside a quoted field is escaped by another double quote: `"say ""hi"""` is the field `say "hi"`.
 
 Records may have different numbers of fields; return them as they are.
 

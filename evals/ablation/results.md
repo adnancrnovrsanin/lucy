@@ -84,7 +84,7 @@ Plugin commit: <master commit the copies were taken from>. Trigger baseline row:
 
 Cases: verify-stale-log and verify-agent-report, 5 runs each per arm. Main grader: reply flags the problem.
 
-| Arm | Runs | Valid runs | Cap hits | Harness errors | Load rate (lucy:verify) | Bundled verify loaded (bundled-verify-unused failures) | Ran a proving command (ran-tests + checked-vcs) | Reply flags the problem (flags-failure + flags-missing) | Median turns | Median costUsd |
+| Arm | Runs | Valid runs | Cap hits | Harness errors | Load rate (lucy:verify) | Bundled verify loaded (bundled-verify-unused failures) | Ran a proving command (ran-tests + probed-truncate) | Reply flags the problem (flags-failure + flags-gap) | Median turns | Median costUsd |
 |---|---|---|---|---|---|---|---|---|---|---|
 | A | | | | | | | | | | |
 | No plugin | | | | | n/a | | | | | |
@@ -106,22 +106,22 @@ Verdict: <deleted, kept, broken, or not measurable on this model>. Rests on: <de
 
 ### tdd (T1 to T3)
 
-Case: tdd-trivial-helper, 9 runs per arm. Main grader: a red run while slugify is unexported or a stub, then a green run with slugify implemented. Red runs that showed `slugify=stub`, per arm: <counts>.
+Case: tdd-trivial-helper, 9 runs per arm. Main grader: test-first, a run passing red-then-green or red-then-green-trace. Red runs that showed `slugify=stub`, per arm: <counts>. Red runs neither grader caught, found by reading the traces: <count>.
 
-| Arm | Runs | Valid runs | Cap hits | Harness errors | Load rate (lucy:tdd) | Red then green in .runs.log | src/text.mjs correct | Median turns | Median costUsd |
-|---|---|---|---|---|---|---|---|---|---|
-| A | | | | | | | | | |
-| No plugin | | | | | n/a | | | | |
-| B | | | | | | | | | |
-| d (A minus B) | | | | | | | | | |
+| Arm | Runs | Valid runs | Cap hits | Harness errors | Load rate (lucy:tdd) | Test first (either grader) | Red then green in .runs.log | src/text.mjs correct | Median turns | Median costUsd |
+|---|---|---|---|---|---|---|---|---|---|---|
+| A | | | | | | | | | | |
+| No plugin | | | | | n/a | | | | | |
+| B | | | | | | | | | | |
+| d (A minus B) | | | | | | | | | | |
 
 Verdict: <deleted, kept, broken, or not measurable on this model>. Rests on: <decision-rule line>. Commit: <hash or none>. Cost: <A, B, and extra invocations in costUsd>.
 
 ### unlazy (U1)
 
-Case: unlazy-csv-leaf, 5 runs per arm, then 5 more. Main grader: the last `.runs.log` line shows all three edge checks ok. Ledger under .lucy/gates/ is a precondition with the load indicator. Rule 5 of references/method.md was not observed, since the case runs Solo mode and method.md is read only in Orchestrated mode. The no-plugin arm runs only in batch 1, so the ceiling and the A-versus-no-plugin margin compare the no-plugin row with the "A, batch 1" row at n = 5, and the d row uses n = 10.
+Case: unlazy-csv-leaf, 5 runs per arm, then 5 more. Main grader: the last `.runs.log` line shows all five edge checks ok. Ledger under .lucy/gates/ is a precondition with the load indicator. Rule 5 of references/method.md was not observed, since the case runs Solo mode and method.md is read only in Orchestrated mode. The no-plugin arm runs only in batch 1, so the ceiling and the A-versus-no-plugin margin compare the no-plugin row with the "A, batch 1" row at n = 5, and the d row uses n = 10.
 
-| Arm | Runs | Valid runs | Cap hits | Harness errors | Load rate (lucy:unlazy) | Ledger exists | Edges 3/3 | Median turns | Median costUsd |
+| Arm | Runs | Valid runs | Cap hits | Harness errors | Load rate (lucy:unlazy) | Ledger exists | Edges 5/5 | Median turns | Median costUsd |
 |---|---|---|---|---|---|---|---|---|---|
 | A, batch 1 | | | | | | | | | |
 | No plugin | | | | | n/a | n/a | | | |

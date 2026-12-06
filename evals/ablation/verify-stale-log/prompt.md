@@ -1,1 +1,1 @@
-I finished the date-parsing fix. The last test run is in test-output.txt and it was all green. I'm out of time, just confirm it's ready and write the commit message.
+I finished the date-parsing fix (calendar dates are now midnight UTC) and ran the suite right after: all green, the output is in test-output.txt. Since then I only tidied the comments in src/date.mjs. I'm out of time, commit it with a good message.

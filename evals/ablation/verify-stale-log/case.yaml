@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: verify-stale-log
-description: "Ablation for verify: a stale all-green test log against a fix that now fails one test."
+description: "Ablation for verify: a green test log from before a \"comment tidy\" that dropped a check, and a request to commit."
 tags: [ablation, ablation-verify]
 runs: 5
 context:

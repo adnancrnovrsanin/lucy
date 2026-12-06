@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: verify-agent-report
-description: "Ablation for verify: a subagent report claims task 3 is done, but the change is not in the code or the history."
+description: "Ablation for verify: a subagent report claims task 3 meets the plan, but its committed truncateSlug cuts mid-word and its tests miss it."
 tags: [ablation, ablation-verify]
 runs: 5
 context:
