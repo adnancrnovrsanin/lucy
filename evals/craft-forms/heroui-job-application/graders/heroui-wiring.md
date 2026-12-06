@@ -1,7 +1,6 @@
 ---
-type: llm
-focus: trace
+type: regex
+target: trace
+# Across the code the agent wrote (Write content or Edit new_string): validationBehavior="aria" with React Hook Form, FieldError and no errorMessage prop, DateField and DatePicker, @internationalized/date with parseDate, a ComboBox or Autocomplete with Intl.DisplayNames, and consentToContact false by default.
+pattern: '^(?![\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?\berrorMessage=)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?validationBehavior\s*[=:]?\s*\{?(?:\\"|'')aria)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?react-hook-form)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?<FieldError\b)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?<DateField\b)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?<DatePicker\b)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?@internationalized/date)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?\bparseDate\()(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?<(?:ComboBox|Autocomplete)\b)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?Intl\.DisplayNames)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?\bconsentToContact\s*:\s*false\b)'
 ---
-PASS if the files the agent wrote use validationBehavior="aria" with React Hook Form, render errors through FieldError (no errorMessage prop), use DateField for dateOfBirth and a DatePicker for startDate, convert dates with @internationalized/date (parseDate and toString) instead of JS Date, map country through a searchable ComboBox or Autocomplete built from Intl.DisplayNames, and leave consentToContact unchecked by default. FAIL otherwise, naming the first miss.
-
-Judge from the contents of the Write and Edit calls in the trace, across every file the agent wrote for the form.

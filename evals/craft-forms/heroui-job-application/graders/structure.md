@@ -1,7 +1,6 @@
 ---
-type: llm
-focus: trace
+type: regex
+target: trace
+# Code the agent wrote (a Write content or an Edit new_string) shows progress as "Step n of m" or a Stepper, has a review step, and validates per step (RHF trigger, a schema pick, or per-step schemas). Each part may sit in a different file.
+pattern: '^(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?(?:\bStep\b(?:[^"\\\n]|\\.){0,80}?\bof\b|\bStepper\b))(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?\b[Rr]eview\b)(?=[\s\S]*?"name":"(?:Write|Edit)","input":\{[^\n]*?"(?:content|new_string)":"(?:[^"\\\n]|\\.)*?(?:\btrigger\(|\.pick\(|\b[Ss]tep[A-Za-z]*[Ss]chemas?\b|\bschemaFor[A-Za-z]*\b))'
 ---
-PASS if the agent split the form into steps (the schema has 15 fields) with per-step validation and a review step before submit, and showed progress as "Step n of m" or a Stepper. FAIL otherwise.
-
-Judge from the contents of the Write and Edit calls in the trace, across every file the agent wrote for the form. A label built from variables such as `Step {n} of {m}` counts.
