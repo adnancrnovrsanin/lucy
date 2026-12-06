@@ -90,6 +90,30 @@ The record inventory plus the page kind, surfaces, sections or tabs, related rec
 The project's shared set of details page parts (header, highlights, field groups, sections, activity, state views) that every details page in the project reuses.
 _Avoid_: page template, layout kit
 
+**Highlights**:
+The 3 to 6 key facts of a record shown under a details page's title and not repeated below it.
+_Avoid_: summary, key facts bar
+
+**Field group**:
+A labelled set of a record's fields on a details page, grouped as the create form groups them.
+_Avoid_: card, panel
+
+**Rail**:
+The narrow side column of a details page that holds status, owner, metadata, and relations beside the main column.
+_Avoid_: sidebar, aside
+
+**Edit surface**:
+Where a details page field is edited: inline, a picker that commits on select, a section or drawer edit, or a separate edit route.
+_Avoid_: edit mode, editor
+
+**Related collection**:
+A set of other records linked to the one a details page shows, previewed on the page and linked to the filtered list.
+_Avoid_: child list, sub-table
+
+**Inspect section**:
+The optional section of a developer record's details page that shows its raw JSON, logs, and events; unrelated to the inspect skill.
+_Avoid_: debug panel, raw view
+
 **Peek**:
 A details page shown in a side sheet or modal over the list it was opened from, the same component as the full page and addressable by URL.
 _Avoid_: preview, quick view, drawer (for the peek itself)

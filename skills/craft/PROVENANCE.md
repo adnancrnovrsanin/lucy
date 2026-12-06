@@ -163,7 +163,7 @@ Changed: restated as short rules; no example code is copied.
 - shadcn-ui/ui at 96da9cc7f1aa10580a3741664e2a77c721206c00 (MIT).
 - Material React Table and Mantine React Table (MIT).
 - Supabase at 845ed5a1e3e8e39f8eef41b2875be4e7a9b8bdfc (Apache-2.0) and PostHog at fbf1e0015fba76b0e5407a308ed4fad3342049f8 (MIT outside ee/).
-- Carbon at 5e9cd1da43c32d3d3b991dc947b427f674da61a8 (Apache-2.0), Primer at 87f799f202ec95df15c99f473c9c0c803da8e6b3 (MIT), Polaris at 3f7954ae42fabf26d63cee68c23ceebfd7ef0972 (MIT), and GOV.UK Design System at 14ef0f3cad54b5e42c58b4a080d2dd54617b443a (MIT).
+- Carbon at 5e9cd1da43c32d3d3b991dc947b427f674da61a8 (Apache-2.0), Primer at 87f799f202ec95df15c99f473c9c0c803da8e6b3 (MIT), Polaris at 3f7954ae42fabf26d63cee68c23ceebfd7ef0972 (MIT with Shopify's use restriction; only the layout idea is used, no text or code), and GOV.UK Design System at 14ef0f3cad54b5e42c58b4a080d2dd54617b443a (MIT).
 - nuqs at d9dc5c2a51af9d1d6276e002415028e194bcfaab (MIT) and liqe at 011ff2a0602309cae84f7074959e40f88090c747 (BSD-3-Clause).
 
 ## Ideas only, licence forbids copying
@@ -178,7 +178,7 @@ The research synthesis is in docs/notes/2026-10-27-tables-research.md; the sourc
 
 ## Details playbook sources, studied 2026-10-28
 
-The details playbook (details.md and details/) was written for Lucy from the research model in .lucy/notes/2026-10-28-details-research/ (not shipped). Each entry below names what was adapted and where. Text is restated in our words; no code is copied.
+The details playbook (details.md and details/) was written for Lucy from a research model that was not published; the design as built is in docs/superpowers/specs/2026-10-28-craft-details-playbook-design.md. Each entry below names what was adapted and where. Text is restated in our words; no code is copied.
 
 ## https://github.com/patternfly/patternfly-org, commit 8e08661e4e3f58644570bc9a4db75eb7884f3947 (MIT)
 
@@ -195,7 +195,7 @@ Changed: restated; the wording of the leave dialog buttons is ours.
 Taken: the saving rules (explicit save, never disable the save button), the loading delay and the error isolation rules, in details/editing.md and details/states.md.
 Changed: restated as rules with our reasons.
 
-## https://github.com/Shopify/polaris, commit 3f7954ae42fabf26d63cee68c23ceebfd7ef0972 (MIT)
+## https://github.com/Shopify/polaris, commit 3f7954ae42fabf26d63cee68c23ceebfd7ef0972 (MIT with Shopify's use restriction)
 
 Taken: the main column plus side rail layout and the skeleton title rule, in details/anatomy.md and details/states.md.
 Changed: the 2/3 and 1/3 split is stated as a default, not a requirement.
@@ -270,4 +270,4 @@ Cloudscape, Atlassian, Elastic EUI, docyrus design skills, ensi, TMS-ADMIN, thom
 
 ## Tier
 
-model-invoked (tier 2): the model must apply it unasked whenever it builds or changes a form or input flow (ADR-0008).
+model-invoked (tier 2): the model must apply it unasked whenever it builds or changes a form, input flow, data table, or details page (ADR-0008).
