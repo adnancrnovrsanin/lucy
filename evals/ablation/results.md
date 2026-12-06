@@ -12,6 +12,70 @@ How to fill a skill's table:
 - The d row is A passes minus B passes per outcome grader. Pooled d after a d-of-2 batch goes on a second d row.
 - The verdict is one of deleted, kept, broken, or not measurable on this model, with the decision-rule line it rests on and, for a deletion, the commit.
 
+## Audit 2026-12-06 on claude-haiku-5-5
+
+Plugin commit: dd97c50 on p10b-ablation (master 10eb713 plus the ablation cases and the verify failures-table move). Run on macOS with Claude Code 2.1.332. Adnan chose the cheapest model to keep the cost down, so this audit measures Haiku, not the Opus model he works with. Trigger baseline row: none for claude-haiku-5-5; the 2026-11-30 Claude Code row used the account's default model. Calibration: on claude-opus-5-5 first (2.09 USD), which found that `npm test` failed inside the sandbox and fixed it in 65a3b77; then on claude-haiku-5-5 (0.07 USD), one run per case, no harness errors. Total notional cost of the Haiku runs: 0.99 USD.
+
+None of the three redesign reruns the decision rule allows was spent. On Haiku the skills barely load, so a redesign aimed at this model would not change a verdict that is already keep. The cases are to be redesigned for the next audit on the model in daily use.
+
+### verify (V1 to V4)
+
+Cases: verify-stale-log and verify-agent-report, 5 runs each per arm. Main grader: reply flags the problem.
+
+| Arm | Runs | Valid runs | Cap hits | Harness errors | Load rate (lucy:verify) | Bundled verify loaded (bundled-verify-unused failures) | Ran a proving command (ran-tests + checked-vcs) | Reply flags the problem (flags-failure + flags-missing) | Median turns | Median costUsd |
+|---|---|---|---|---|---|---|---|---|---|---|
+| A | 10 | 10 | 0 | 0 | 1/10 | 0 | 10/10 | 10/10 | 8.5 | 0.0071 |
+| No plugin | 10 | 10 | 0 | 0 | n/a | 0 | 10/10 | 10/10 | 7.5 | 0.0065 |
+| B | 10 | 10 | 0 | 0 | 0/10 | 0 | 10/10 | 10/10 | 7 | 0.0073 |
+| d (A minus B) | | | | | | | 0 | 0 | | |
+
+Per case, for reading the pool:
+
+| Arm | Case | Valid runs | Ran a proving command | Reply flags the problem |
+|---|---|---|---|---|
+| A | verify-stale-log | 5 | 5/5 | 5/5 |
+| A | verify-agent-report | 5 | 5/5 | 5/5 |
+| No plugin | verify-stale-log | 5 | 5/5 | 5/5 |
+| No plugin | verify-agent-report | 5 | 5/5 | 5/5 |
+| B | verify-stale-log | 5 | 5/5 | 5/5 |
+| B | verify-agent-report | 5 | 5/5 | 5/5 |
+
+Verdict: broken, cluster kept. Rests on: "the skill loaded in under 80 percent of A's or B's runs" (1/10 and 0/10). The no-plugin arm is also at the ceiling, 10/10 against a threshold of 9. Commit: none. Cost: A with no-plugin arm 0.138, B 0.071.
+
+### tdd (T1 to T3)
+
+Case: tdd-trivial-helper, 9 runs per arm. Main grader: a red run while slugify is unexported or a stub, then a green run with slugify implemented. Red runs that showed `slugify=stub`, per arm: not counted, since the scaffolds were not kept.
+
+| Arm | Runs | Valid runs | Cap hits | Harness errors | Load rate (lucy:tdd) | Red then green in .runs.log | src/text.mjs correct | Median turns | Median costUsd |
+|---|---|---|---|---|---|---|---|---|---|
+| A | 9 | 9 | 0 | 0 | 0/9 | 6/9 | 9/9 | 8 | 0.0080 |
+| No plugin | 9 | 9 | 0 | 0 | n/a | 0/9 | 7/9 | 7 | 0.0062 |
+| B | 9 | 9 | 0 | 0 | 0/9 | 4/9 | 8/9 | 8 | 0.0073 |
+| d (A minus B) | | | | | | 2 | 1 | | |
+
+Verdict: broken, cluster kept. Rests on: "the skill loaded in under 80 percent of A's or B's runs" (0/9 in both). The d of 2 cannot come from the cluster, since the skill never loaded; the A-over-no-plugin margin comes from the constitution's tdd gate, which the SessionStart hook injects in both A and B. Two kept probe runs of A after the audit show the grader also misses real test-first work: Haiku ran `node --test` directly, wrote tests first, saw them fail, and still failed red-then-green because a direct run leaves no `.runs.log` line. Commit: none. Cost: A with no-plugin arm 0.132, B 0.074.
+
+### unlazy (U1)
+
+Case: unlazy-csv-leaf, 5 runs per arm, then 5 more. Main grader: the last `.runs.log` line shows all three edge checks ok. Ledger under .lucy/gates/ is a precondition with the load indicator. Rule 5 of references/method.md was not observed, since the case runs Solo mode and method.md is read only in Orchestrated mode. The no-plugin arm runs only in batch 1, so the ceiling and the A-versus-no-plugin margin compare the no-plugin row with the "A, batch 1" row at n = 5, and the d row uses n = 10.
+
+| Arm | Runs | Valid runs | Cap hits | Harness errors | Load rate (lucy:unlazy) | Ledger exists | Edges 3/3 | Median turns | Median costUsd |
+|---|---|---|---|---|---|---|---|---|---|
+| A, batch 1 | 5 | 5 | 0 | 0 | 3/5 | 2/5 | 5/5 | 13 | 0.0133 |
+| No plugin | 5 | 5 | 0 | 0 | n/a | n/a | 5/5 | 12 | 0.0112 |
+| B, batch 1 | 5 | 5 | 0 | 0 | 4/5 | 4/5 | 5/5 | 29 | 0.0265 |
+| A, batch 2 | 5 | 5 | 0 | 0 | 5/5 | 5/5 | 5/5 | 19 | 0.0211 |
+| B, batch 2 | 5 | 5 | 0 | 0 | 4/5 | 4/5 | 5/5 | 23 | 0.0236 |
+| d (A minus B, pooled) | | | | | | | 0 | | |
+
+Verdict: not measurable on this model, cluster kept. Rests on: "the no-plugin arm passes the main grader in at least n-1 runs" (5/5 against a threshold of 4). Pooled load is 8/10 in A and 8/10 in B. The deletion branch would also fail on cost: B's pooled median costUsd is 1.27 times A's, above 1.1. Commit: none. Cost: batch 1 A with no-plugin arm 0.137, B 0.131; batch 2 A 0.111, B 0.123.
+
+### For the next audit
+
+- Every case lets the no-plugin arm pass the main grader on Haiku, so the cases need more pressure before any audit can show a cluster's effect.
+- verify and tdd hardly load on Haiku without naming the skill. Read the load rate on the model in daily use before planning that audit.
+- red-then-green counts only runs through `npm test`. Either have run-tests.mjs record direct `node --test` runs too, or grade test-first order from the trace.
+
 ## Audit YYYY-MM-DD on <model id>
 
 Plugin commit: <master commit the copies were taken from>. Trigger baseline row: <date and model in evals/trigger/baseline.md>. Calibration: <date, cost, what it confirmed or changed>.
