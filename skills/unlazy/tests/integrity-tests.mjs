@@ -1623,7 +1623,8 @@ function gateLedger(dir) {
   mkdirSync(dirname(ledger), { recursive: true });
   writeFileSync(ledger, lines("# Gates: tests are not weakened", "", templateGate()));
   const approvals = join(DIR, "approvals");
-  mkdirSync(approvals, { recursive: true });
+  // gate-check rejects an approval directory that group or other can read.
+  mkdirSync(approvals, { recursive: true, mode: 0o700 });
   const result = spawnSync(process.execPath, [GATE_CHECK, "--approve", ledger], {
     cwd: dir, encoding: "utf8", env: { ...process.env, UNLAZY_APPROVAL_DIR: approvals },
   });

@@ -17,7 +17,7 @@
 //   EXPECT: INTEGRITY CLEAN
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseRaw, probeImages, readImages } from "./lib/images.mjs";
@@ -426,8 +426,14 @@ function prepareIndex(range, dir) {
     ...GIT_ENV, GIT_INDEX_FILE: join(dir, "index"), GIT_OBJECT_DIRECTORY: join(dir, "objects"),
     GIT_ALTERNATE_OBJECT_DIRECTORIES: [alternatePath(objects), ...(inherited ? [inherited] : [])].join(delimiter),
   };
-  if (existsSync(real)) copyFileSync(real, env.GIT_INDEX_FILE);
-  else git(top, ["read-tree", "HEAD"], { env });
+  // The copy keeps the index's mtime. Git rereads an entry whose file changed
+  // in the same second as the index was written (a racily clean entry); a copy
+  // stamped now would trust that entry's stat data and miss a same-size edit.
+  if (existsSync(real)) {
+    copyFileSync(real, env.GIT_INDEX_FILE);
+    const { atime, mtime } = statSync(real);
+    utimesSync(env.GIT_INDEX_FILE, atime, mtime);
+  } else git(top, ["read-tree", "HEAD"], { env });
 
   const untracked = git(top, ["ls-files", "--others", "--exclude-standard", "-z"], { env })
     .split("\0").filter((path) => path && !path.endsWith("/"));
