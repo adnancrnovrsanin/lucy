@@ -1,6 +1,6 @@
 # Provenance
 
-Authored for Lucy from the sources below, studied 2026-10-27; reports in .lucy/notes/2026-10-27-forms-research/ (not shipped).
+Authored for Lucy from the sources below, studied 2026-10-27; the synthesis is in docs/notes/2026-10-27-forms-research.md; the source reports were not published.
 
 The scan, its rules and tests, and the forms checklist moved to skills/inspect on 2026-10-27 (ADR-0009); the sections below still record what each source contributed to that material.
 
@@ -174,7 +174,7 @@ Twenty, Plane, and Dub (AGPL-3.0), and the build000r and oakoss skills (no licen
 
 NN/g on data tables and infinite scrolling, Adrian Roselli's three table articles, Sarah Higley on grids, Pencil & Paper, and the Linear, Attio, Notion, Airtable, Stripe, Retool, Clay, and Vercel Geist docs.
 
-Research reports and the synthesis are in .lucy/notes/2026-10-27-tables-research/ (not shipped).
+The research synthesis is in docs/notes/2026-10-27-tables-research.md; the source reports were not published.
 
 ## Details playbook sources, studied 2026-10-28
 

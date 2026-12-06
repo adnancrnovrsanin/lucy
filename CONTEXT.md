@@ -12,13 +12,20 @@ _Avoid_: specialist skill, domain skill
 A procedure plus its reference files for one implementation area where agents tend to cut corners, such as forms.
 _Avoid_: domain, guide, recipe
 
+**Plan step**:
+The step in every playbook where its plan (field table, table plan, or page plan) is shown to the user as a message before the first file is written.
+
 **Stack note**:
 A playbook reference file for one UI library or platform, naming which component fills each role and the library's pitfalls.
 _Avoid_: adapter, library guide
 
 **Field inventory**:
-The table a form starts from: one row per field of the data model, with its kind, constraints, chosen control, autocomplete token, and help text.
+The table a form starts from: one row per field of the data model, with its value kind, requiredness, default, constraints, options, and source.
 _Avoid_: field list, form spec
+
+**Field table**:
+The field inventory after the audit, one row per visible field with its control, validation, and autocomplete token; the form's plan, approved before it is built.
+_Avoid_: form plan, field map (the field map is the reference file that picks controls)
 
 **Form size**:
 The band a form falls in by visible fields: small up to 4, medium 5 to 8, large above 8 or with 3 or more sections.
@@ -48,6 +55,14 @@ _Avoid_: column config, column defs (for the registry as a whole)
 **Kind layer**:
 The project's shared set of value presentations, filter controls, and inputs, one per value kind, that every table, form, and details page in the project reuses.
 _Avoid_: cell library, renderers
+
+**Filter surface**:
+How a data table offers filtering: a chips bar, a facet sidebar, or the filter builder, each a view of the filter tree.
+_Avoid_: filter UI, filter bar (for the choice as a whole)
+
+**Opt-in tier**:
+A data table feature added only when the table's job needs it and named with its reason: peek, power keyboard, grouping, totals, grid mode, facet sidebar, saved views, or AI filters.
+_Avoid_: extra, advanced feature
 
 **Filter tree**:
 The one shape every filter on a data table takes: groups joined by and or or, holding conditions of field, operator, and value; chips and the filter builder are views of it.
@@ -103,3 +118,17 @@ _Avoid_: lint rule, check
 **Fix-by pointer**:
 The playbook section a finding names as the place where its fix is explained.
 _Avoid_: ref, link
+
+**Item**:
+The files inspected together as one form, one data table, or one details page.
+_Avoid_: unit, target
+
+**Suppression**:
+An `inspect-ignore <rule-id>: <reason>` comment on a finding's line or the line above it; one without a reason is itself an error finding.
+_Avoid_: ignore, waiver
+
+**Not verified**:
+A checklist item an inspection could not decide, such as a browser item when the app cannot run; it is reported, never counted as a pass.
+
+**Not inspected**:
+A file the scan could not read, or an item whose review never came back; it is reported, never counted as a pass.
