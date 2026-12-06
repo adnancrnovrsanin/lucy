@@ -56,7 +56,7 @@ A failed item is an error when it shows wrong states, builds the view as an edit
 - [ ] `edit-surface` Each editable field uses the surface its scope calls for, and one edit mode is open at a time. [static] Fix by: craft/details/editing.md#choosing-the-surface
 - [ ] `pickers-undo` Single-property pickers commit on select with undo and roll back on failure. [static] Fix by: craft/details/editing.md#pickers
 - [ ] `explicit-save` Text and groups use one save button that is never disabled, Cancel restores, and leaving with changes asks. [static] Fix by: craft/details/editing.md#explicit-save
-- [ ] `conflicts` A versioned record sends its version and handles a 412 with the conflict banner. [static] Fix by: craft/details/editing.md#conflicts
+- [ ] `conflicts` A versioned record sends its version and handles a 412 or 409 with the conflict banner. [static] Fix by: craft/details/editing.md#conflicts
 - [ ] `delete-severity` Delete follows its severity, then returns to the list with its query and announces the result. [static] Fix by: craft/details/editing.md#delete
 
 ## Navigation and peek
@@ -70,7 +70,7 @@ A failed item is an error when it shows wrong states, builds the view as an edit
 
 - [ ] `query-factory` One `queryOptions` factory is shared by the loader, prefetch, list seeding, and the component. [static] Fix by: craft/details/data.md#query-factory
 - [ ] `seeded-from-list` Opening from the list renders from the list cache and revalidates. [browser] Fix by: craft/details/data.md#seeding-from-the-list
-- [ ] `no-4xx-retry` The record query does not retry 401, 403, 404, or 410. [static] Fix by: craft/details/data.md#retries
+- [ ] `no-4xx-retry` The record query does not retry 401, 403, 404, or 410, checked by hand because the scan sees only an explicit retry count; with no `retry` on the query or the QueryClient, TanStack Query retries 3 times. [static] Fix by: craft/details/data.md#retries
 - [ ] `mutations-refresh` Mutations invalidate the detail and the lists, return the promise, and roll back optimistic changes. [static] Fix by: craft/details/data.md#mutations
 
 ## Accessibility

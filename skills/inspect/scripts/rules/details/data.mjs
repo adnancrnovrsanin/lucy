@@ -448,14 +448,14 @@ export default [
     severity: 'warning',
     platform: 'web',
     why: 'The page title is set from an effect, so it is wrong on first paint and in server HTML, and a fast navigation can leave the previous record\'s title.',
-    fix: 'Set the title with the framework\'s metadata API (generateMetadata, a route head or meta export) or render a React 19 <title> element.',
-    ref: 'React docs, <title>; Next.js docs, generateMetadata',
+    fix: 'Set the title with the router\'s title API: generateMetadata in Next.js, meta in React Router, head in TanStack Router, Stack.Screen options in Expo Router.',
+    ref: 'Next.js docs, generateMetadata; TanStack Router docs, head',
     check: ({ source }) => blocks(source, /\buse(?:Layout)?Effect\s*\(\s*(?:async\s*)?\(\s*\)\s*=>\s*\{/g)
       .filter((b) => /\bdocument\s*\.\s*title\s*=(?!=)/.test(b.body))
       .map((b) => ({ index: b.open + 1 + b.body.search(/\bdocument\s*\.\s*title\s*=(?!=)/), message: 'document.title set in an effect' })),
     good: [
       { code: 'export async function generateMetadata({ params }) { const { id } = await params; const order = await getOrder(id); return { title: `Order ${order.number}` }; }', file: FILE_DETAILS },
-      { code: 'export function OrderView({ order }) { return <><title>{`Order ${order.number}`}</title><h1>Order {order.number}</h1></>; }' },
+      { code: 'export const Route = createFileRoute("/orders/$orderId")({ loader: ({ params }) => getOrder(params.orderId), head: ({ loaderData }) => ({ meta: [{ title: `Order ${loaderData.number}` }] }) });' },
       { code: 'useEffect(() => { if (document.title === "x") track(); }, []);' },
     ],
     bad: [

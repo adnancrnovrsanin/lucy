@@ -202,7 +202,7 @@ What a value is lives in skills/craft/kinds.md, shared by the forms, tables, and
 - Inline edit: a real "Edit <field>" button, focus into the field, Enter saves a single-line field, Escape cancels, focus returns to the button. The editor remounts on a record-version counter, not on the id.
 - Pickers commit optimistically with an undo toast, roll back on failure, and land in the activity feed.
 - Explicit save for free text and field groups: one save button per page, never disabled or hidden (validate on submit instead), Cancel restores, no autosave for text, checkbox groups, radios, or native selects. Leaving with changes asks "Save changes", "Discard changes and leave page", or stay.
-- Conflicts: a versioned backend gets `If-Match` with the ETag or the version field. A 412 refetches, keeps the draft, and shows a banner with "Review changes" and "Overwrite". No silent retry.
+- Conflicts: a versioned backend gets `If-Match` with the ETag or the version field. A 412, or a 409 when the version travels in the body, refetches, keeps the draft, and shows a banner with "Review changes" and "Overwrite". No silent retry.
 - Delete by severity: archive or soft delete with undo where the backend allows it; otherwise a specific confirm that names what breaks, with initial focus on Cancel; typing the name only for a cascading delete. Afterwards the list opens with its query string kept, and the result is announced.
 
 ### Navigation and activity (details/navigation.md, details/activity.md)

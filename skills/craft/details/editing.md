@@ -47,7 +47,7 @@ How a details page changes its record without turning into a form.
 ## Conflicts
 
 - When the backend versions records, send `If-Match` with the ETag or the version field.
-- A 412 refetches the record, keeps the draft, and shows a banner with "Review changes" and "Overwrite".
+- A 412, or a 409 when the version travels in the body, refetches the record, keeps the draft, and shows a banner with "Review changes" and "Overwrite".
 - Never retry silently.
 
 ## Delete
