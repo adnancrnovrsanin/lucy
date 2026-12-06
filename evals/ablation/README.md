@@ -65,6 +65,15 @@ Run one skill per session, so a rate-limit stall cannot cut a batch. Every invoc
    done
    ```
 
+   Then let the sandbox read npm. The eval's sandbox denies reads under the home directory except the PATH directories, so an npm that a version manager such as nvm installs as a symlink into lib/ fails inside a run with "Cannot find module .../bin/npm". The agent then falls back to `node run-tests.mjs`, which still writes `.runs.log`, so the failure is easy to miss. Putting each npm package directory on PATH adds it to the sandbox's read list. In the same shell as the eval commands:
+
+   ```bash
+   NPM_PKGS="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r d; do
+     [ -L "$d/npm" ] && dirname "$(dirname "$(realpath "$d/npm")")"
+   done | paste -sd: -)"
+   export PATH="${NPM_PKGS:+$NPM_PKGS:}$PATH"
+   ```
+
 2. Patch B. Check first; if the check fails, the skill changed since the patch was made, so regenerate the patch with `git diff` against the current SKILL.md before going on. `core.autocrlf=false` keeps the patched file at LF, since Git for Windows converts it to CRLF outside a repository.
 
    ```bash
@@ -83,7 +92,7 @@ Run one skill per session, so a rate-limit stall cannot cut a batch. Every invoc
      --threshold 0 -j 3 --max-cost-usd 10 --json "$REPO/evals/results/ablation-calibration.json"
    ```
 
-   Confirm that the scaffold holds the fixture, and for verify-agent-report the three commits and the untracked report.md. Confirm also that `.runs.log` gained a line when the agent ran `npm test`, that `--model` was accepted, that every free grader both passes and fails as intended across the two arms, and whether bundled-verify-unused failed in any arm. For tdd-trivial-helper, note whether a red run shows `slugify=stub`. For unlazy-csv-leaf, also confirm that the `.runs.log` lines end with `edges: x/3`, that approval records landed under the sandbox home's `.lucy/approved` and not in the scaffold or the operator's `~/.lucy/approved`, that `gate-check.mjs --approve` ran inside the eval, whether the Stop hook blocked, and whether the no-plugin arm already reaches `edges: 3/3`.
+   Confirm that the scaffold holds the fixture, and for verify-agent-report the three commits and the untracked report.md. Confirm also that `.runs.log` gained a line when the agent ran `npm test`, that no trace shows "Cannot find module" for npm, that `--model` was accepted, that every free grader both passes and fails as intended across the two arms, and whether bundled-verify-unused failed in any arm. For tdd-trivial-helper, note whether a red run shows `slugify=stub`. For unlazy-csv-leaf, also confirm that the `.runs.log` lines end with `edges: x/3`, that approval records landed under the sandbox home's `.lucy/approved` and not in the scaffold or the operator's `~/.lucy/approved`, that `gate-check.mjs --approve` ran inside the eval, whether the Stop hook blocked, and whether the no-plugin arm already reaches `edges: 3/3`.
 
 4. Run A, then B, with the commands below, from any directory. `--json` writes into the repo's evals/results/, which git ignores; the copies also keep a full results directory under their own evals/results/.
 
