@@ -254,7 +254,7 @@ export default [
     platform: 'all',
     why: 'The record guard returns null, so the page is blank while loading and stays blank when the fetch fails or the record is missing.',
     fix: 'Give each state its own branch: a layout-shaped skeleton while loading, an error with retry, and a not-found view when the record is absent.',
-    ref: 'craft details research, report-implementations D1 (shadcn-admin-kit show.tsx, atomic-crm CompanyShow.tsx)',
+    ref: 'defect seen in shadcn-admin-kit show.tsx and atomic-crm CompanyShow.tsx',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       const suspense = /\buseSuspenseQuery\b/.test(source.masked);
@@ -381,7 +381,7 @@ export default [
     platform: 'all',
     why: 'The only fallback for a missing record is the loading view and the file has no error branch, so a failed fetch loads forever.',
     fix: 'Branch on the query status: skeleton while pending, an error with retry when it failed, the not-found view when the record is absent.',
-    ref: 'craft details research, report-implementations D2 (refine-ui posts/show.tsx)',
+    ref: 'defect seen in refine-ui posts/show.tsx',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path) || hasErrorBranch(source)) return [];
       const m = source.masked;
@@ -491,7 +491,7 @@ export default [
     platform: 'all',
     why: 'The guard on missing data returns before the error check runs, so a failed fetch with no data shows the skeleton forever.',
     fix: 'Check the error before the missing-data guard: pending, then error, then not found, then the page.',
-    ref: 'craft details research, report-implementations D3 (medusa order-detail.tsx)',
+    ref: 'defect seen in medusa order-detail.tsx',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       const out = [];
@@ -578,7 +578,7 @@ export default [
     platform: 'all',
     why: 'Every error becomes "not found", so an outage or an expired session tells the user the record does not exist.',
     fix: 'Show not found only for a 404 (error.status === 404, isNotFound(error), or a NotFoundError); send every other error to the error state with retry.',
-    ref: 'craft details research, report-implementations D4 (react-admin useShowController.ts, plane page.tsx, Kiranism product-view-page.tsx)',
+    ref: 'defect seen in react-admin useShowController.ts, plane page.tsx, and Kiranism product-view-page.tsx',
     check: ({ source, path }) => {
       const errorRoute = isErrorFile(path) && DYNAMIC_SEGMENT.test(path);
       if (!isDetailsFile(source, path) && !errorRoute) return [];
@@ -707,7 +707,7 @@ export default [
     platform: 'all',
     why: 'The code maps error statuses and handles 404 but never 403, so a permission failure falls into the generic error or a misleading message.',
     fix: 'Handle 403 explicitly: route it to the not-found view by default, or to "You don\'t have access to this <type>" when the viewer already knows the record exists.',
-    ref: 'craft details research, report-implementations D7 (medusa error-boundary.tsx); PatternFly UnauthorizedAccess',
+    ref: 'defect seen in medusa error-boundary.tsx; PatternFly UnauthorizedAccess',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path) && !isBoundaryFile(source, path)) return [];
       const at = source.masked.search(STATUS_MAP);

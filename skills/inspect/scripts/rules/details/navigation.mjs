@@ -128,7 +128,7 @@ export default [
     platform: 'web',
     why: 'The tab is read from the URL once as an uncontrolled default, so Back and Forward change the URL but not the open tab.',
     fix: 'Control the tabs from the URL: value from the parsed tab param and onValueChange writing it back with replace.',
-    ref: 'craft details research, report-implementations D15; Radix Tabs controlled value',
+    ref: 'Radix Tabs controlled value',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       const names = urlNames(source);
@@ -156,7 +156,7 @@ export default [
     platform: 'web',
     why: 'The tab param is read from the URL and used as is, so a stale or hand-edited link opens a tab that does not exist and shows a blank panel.',
     fix: 'Parse the tab param against the list of tabs (a literal parser, validateSearch with an enum, or an allow-list check) and fall back to the default tab.',
-    ref: 'nuqs parseAsStringLiteral; TanStack Router validateSearch; craft details research, report-implementations T16',
+    ref: 'nuqs parseAsStringLiteral; TanStack Router validateSearch',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       if (/\b(parseAsStringLiteral|parseAsStringEnum|validateSearch|z\.enum|v\.picklist|\.safeParse\s*\(|\.parse\s*\()/.test(source.masked)) return [];
@@ -193,7 +193,7 @@ export default [
     platform: 'web',
     why: 'Switching tabs pushes a history entry, so Back steps through tabs instead of returning to the list.',
     fix: 'Write the tab to the URL with replace (nuqs history "replace", router.replace, navigate with replace: true).',
-    ref: 'nuqs history option; craft details research, report-engineering (tab uses replace)',
+    ref: 'nuqs history option',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       const out = [];
@@ -231,7 +231,7 @@ export default [
     platform: 'web',
     why: 'Tab paths or values are built from the tab position, so reordering or hiding a tab breaks every shared link to it.',
     fix: 'Give each tab a stable slug and use it as the path and value.',
-    ref: 'craft details research, report-implementations D16 (react-admin TabbedShowLayoutTabs)',
+    ref: 'defect seen in react-admin TabbedShowLayoutTabs',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path) && !/TabbedShowLayout/.test(source.masked)) return [];
       const IDX = '(?:index|idx|i|tabIndex|position)';
@@ -303,7 +303,7 @@ export default [
     platform: 'web',
     why: 'Back calls history.back, so a page opened from a link or a new tab leaves the app, and the control cannot be opened in a new tab.',
     fix: 'Render Back as a real link to the list URL, carrying the list query (from a from param or saved list state).',
-    ref: 'craft details research, report-engineering (back link as a real anchor)',
+    ref: 'GOV.UK Design System, back link component; HTML a element',
     check: ({ source, path }) => {
       if (!backGuard(source, path) || /(^|[\\/])@modal[\\/]/.test(path)) return [];
       return source.elements
@@ -330,7 +330,7 @@ export default [
     platform: 'web',
     why: 'Back links to the bare list path, so the filters, sort, and page the user came from are lost.',
     fix: 'Carry the list query back: a from param validated as a same-origin path, or list state restored from the URL serializer.',
-    ref: 'craft details research, report-implementations D10',
+    ref: 'GOV.UK Design System, back link component (return users to the page as they left it)',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       if (importsFrom(source, /^(ra-core|react-admin|ra-ui-materialui)$/).length) return [];
@@ -442,7 +442,7 @@ export default [
     platform: 'web',
     why: 'The record peek opens from component state, so it cannot be linked, survives no reload, and Back does not close it.',
     fix: 'Keep the peeked record id in the URL (a peek query param, or an intercepted route) and open the sheet from that.',
-    ref: 'craft details research, report-implementations D13',
+    ref: 'Next.js docs, intercepting routes (a modal with a shareable URL)',
     check: ({ source }) => {
       if (/\buseQueryState\s*\(\s*(['"`])(peek|preview|selected|record|id)\w*\1/.test(source.text) || /searchParams\.get\(\s*(['"`])(peek|preview)\1/.test(source.text)) return [];
       const STATE = /^(selected|peek|preview|active|current|viewing|open|focused)\w*(Id|Record|Row|Item|Order|Customer|Contact|Issue|Deal|Ticket|Product|User)?$|^(peek|preview)$/i;
@@ -525,7 +525,7 @@ export default [
     platform: 'web',
     why: 'The page renders a separate mobile component tree, so fixes and features land in one version and drift from the other.',
     fix: 'Render one tree and adapt it with responsive classes or container queries; branch only small parts on the viewport.',
-    ref: 'craft details research, report-implementations D25 (atomic-crm CompanyShow)',
+    ref: 'defect seen in atomic-crm CompanyShow',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       const names = declarations(source).filter((d) => /^\s*use(IsMobile|Mobile|MediaQuery|IsDesktop|Breakpoint)\w*\s*\(/.test(d.rhs)).flatMap((d) => d.names);

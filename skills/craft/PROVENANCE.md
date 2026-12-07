@@ -89,7 +89,7 @@ Changed: restated and shortened; versions are pinned in each note's Checked fact
 Taken: facts only, restated in our own words: which Pro components exist per platform (marked "Pro" in the slot and control tables of the two HeroUI notes), their handler names, value shapes, and defaults.
 Changed: nothing was copied. Pro is under the HeroUI Pro License Agreement. The notes tell the agent to read the installed package's types before relying on a Pro row, because a Pro beta can change.
 
-## GOV.UK Design System (https://design-system.service.gov.uk), the patterns and components listed in report-govuk-webdev-whatwg.md, read 2026-10-27
+## GOV.UK Design System (https://design-system.service.gov.uk), the patterns and components named under Taken, read 2026-10-27
 
 Taken: the error summary mechanics (forms/feedback.md, Error summary), the error message templates (Message shapes), the check answers review step (forms/multi-step.md, Review step), the memorable-date three-input rule, name, phone, address, password, and card field rules in forms/field-map.md, and the maxlength correction behind the character count rule.
 Changed: templates are generalized to "<thing>" patterns and told to follow the app's language and i18n setup; the date, address, and phone rules are shortened to the decisions the playbook needs.

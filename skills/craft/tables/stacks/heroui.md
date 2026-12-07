@@ -144,7 +144,7 @@ The selection bridge and the manual flags are a restatement; run them before rel
 
 ## Checked facts
 
-HeroUI at commit 70a11531, react-spectrum at commit 3280ed4b, both under `.lucy/notes/2026-10-27-tables-research/repos/`.
+heroui-inc/heroui at commit 70a11531 and adobe/react-spectrum at commit 3280ed4b.
 
 - Default `keyboardNavigationBehavior = "tab"` on `Table.Content`: `heroui/packages/react/src/components/table/table.tsx:104-118`.
 - Pagination links render a `ButtonPrimitive` with `aria-current="page"`: `heroui/packages/react/src/components/pagination/pagination.tsx:162-180`.
@@ -153,4 +153,4 @@ HeroUI at commit 70a11531, react-spectrum at commit 3280ed4b, both under `.lucy/
 - `aria-busy` is not forwarded: no match for it in `react-aria-components/src/Table.tsx`, `react-aria/src/table`, or `react-aria/src/grid`. Set it yourself.
 - Whether the sort cycle returns to unsorted: Not verified. The header calls `state.sort(node.key)` (`useTableColumnHeader.ts:81`), and the stately table package is not in the clone. The Clear sort rule does not depend on it.
 - Sticky pinning under `TableLayout`: Not verified. The pinning rule above checks it in the running app and falls back to an unpinned first column, so it does not depend on this.
-- v2 `isVirtualized` needs `rowHeight` and `maxTableHeight`, v2 and Pro DataGrid details: taken from `.lucy/notes/2026-10-27-tables-research/report-engines-extra.md`, section 2, not re-read in code.
+- v2 `isVirtualized` needs `rowHeight` and `maxTableHeight`, v2 and Pro DataGrid details: taken from an unpublished research report, not re-read in code.

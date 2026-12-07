@@ -202,7 +202,7 @@ export default [
     platform: 'all',
     why: 'A prefetch or loader writes its own inline queryKey, so it drifts from the key the component reads and the cache misses.',
     fix: 'Define the record query once as a queryOptions factory and pass or spread it in the loader, prefetch and component.',
-    ref: 'TanStack Query docs, query options; craft details research, report-engineering',
+    ref: 'TanStack Query docs, query options',
     check: ({ source }) => objectCalls(source, CLIENT_CALL_OBJECT)
       .filter((c) => /\bqueryKey\s*:\s*\[/.test(c.body))
       .map((c) => ({ index: c.index, message: 'inline queryKey in a prefetch; use the shared queryOptions factory' })),
@@ -223,7 +223,7 @@ export default [
     platform: 'all',
     why: 'The record query retries every failure, so a 404 or 403 spins for seconds of backoff before the not-found or no-access state shows.',
     fix: 'Pass a retry function that returns false for 4xx statuses and retries only network and 5xx failures a few times.',
-    ref: 'TanStack Query docs, query retries; craft details research, report-engineering',
+    ref: 'TanStack Query docs, query retries',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       return objectCalls(source, RECORD_QUERY_OBJECT)
@@ -247,7 +247,7 @@ export default [
     platform: 'all',
     why: 'The loader catches the record fetch with a no-op, so a missing or failed record renders as empty instead of reaching the not-found or error boundary.',
     fix: 'Let the record fetch throw (or throw notFound() on a 404); keep .catch(noop) only for a related-data prefetch that is not awaited.',
-    ref: 'TanStack Router docs, data loading and not-found errors; craft details research, report-engineering',
+    ref: 'TanStack Router docs, data loading and not-found errors',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       const inLoader = /\b(?:client)?[lL]oader\b/.test(source.masked) || /(^|[\\/])page\.[jt]sx?$/.test(path);
@@ -422,7 +422,7 @@ export default [
     platform: 'all',
     why: 'The record is updated with PUT or PATCH and no version or If-Match, so a second editor silently overwrites the first one\'s changes.',
     fix: 'Send the version the edit was based on (an If-Match ETag or a version field) and handle a 412 or 409 by showing the newer record.',
-    ref: 'RFC 9110 section 13.1.1, If-Match; craft details research, report-engineering',
+    ref: 'RFC 9110 section 13.1.1, If-Match',
     check: ({ source, path }) => {
       if (!isDetailsFile(source, path)) return [];
       if (/If-Match|ifMatch|\betag\b|\bETag\b|\bversion\b|\bupdatedAt\b|\bupdated_at\b|\browVersion\b|\bexpectedVersion\b/i.test(source.text)) return [];

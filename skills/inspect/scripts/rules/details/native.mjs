@@ -194,7 +194,7 @@ export default [
     platform: 'native',
     why: 'The record screen sets no header title, so the header shows the route name and VoiceOver announces no screen title.',
     fix: 'Set the title with <Stack.Screen options={{ title }} /> (a type-only title while loading, the record name once loaded).',
-    ref: 'Expo Router docs, Stack screen options; craft details research, report-native',
+    ref: 'Expo Router docs, Stack screen options',
     check: ({ source, path }) => {
       if (!isRecordScreen(source, path) || !LOADS.test(source.masked)) return [];
       if (TITLE_KEY.test(source.masked) || SPREAD_OPTS.test(source.masked)) return [];
@@ -510,7 +510,7 @@ export default [
     platform: 'native',
     why: 'The formSheet sets its title and header buttons in screen options, which Android drops for sheets, so on Android the sheet has no title.',
     fix: 'Render the title as a heading inside the sheet content (Typography.Heading) and put its actions in the content too.',
-    ref: 'Expo Router docs, modals (formSheet header on Android); craft details research, report-native',
+    ref: 'Expo Router docs, modals (formSheet header on Android)',
     check: ({ source, path }) => {
       const HEADER_OPTS = /\b(title|headerTitle|headerRight|headerLeft)\s*:/;
       const out = [];

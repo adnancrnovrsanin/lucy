@@ -164,7 +164,7 @@ export default [
     platform: 'web',
     why: 'The record name is rendered as a lower heading and the page has no h1, so the page has no top-level heading naming what it shows.',
     fix: 'Render the record display name as the one h1 of the page (pass as="h1" to header components that default to h2).',
-    ref: 'WCAG 1.3.1 and 2.4.6; Primer PageHeader (Title defaults to h2); craft details research, report-implementations D8',
+    ref: 'WCAG 1.3.1 and 2.4.6; Primer PageHeader (Title defaults to h2)',
     check: ({ source, path }) => {
       if (inLibraryDir(path) || !isDetailsFile(source, path)) return [];
       if (!isRouteFile(path) && !SHOW_ROOT.test(source.masked)) return [];
@@ -194,7 +194,7 @@ export default [
     platform: 'web',
     why: 'Label and value pairs are built from divs and spans, so assistive technology cannot tell which label belongs to which value.',
     fix: 'Render each field group as a dl, with a div around every dt and dd pair, styled as the grid.',
-    ref: 'HTML description list; GOV.UK summary list; craft details research, report-implementations D19',
+    ref: 'HTML description list; GOV.UK summary list',
     check: ({ source, path }) => {
       if (inLibraryDir(path) || !isDetailsFile(source, path)) return [];
       const flagged = [];
@@ -223,7 +223,7 @@ export default [
     platform: 'web',
     why: 'A form label names a read-only value, so screen readers announce a label with no control and the value is not tied to it.',
     fix: 'Use dt for the field name and dd for the value inside a dl; keep Label for form controls.',
-    ref: 'HTML label element; craft details research, report-implementations D18',
+    ref: 'HTML label element',
     check: ({ source, path }) => {
       if (inLibraryDir(path) || !isDetailsFile(source, path) || isFormFile(source)) return [];
       if (source.elements.some((el) => CONTROL_TAGS.has(el.tag))) return [];
@@ -246,7 +246,7 @@ export default [
     platform: 'web',
     why: 'Field names are rendered as headings, so the heading outline fills with labels and screen-reader heading navigation stops on every field.',
     fix: 'Render the fields as a dl with dt names and dd values; keep headings for section titles.',
-    ref: 'WCAG 1.3.1 and 2.4.6; craft details research, report-implementations D20',
+    ref: 'WCAG 1.3.1 and 2.4.6',
     check: ({ source, path }) => {
       if (inLibraryDir(path) || !isDetailsFile(source, path)) return [];
       // Pairs as siblings (<h5>Status</h5><p>{x}</p>...) or each in its own wrapper (<div><h5>Status</h5><div>{x}</div></div>...).
@@ -319,7 +319,7 @@ export default [
     platform: 'web',
     why: 'A related record is shown as its raw id, which means nothing to the reader and gives no way to reach that record.',
     fix: 'Show the related record\'s display name, linked to its details page, through a reference or relation field.',
-    ref: 'craft details research, report-implementations D21; react-admin ReferenceField',
+    ref: 'react-admin ReferenceField',
     check: ({ source, path }) => {
       if (inLibraryDir(path) || !isDetailsFile(source, path)) return [];
       const out = [];
@@ -361,7 +361,7 @@ export default [
     platform: 'web',
     why: 'A date is formatted inline with toLocale*String, so the format, time zone, and locale drift from the rest of the app.',
     fix: 'Format dates through the app\'s shared formatter for the value kind, with an explicit time zone.',
-    ref: 'craft details research, report-implementations D22; craft tables column kinds',
+    ref: 'craft kinds.md',
     check: ({ source, path }) => {
       if (inLibraryDir(path) || !isDetailsFile(source, path)) return [];
       const out = [];
@@ -391,7 +391,7 @@ export default [
     platform: 'web',
     why: 'A badge takes its colour from record data, so its contrast with the text is unknown and the status may be told by colour alone.',
     fix: 'Map each status to a badge variant from the design system, and keep the status text visible.',
-    ref: 'WCAG 1.4.1 and 1.4.3; craft details research, report-implementations D23',
+    ref: 'WCAG 1.4.1 and 1.4.3',
     check: ({ source, path }) => {
       if (inLibraryDir(path) || !isDetailsFile(source, path)) return [];
       return source.elements
@@ -420,7 +420,7 @@ export default [
     platform: 'web',
     why: 'An icon-only button or back link on a details page has no accessible name, so screen readers announce just "button" or "link".',
     fix: 'Name icon buttons with aria-label, such as "Back to orders", "Close", or "Copy order ID".',
-    ref: 'WCAG 4.1.2 Name, Role, Value; craft details research, report-implementations D11',
+    ref: 'WCAG 4.1.2 Name, Role, Value',
     check: ({ source, path }) => (inLibraryDir(path) || !isDetailsFile(source, path) ? [] : source.elements
       .filter((el) => (BUTTONS.has(el.tag) || (LINKS.has(el.tag) && content(el).some((c) => BACK_OR_CLOSE.test(c.tag))))
         && el.spreads.length === 0 && content(el).length > 0 && content(el).every(isIcon) && !named(el) && !rendersExpression(source, el))
@@ -445,7 +445,7 @@ export default [
     platform: 'web',
     why: 'A dialog, sheet, or drawer has no title, so it opens with no accessible name and Radix logs an error.',
     fix: 'Put a DialogTitle (or SheetTitle, DrawerTitle) holding the record name inside the content; wrap it in VisuallyHidden only if the design shows the name another way.',
-    ref: 'WAI-ARIA APG dialog pattern; Radix Dialog Title; craft details research, report-implementations D12',
+    ref: 'WAI-ARIA APG dialog pattern; Radix Dialog Title',
     check: ({ source, path }) => {
       if (inLibraryDir(path) || !isDetailsFile(source, path)) return [];
       return source.elements
@@ -482,7 +482,7 @@ export default [
     platform: 'web',
     why: 'The record\'s view page renders an edit form, so reading the record means facing editable fields and there is no read-only view.',
     fix: 'Render the view page read-only (header, dl field groups, related records) and move editing to an edit route or inline edit controls.',
-    ref: 'craft details research, report-implementations D24 (Kiranism product view page)',
+    ref: 'defect seen in Kiranism product view page',
     check: ({ source, path }) => {
       // Edit and create routes, and settings pages, are forms by purpose.
       if (inLibraryDir(path) || /(^|[\\/])(edit|new|create|settings|preferences|config|configuration|account|profile)([\\/.]|$)|[-_.](edit|new|create)[-_.]/i.test(path)) return [];

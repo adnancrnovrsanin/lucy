@@ -62,7 +62,7 @@ Write for the installed major.
 
 ## Checked facts
 
-- Feature exports (`rowSelectionFeature`, `rowSortingFeature`, `columnFilteringFeature`, `rowPaginationFeature`, `columnFacetingFeature`, `columnPinningFeature`, `columnSizingFeature`, `columnResizingFeature`, `columnVisibilityFeature`): `.lucy/notes/2026-10-27-tables-research/repos/table/packages/table-core/src`, commit c14e022.
+- Feature exports (`rowSelectionFeature`, `rowSortingFeature`, `columnFilteringFeature`, `rowPaginationFeature`, `columnFacetingFeature`, `columnPinningFeature`, `columnSizingFeature`, `columnResizingFeature`, `columnVisibilityFeature`): TanStack/table `packages/table-core/src`, commit c14e022.
 - Row model factories `createCoreRowModel`, `createSortedRowModel`, `createFilteredRowModel`, `createPaginatedRowModel`, `createFacetedRowModel`, `createExpandedRowModel`, `createGroupedRowModel`: same path, commit c14e022.
 - Pin positions `'start' | 'end'`: `repos/table/packages/table-core/src/features/column-pinning/columnPinningFeature.types.ts`, commit c14e022. `sortFn`, `manualPagination`, `rowCount`, `pageCount`, `getIsAllPageRowsSelected`, `getIsSomePageRowsSelected`, `getToggleSelectedHandler` appear in table-core src, commit c14e022.
 - Meta helper `metaHelper`, `table.options.meta`, `column.columnDef.meta`: `repos/table/docs/guide/table-and-column-meta.md`, commit c14e022. Faceting factories and `getFacetedUniqueValues`: `repos/table/docs/framework/react/guide/column-faceting.md`, commit c14e022.

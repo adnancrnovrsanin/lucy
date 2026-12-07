@@ -47,4 +47,4 @@ shadcn components are copied into the project, so the installed files are the AP
 
 ## Checked facts
 
-- Sortable header (Button, `ArrowUpDown`, `toggleSorting`, no `aria-sort`) at lines 548 to 561 and money example (`parseFloat`, `Intl.NumberFormat("en-US")`, `currency: "USD"`) at lines 346 to 361: `.lucy/notes/2026-10-27-tables-research/repos/ui/apps/v4/content/docs/components/radix/data-table.mdx`, commit 96da9cc.
+- Sortable header (Button, `ArrowUpDown`, `toggleSorting`, no `aria-sort`) at lines 548 to 561 and money example (`parseFloat`, `Intl.NumberFormat("en-US")`, `currency: "USD"`) at lines 346 to 361: shadcn-ui/ui `apps/v4/content/docs/components/radix/data-table.mdx`, commit 96da9cc.
