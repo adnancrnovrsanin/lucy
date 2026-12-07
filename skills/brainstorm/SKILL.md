@@ -1,6 +1,6 @@
 ---
 name: brainstorm
-description: "Turn an idea into an approved design: classify, interview in rounds, write the spec to .lucy/specs/."
+description: "Turn an idea into an approved design, or into an idea brief before a repo exists: classify, interview in rounds, write the spec to .lucy/specs/."
 disable-model-invocation: true
 argument-hint: "[the idea]"
 ---
@@ -11,15 +11,16 @@ Turn ideas into fully formed designs and specs through dialogue with the user. S
 
 Do not invoke any implementation skill, write any code, scaffold any project, or take any implementation action until you have told the user what you intend and they have approved it. The ceremony scales with the task; the approval gate never does.
 
-## Three paths
+## Four paths
 
 Before your first question, classify the request and say the classification out loud, for example "this looks bounded, so I'll present a short design here rather than write a spec", so the user can override it.
 
+- **Idea.** Sharpening an idea before anything is built, usually before a repository exists: a product, a feature for a project not started, a talk, a course. The output is an idea brief the user accepts, never code. When the user wants the new project built now, it is architectural instead.
 - **Spike.** A feasibility question ("can we...", "is it possible...", "quick and dirty is fine") whose output is an answer, not code you keep. Present the question and what you will try in two or three sentences, get a nod, then find out as cheaply as correctness allows. No design doc, no spec file. Report findings as a recommendation; anything you built stays labeled throwaway.
 - **Bounded.** A well-scoped change to code that already exists in this repo: a new flag, a small endpoint, a one-file fix. Understanding the kind of app is not enough; bounded means the flow you are changing is already here to read. If there is no existing flow to change, the task is not bounded. Ask the clarifying questions that matter, present a short design in chat, a few sentences to a few short paragraphs, and stop. Implementation starts only after the user says yes to that design. A bounded task's approval is as hard a gate as an architectural one. No spec file, no implementation plan document.
 - **Architectural.** New projects, new subsystems, changes that restructure how components fit together or alter interfaces others depend on. Follow the full process: questions, approaches, sectioned design, written spec, then the `plan` skill.
 
-When in doubt between two paths, take the heavier one. The path moves in one direction only. Hidden complexity discovered mid-task upgrades it: stop, say so, and step up. Nothing downgrades mid-task.
+The Idea path stands apart: a brief that leads to building is a new request, classified on one of the other three. Among those, when in doubt between two paths, take the heavier one. The path moves in one direction only. Hidden complexity discovered mid-task upgrades it: stop, say so, and step up. Nothing downgrades mid-task.
 
 **The "too simple to need approval" anti-pattern.** Every path ends with the user approving your intent before implementation. A todo list, a single-function utility, a config change: the design may be two sentences in chat, but you must present it and get approval. "Simple" tasks are where unexamined assumptions cause the most wasted work. What scales with simplicity is the artifact, never the approval.
 
@@ -32,10 +33,11 @@ Red flags, and what is true instead:
 | "I understand this kind of app, so it's bounded" | Bounded measures the repo, not your familiarity. A new project has no existing flow; it is architectural. |
 | "The spike works, so I'll keep the code" | A spike's output is an answer. Keeping the code is a new request; classify it. |
 | "It grew, but I'm almost done" | Hidden complexity upgrades the path mid-task. Stop and say so. |
+| "The idea is clear now, so I'll scaffold it" | The Idea path ends in a brief. Building is a new request; classify it. |
 
 ## The interview
 
-Invoke `grilling` through the host's skill mechanism for every question round: number the questions, attach a recommended answer to each, ask the whole frontier at once, and find facts yourself before asking the user for decisions. On the architectural path, also invoke `domain-modeling` through the host's skill mechanism so terms sharpen and CONTEXT.md and ADRs update as decisions land.
+Invoke `grilling` through the host's skill mechanism for every question round: it sets the round's form, with a recommended answer on every question, and you find facts yourself before asking the user for decisions. On the architectural path, also invoke `domain-modeling` through the host's skill mechanism so terms sharpen and CONTEXT.md and ADRs update as decisions land.
 
 Before the first round:
 
@@ -48,6 +50,16 @@ The rounds aim at purpose, constraints, and success criteria.
 ## Checklists
 
 Classify first, announce the path, then create a task for each item on your path and complete them in order.
+
+Idea:
+
+1. Restate the idea in two sentences and name the decision this session should reach: a brief to carry into a later brainstorm, a go or no-go, a scope.
+2. Interview in grilling rounds until the frontier is empty.
+3. When a question needs a runnable answer (does this state model hold, what should this look like), build a throwaway prototype: a single HTML file for logic, or the smallest set of UI variations, labeled throwaway and kept off any main branch. Fold its answer back into the idea; the prototype is a source, not a deliverable.
+4. Write the idea brief: the problem, who it is for, the shape of the solution, decisions taken, open questions, and the recommended next step.
+5. Get the user's acceptance of the brief.
+
+State lives in the conversation unless the user asks for a workspace. When asked, use .lucy/ideas/<slug>/ inside a repository, with the git check-ignore step from "After the design", or the directory the user names outside one. The workspace holds NOTES.md, the user's world, tools, and terminology, sharpened into canonical terms as they surface, and the brief. Append to NOTES.md as facts land; never rewrite its history.
 
 Spike:
 

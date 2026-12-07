@@ -5,9 +5,11 @@ description: "Use when the user wants a plan, decision, or idea stress-tested, o
 
 Interview the user relentlessly until you reach a shared understanding. Map this as a **design tree**: every decision branches into the decisions that hang off it.
 
-Work the tree in **rounds**. The **frontier** is every decision whose prerequisites are already settled: the questions you can ask _now_ without guessing at answers you haven't heard yet. Ask the whole frontier in one round: number each question and give your recommended answer. Then wait for the user's answers before the next round.
+Work the tree in **rounds**. The **frontier** is every decision whose prerequisites are already settled: the questions you can ask _now_ without guessing at answers you haven't heard yet. A round asks up to four frontier questions, the ones that unblock the most of the tree; the rest of the frontier waits for the next round. Each question carries your recommended answer. Then wait for the user's answers before the next round.
 
-Format a round like so:
+Ask each round through the host's **ask tool** when it has one (AskUserQuestion in Claude Code): one call per round, each question with two to four options, your recommended option first with "(Recommended)" at the end of its label, and each option's description saying what choosing it means. The user can always answer in their own words instead.
+
+When the host has no ask tool, write the round as prose, like so:
 
 ```
 **Q1. <question title>**: <question body, might be multiple paragraphs, including multiple choices>

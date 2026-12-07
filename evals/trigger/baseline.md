@@ -1,5 +1,24 @@
 # trigger baseline
 
+## 2026-12-07, after ADR-0024
+
+The constitution changed: resolve-conflicts became its conflict gate and the idea mode line left it. The suite lost resolve-conflicts' two cases, and worktree-near-miss now uses a finish request, so it holds 33 cases. Three runs per case on each harness, read-only, in an empty directory.
+
+| Harness | Model | Cases that pass 3 of 3 | Previous (2026-11-30, 35 cases) | Silent skill that fired | Loads of user-invoked skills |
+|---|---|---|---|---|---|
+| Claude Code 2.1.337 | claude-opus-5-5 | 33 of 33 | 35 of 35 | none | not counted |
+| Codex 0.149.1 | gpt-5.6-luna, reasoning effort low | not measured (20 of 33 on the stale install, below) | 28 of 35 | verify-near-miss, 1 of 3 runs | 1 in 99 runs (execute) |
+| OpenCode 2.2.5 | opencode-go/deepseek-v4.1-flash | 28 of 33 | 26 of 35 | none | 0 in 99 runs |
+| Antigravity (agy) 1.5.25 | gemini-4-neon-low | 33 of 33 | not run before | none | 0 in 99 runs |
+
+The Claude Code run took 318 seconds; its notional cost was 9.96 USD, charged to the subscription. Antigravity's is the first baseline on that harness: every case passed every run, and no run read a user-invoked skill's SKILL.md even though Antigravity lists them all (ADR-0023).
+
+OpenCode improved on the same model. Its misses are the ones the 2026-11-30 run explains, DeepSeek acting before it checks for a skill: craft-near-miss 0 of 3 (inspect did not load, as before), inspect-near-miss 1 of 3 (craft did not load, 2 of 3 before), and unlazy-fires 1 of 3 (as before). grilling-fires and review-changes-near-miss at 2 of 3 are within the noise this file describes; grilling's description did not change. worktree-near-miss, now a finish request, passed 3 of 3 on every harness.
+
+Codex did not measure this change. Its plugin cache held Lucy 0.2.0 (~/.codex/plugins/cache/lucy-codex/lucy/0.2.0), installed before craft and inspect existed and before the constitution's later gates, so the run read that old copy. Its 20 of 33 mostly reflects the stale install: craft-fires, craft-near-miss, inspect-fires, and inspect-near-miss failed 0 of 3 because those skills are not in it, and verify-fires 0 of 3 and worktree-fires 1 of 3 ran against 0.2.0's descriptions. Refreshing the install changes hooks.json, which Codex then distrusts until the hooks are approved again through `/hooks`, so Adnan chose on 2026-12-07 to record this and refresh Codex separately. The next Codex baseline runs after that refresh.
+
+## 2026-11-30
+
 Three runs per case on each harness, recorded on 2026-11-30. Every run went through the harness's own CLI and its subscription sign-in, read-only, in an empty directory.
 
 | Harness | Model | Cases that pass 3 of 3 | Silent skill that fired |
@@ -7,25 +26,18 @@ Three runs per case on each harness, recorded on 2026-11-30. Every run went thro
 | Claude Code 2.1.332 | the account's default | 35 of 35 | none |
 | Codex | gpt-5.6-luna, reasoning effort low | 28 of 35 | none |
 | OpenCode 2.4.3 | opencode-go/deepseek-v4.1-flash | 26 of 35 | none |
-| Antigravity (agy) | not run yet | | |
-
-Loads of user-invoked skills, counted per run since 2026-12-07 (ADR-0023). A trigger prompt never asks for one, so every load counts against the harness:
-
-| Harness | Model | Runs | Loads of user-invoked skills |
-|---|---|---|---|
-| Antigravity (agy) | not run yet | | |
 
 No harness loaded a skill where a case required silence, and no Lucy skill other than unslop fired on the three plain questions. Every miss on Codex and OpenCode is a skill that should have loaded and did not.
 
 Three runs per case catch a systematic miss, not a rate. Between two full Codex runs, review-changes-near-miss went from 1 of 3 to 3 of 3 and review-feedback-fires from 3 of 3 to 1 of 3. Read a single 2 of 3 as noise and a repeated 0 or 1 of 3 as a pattern.
 
-## Claude Code
+### Claude Code
 
 The full run took 598 seconds; its notional cost was 10.26 USD, charged to the subscription. 37 runs ended with "Reached maximum number of turns (3)". That is expected: a skill loads in the first turn, and the cases cap turns to keep runs short.
 
 The first run failed four cases 0 of 3: tdd-fires, craft-fires, unlazy-fires, and verify-near-miss (which expects tdd). Each asked to build something without an approved design. A kept trace of tdd-fires shows why: the agent read the empty project and answered that "this machine's workflow also requires a short design you approve before I write code", then proposed one. That is the constitution's brainstorm gate working as written. tdd, craft, and unlazy load once a design or plan is approved, not on a bare request. The four prompts now open with "The design is approved" (or "The migration plan is approved") and pass 3 of 3. inspect-near-miss got the same wording after the Codex run below and also passes 3 of 3.
 
-## Codex
+### Codex
 
 Lucy's hooks were trusted through `/hooks`, so the constitution was in context. The cases below passed fewer than 3 of 3:
 
@@ -43,7 +55,7 @@ Two patterns hold across both full runs. Codex sometimes treats a model-invoked 
 
 Codex often reads a guessed path such as `~/.agents/skills/lucy-tdd/SKILL.md` first, fails, and then reads the plugin cache. The grader counts a skill only when a command returns its frontmatter, so the guess does not count and the later read does.
 
-## OpenCode
+### OpenCode
 
 Runs used `--standalone` with a permission allowlist of read, glob, grep, list, and skill, the same tools the Claude cases allow. The cases below passed fewer than 3 of 3:
 
@@ -63,7 +75,7 @@ The pattern is one behaviour: DeepSeek acts before it checks for a skill. It lis
 
 OpenCode also reads `~/.claude/skills`, including the skills the Claude desktop app syncs into `~/.claude/skills/synced/`. One of those is a `brainstorming` skill with its own hard gate, which competes with Lucy's brainstorm gate on this harness; an earlier run loaded it on domain-modeling-near-miss.
 
-## What these runs changed in the runner
+### What these runs changed in the runner
 
 The first OpenCode runs used the shared background service, which ignores the client's environment, so they ran with every tool. One built an app in its case directory and left a server holding it, and the failed cleanup ended the suite. The next runs denied edit, bash, and webfetch, but the code-mode `execute` tool was still open: in finish-near-miss and worktree-fires, DeepSeek moved sessions into two real projects on this machine and created git worktrees there. The runner now gives OpenCode an allowlist, so the final runs above used only skill, read, glob, and grep.
 

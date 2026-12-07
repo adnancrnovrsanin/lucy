@@ -12,3 +12,7 @@ Changed: renamed from resolving-merge-conflicts to resolve-conflicts; descriptio
 ## Tier
 
 model-invoked (tier 2): conflicts arise inside rebases and merges the agent runs; it must handle them unasked.
+
+## Retired
+
+2026-12-07: folded into the constitution as the conflict gate (audit decision, ADR-0024). This directory keeps the skill as it last shipped.

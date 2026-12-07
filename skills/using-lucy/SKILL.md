@@ -18,13 +18,12 @@ Lucy is this machine's skill system. Before you respond or act, check whether on
 - Substantial multi-part autonomous work: apply unlazy and write the gate ledger before the work.
 - Dispatching a subagent, or writing a skill, AGENTS.md, or CLAUDE.md: apply writing-for-agents.
 - Review feedback arrives: apply review-feedback before acting on it.
-- A merge or rebase stops on conflicts: apply resolve-conflicts.
+- A merge or rebase stops on conflicts: read both sides' commits and the reasons behind them, resolve each hunk by keeping both intents (where they cannot both stand, follow the merge's stated goal and say what was traded off; add no new behaviour), run the project's checks, then finish the merge or rebase. Never `--abort`.
 
 ## Modes
 
-Development is the default. Three modes change what a session is for; the user enters them through the host's skill syntax. If a session clearly looks like one of these and it is not active, suggest it once and respect the answer.
+Development is the default. Two modes change what a session is for; the user enters them through the host's skill syntax. If a session clearly looks like one of these and it is not active, suggest it once and respect the answer. Sharpening an idea before any repository exists is `brainstorm`'s Idea path.
 
-- `idea`: sharpening an idea before any repository exists.
 - `explore`: understanding a codebase or technology without changing it.
 - `teach`: learning a topic over multiple sessions in this directory.
 

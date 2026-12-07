@@ -15,3 +15,7 @@ No text copied. Four skills from https://github.com/mattpocock/skills, commit 66
 ## Tier
 
 user-invoked (tier 3): a mode the user enters by typing /idea.
+
+## Retired
+
+2026-12-07: folded into brainstorm as its Idea path (audit decision, ADR-0024). This directory keeps the skill as it last shipped.

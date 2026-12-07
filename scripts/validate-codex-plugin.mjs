@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const flows = [
   "brainstorm", "plan", "execute", "finish", "promote", "handoff",
-  "wizard", "idea", "explore", "teach", "lucy", "using-lucy",
+  "wizard", "explore", "teach", "lucy", "using-lucy",
 ];
 
 function fail(message) {

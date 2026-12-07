@@ -19,7 +19,7 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const flowNames = [
   "brainstorm", "plan", "execute", "finish", "promote", "handoff",
-  "wizard", "idea", "explore", "teach", "lucy", "using-lucy",
+  "wizard", "explore", "teach", "lucy", "using-lucy",
 ];
 
 function assertPortable(body, label) {

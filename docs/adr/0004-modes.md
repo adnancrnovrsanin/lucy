@@ -1,7 +1,7 @@
 # 0004: Development is the default state; idea, explore, and teach are modes
 
 Date: 2026-08-27
-Status: accepted
+Status: accepted; amended by ADR-0024 (idea folds into brainstorm as its Idea path, so explore and teach are the two modes)
 
 ## Context
 
