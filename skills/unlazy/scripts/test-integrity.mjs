@@ -17,7 +17,7 @@
 //   EXPECT: INTEGRITY CLEAN
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { parseRaw, probeImages, readImages } from "./lib/images.mjs";
@@ -504,16 +504,31 @@ function alternatePath(path) {
 // Which missing skip-worktree paths the sparse-checkout rules exclude, asked of
 // git itself (sparse-checkout check-rules, git 2.42 and later). With sparse
 // checkout off, or on with no rules file, git excludes nothing. When git cannot
-// answer, the paths stay flagged and are counted as unchecked.
+// answer, the paths stay flagged and are counted as unchecked. A rules path
+// that is not a readable file counts as unanswered before git is asked: git
+// for Windows reads a directory there as an empty rule set and exits 0, where
+// git elsewhere fails, so trusting its answer would hide the paths.
 function sparseExclusions(top, env, missing) {
   const none = { excluded: new Set(), unchecked: [] };
   if (!missing.length || tryGit(top, ["config", "--bool", "core.sparseCheckout"]) !== "true") return none;
   const rules = resolve(top, git(top, ["rev-parse", "--git-path", "info/sparse-checkout"]).trim());
   if (!existsSync(rules)) return none;
+  const unanswered = { excluded: new Set(missing), unchecked: missing };
+  if (!readableFile(rules)) return unanswered;
   const result = gitRaw(top, ["sparse-checkout", "check-rules", "-z"], { env, input: missing.join("\0") });
-  if (result.status !== 0) return { excluded: new Set(missing), unchecked: missing };
+  if (result.status !== 0) return unanswered;
   const included = new Set(result.stdout.split("\0"));
   return { excluded: new Set(missing.filter((path) => !included.has(path))), unchecked: [] };
+}
+
+function readableFile(path) {
+  try {
+    if (!statSync(path).isFile()) return false;
+    closeSync(openSync(path, "r"));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // The count of skip-worktree paths left unchecked, named by kind, since the

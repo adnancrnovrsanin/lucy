@@ -1534,7 +1534,8 @@ test("sparse: a test the sparse rules exclude is an info line, one they include 
 
 // A sparse-checkout rules path git cannot read (here a directory) stands in
 // for a git without sparse-checkout check-rules: the missing test is not
-// reported as deleted, and the run says it went unchecked.
+// reported as deleted, and the run says it went unchecked. git is never asked,
+// since git for Windows reads a directory there as no rules and answers.
 test("sparse: rules git cannot evaluate leave a warning, not silence", () => {
   const dir = makeRepo("sparse-unreadable");
   commit(dir, "base", { "tests/b.test.js": lines("it('b', () => {", "  expect(1).toBe(1);", "});"), "src/x.js": lines("export const x = 1;") });
@@ -1544,10 +1545,12 @@ test("sparse: rules git cannot evaluate leave a warning, not silence", () => {
   mkdirSync(join(dir, ".git", "info", "sparse-checkout"));
   git(dir, "update-index", "--skip-worktree", "tests/b.test.js");
   unlinkSync(join(dir, "tests", "b.test.js"));
-  const { out, code, last } = integrity(dir, ["--base", "main"]);
+  const trace = join(DIR, "sparse-unreadable-trace.txt");
+  const { out, code, last } = integrity(dir, ["--base", "main"], { GIT_TRACE: trace });
   assert.equal(code, 0, out);
   assert.equal(last, "INTEGRITY CLEAN (1 warning(s))", out);
   assert.match(out, /^ {2}WARN {2}\(sparse checkout\): 1 skip-worktree file\(s\) missing from disk were not checked \(1 test file\): git could not/m);
+  assert.doesNotMatch(readFileSync(trace, "utf8"), /check-rules/);
 });
 
 // A submodule with uncommitted work. Asking whether its work tree is dirty
