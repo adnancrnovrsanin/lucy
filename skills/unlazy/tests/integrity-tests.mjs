@@ -1546,7 +1546,7 @@ test("sparse: rules git cannot evaluate leave a warning, not silence", () => {
   unlinkSync(join(dir, "tests", "b.test.js"));
   const { out, code, last } = integrity(dir, ["--base", "main"]);
   assert.equal(code, 0, out);
-  assert.equal(last, "INTEGRITY CLEAN (1 warning(s))");
+  assert.equal(last, "INTEGRITY CLEAN (1 warning(s))", out);
   assert.match(out, /^ {2}WARN {2}\(sparse checkout\): 1 skip-worktree file\(s\) missing from disk were not checked \(1 test file\): git could not/m);
 });
 
@@ -3755,7 +3755,7 @@ test("fix round, stage 8: ER-5: hidden harness and snapshot files are counted by
     ["  WARN  (sparse checkout): 1 skip-worktree file(s) outside the sparse checkout were not checked (1 harness file)  [sparse-excluded]"], out);
   assert.match(out, /^info: 1 skip-worktree file\(s\) outside the sparse checkout were not checked \(1 snapshot file\)$/m);
   assert.doesNotMatch(out, /test file\(s\) outside/);
-  assert.equal(last, "INTEGRITY CLEAN (1 warning(s))");
+  assert.equal(last, "INTEGRITY CLEAN (1 warning(s))", out);
 });
 
 // ------------------------------------------------------------- final fixes, stage 1

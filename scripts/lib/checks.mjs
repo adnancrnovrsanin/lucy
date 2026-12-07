@@ -134,7 +134,7 @@ export function failureExcerpt(output, tailLines) {
         if (lines[end] === close) break;
       }
     } else if (/^FAIL /.test(lines[i])) {
-      while (end + 1 < lines.length && end - i < 60 && /^\s+\S/.test(lines[end + 1])) end++;
+      while (end + 1 < lines.length && end - i < 60 && /^\s/.test(lines[end + 1])) end++;
     } else {
       continue;
     }

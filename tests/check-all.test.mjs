@@ -203,6 +203,8 @@ test("a failure excerpt keeps every FAIL block the unlazy suites print, not just
     "FAIL reads a CRLF ledger",
     "     Expected values to be strictly equal:",
     "     1 !== 0",
+    "     ",
+    "     + actual",
     ...passing,
     "",
     "(12.0s)",
@@ -211,7 +213,7 @@ test("a failure excerpt keeps every FAIL block the unlazy suites print, not just
 
   const excerpt = failureExcerpt(output, 3);
 
-  assert.match(excerpt, /FAIL reads a CRLF ledger\n     Expected values to be strictly equal:\n     1 !== 0\n\[\.\.\.\]/);
+  assert.match(excerpt, /FAIL reads a CRLF ledger\n     Expected values to be strictly equal:\n     1 !== 0\n     \n     \+ actual\n\[\.\.\.\]/);
   assert.match(excerpt, /\(12\.0s\)\n41\/42 passed$/);
   assert.doesNotMatch(excerpt, /ok   passes 0/);
 });
