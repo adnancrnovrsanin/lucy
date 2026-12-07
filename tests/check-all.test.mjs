@@ -195,3 +195,23 @@ test("a failure excerpt keeps every not ok block, not just the tail", () => {
   assert.match(excerpt, /ok 41 - passes 39\n# fail 1$/);
   assert.doesNotMatch(excerpt, /ok 2 - passes 0/);
 });
+
+test("a failure excerpt keeps every FAIL block the unlazy suites print, not just the tail", () => {
+  const passing = Array.from({ length: 40 }, (_, i) => `ok   passes ${i}`);
+  const output = [
+    "ok   runs first",
+    "FAIL reads a CRLF ledger",
+    "     Expected values to be strictly equal:",
+    "     1 !== 0",
+    ...passing,
+    "",
+    "(12.0s)",
+    "41/42 passed",
+  ].join("\n");
+
+  const excerpt = failureExcerpt(output, 3);
+
+  assert.match(excerpt, /FAIL reads a CRLF ledger\n     Expected values to be strictly equal:\n     1 !== 0\n\[\.\.\.\]/);
+  assert.match(excerpt, /\(12\.0s\)\n41\/42 passed$/);
+  assert.doesNotMatch(excerpt, /ok   passes 0/);
+});

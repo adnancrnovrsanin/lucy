@@ -118,18 +118,25 @@ export function evalFindings(root) {
 
 // Node's test runner prints TAP when it has no terminal, as in CI. A failure
 // can sit hundreds of lines above the end, so keep each "not ok" line with its
-// YAML error block (closed by "..." one level deeper), then the tail.
+// YAML error block (closed by "..." one level deeper), then the tail. The
+// unlazy suites print their own format instead: a "FAIL <name>" line followed
+// by the indented error, so each of those is kept with its indented lines.
 export function failureExcerpt(output, tailLines) {
   const lines = output.trim().split(/\r?\n/);
   const blocks = [];
   for (let i = 0; i < lines.length; i++) {
-    const match = /^(\s*)not ok /.exec(lines[i]);
-    if (!match) continue;
-    const close = `${match[1]}  ...`;
+    const tap = /^(\s*)not ok /.exec(lines[i]);
     let end = i;
-    while (end + 1 < lines.length && end - i < 60) {
-      end++;
-      if (lines[end] === close) break;
+    if (tap) {
+      const close = `${tap[1]}  ...`;
+      while (end + 1 < lines.length && end - i < 60) {
+        end++;
+        if (lines[end] === close) break;
+      }
+    } else if (/^FAIL /.test(lines[i])) {
+      while (end + 1 < lines.length && end - i < 60 && /^\s+\S/.test(lines[end + 1])) end++;
+    } else {
+      continue;
     }
     blocks.push(lines.slice(i, end + 1).join("\n"));
   }
