@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { gradeCase, parseCase, removeQuietly, runError, skillsFromAntigravity, skillsFromCodex, skillsFromOpenCode, userInvokedLoads } from "../scripts/lib/trigger.mjs";
+import { gradeCase, openCodeArgs, parseCase, removeQuietly, runError, skillsFromAntigravity, skillsFromCodex, skillsFromOpenCode, userInvokedLoads } from "../scripts/lib/trigger.mjs";
 
 // Streams `agy -p --output-format stream-json --sandbox` printed on 2026-12-07,
 // cut to tool steps and the result (tests/fixtures/antigravity/).
@@ -140,4 +140,15 @@ test("user-invoked loads are the loaded skills a model must not invoke", () => {
   const skills = [{ name: "idea", modelInvoked: false }, { name: "grilling", modelInvoked: true }, { name: "plan", modelInvoked: false }];
   assert.deepEqual(userInvokedLoads(["idea", "grilling", "idea"], skills), ["idea", "idea"]);
   assert.deepEqual(userInvokedLoads(["grilling"], skills), []);
+});
+
+// OpenCode 2.2.5 rejects an unknown flag before it runs anything, so one stale
+// flag turns every run into a usage error.
+test("OpenCode runs use only flags opencode run accepts in 2.2.5", () => {
+  const args = openCodeArgs("opencode-go/m", "Our tests fail on CI.");
+  const accepted = new Set(["run", "--standalone", "--format", "-m"]);
+  assert.deepEqual(args.filter((a) => a.startsWith("-") || a === "run").filter((a) => !accepted.has(a)), []);
+  assert.deepEqual(args.slice(-1), ["Our tests fail on CI."]);
+  assert.equal(args[args.indexOf("-m") + 1], "opencode-go/m");
+  assert.equal(args[args.indexOf("--format") + 1], "json");
 });

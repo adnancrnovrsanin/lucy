@@ -1,7 +1,7 @@
 # 0012: OpenCode loads Lucy as a local plugin directory plus a skills source
 
 Date: 2026-11-30
-Status: accepted; amended by ADR-0015 (shared constitution loader and the state block) and ADR-0020 (guard hook)
+Status: accepted; amended by ADR-0015 (shared constitution loader and the state block), ADR-0020 (guard hook), and the 2026-12-07 amendment below (the installer)
 
 ## Context
 
@@ -25,3 +25,7 @@ Two shapes were considered: point OpenCode's `instructions` at `skills/using-luc
 - OpenCode sessions are not held open by an unmet gate ledger. The ledger and the checks in verify carry the gate there.
 - Three manifests now carry one version, and the validator fails when they drift.
 - The guard's decision matches Claude Code's, but its display does not: the terminal shows the command without the reason, `--auto` approves every ask, and a `cd` that OpenCode folds into its own directory handling never reaches the guard. The temp exemption sees only absolute targets.
+
+## Amendment, 2026-12-07
+
+The two config entries were written by hand, and nothing checked them: the 2026-12-07 audit found them missing on the Mac, so no OpenCode session there, T3 Code's included, had the constitution, the state block, or the guard. `scripts/install-opencode.mjs` now writes both entries into the global config and `--check` reports them. It edits only a config that is plain JSON, keeps every other key and entry, and prints the entries instead when the file has comments, because rewriting JSONC would drop them. After a write it runs `opencode reload`, since T3 Code talks to OpenCode's background service, which reads the config once. A probe on OpenCode 2.2.5 confirmed both entries and the plugin's three effects; the same version dropped `opencode run --archived`, so the trigger runner no longer passes it.

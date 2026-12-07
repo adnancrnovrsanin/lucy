@@ -16,7 +16,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readSkills } from "./lib/checks.mjs";
-import { gradeCase, parseCase, removeQuietly, runError, skillsFromAntigravity, skillsFromCodex, skillsFromOpenCode, userInvokedLoads } from "./lib/trigger.mjs";
+import { gradeCase, openCodeArgs, parseCase, removeQuietly, runError, skillsFromAntigravity, skillsFromCodex, skillsFromOpenCode, userInvokedLoads } from "./lib/trigger.mjs";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const TIMEOUT_MS = 300_000;
@@ -34,7 +34,7 @@ const HARNESSES = {
   // opencode is a native executable; the prompt goes as an argument.
   opencode: {
     command: "opencode",
-    args: (model, prompt) => ["run", "--standalone", "--archived", "--format", "json", "-m", model, prompt],
+    args: openCodeArgs,
     env: { OPENCODE_CONFIG_CONTENT: OPENCODE_READ_ONLY },
     stdin: () => null,
     shell: false,

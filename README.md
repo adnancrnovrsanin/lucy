@@ -66,7 +66,13 @@ Invoke a Lucy skill in Codex with its plugin-qualified selector, for example `$l
 
 ## OpenCode installation
 
-OpenCode needs two entries in `~/.config/opencode/opencode.jsonc`. The skills entry makes every Lucy skill resolve from this checkout, in every project on the machine. The plugin entry loads `.opencode-plugin`, which puts the constitution in front of every session, the job the SessionStart hook does for Claude Code.
+OpenCode needs two entries in its global config, `~/.config/opencode/opencode.jsonc`. The skills entry makes every Lucy skill resolve from this checkout, in every project on the machine. The plugin entry loads `.opencode-plugin`, which puts the constitution in front of every session, the job the SessionStart hook does for Claude Code. T3 Code runs the same `opencode` binary with the same global config, so one install covers it too.
+
+```sh
+node scripts/install-opencode.mjs
+```
+
+It adds both entries and leaves every other key alone; a second run changes nothing. It then runs `opencode reload`, so the background service that T3 Code talks to rereads the config. A config with comments is never rewritten: the script prints the entries to add by hand. `node scripts/install-opencode.mjs --check` reports each entry as present or missing and exits 1 unless both are present.
 
 ```jsonc
 {
@@ -109,5 +115,5 @@ The root `hooks.json` runs hooks/antigravity.mjs, which translates Antigravity's
 - skills/: shipped skills, flat, one directory each with SKILL.md, agents/openai.yaml, PROVENANCE.md, and LICENSE where vendored
 - drafts/: work in progress, never shipped
 - deprecated/: retired, neither linked nor shipped
-- scripts/: check-all.mjs (runs every repo check; run it before each commit), trigger-eval.mjs (the trigger suite on OpenCode, Codex, and Antigravity), skill-usage.mjs (Lucy skill use in Claude Code sessions, 30 and 90 days), link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, install-antigravity.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs, validate-antigravity-plugin.mjs
+- scripts/: check-all.mjs (runs every repo check; run it before each commit), trigger-eval.mjs (the trigger suite on OpenCode, Codex, and Antigravity), skill-usage.mjs (Lucy skill use in Claude Code sessions, 30 and 90 days), link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, install-antigravity.mjs, install-opencode.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs, validate-antigravity-plugin.mjs
 - docs/: ADRs and design specs

@@ -17,6 +17,13 @@ function jsonLines(text) {
   return events;
 }
 
+// The arguments for one `opencode run`. OpenCode 2.2.5 dropped --archived and
+// rejects any flag it does not know, so each run's session stays in the
+// temporary project the run creates.
+export function openCodeArgs(model, prompt) {
+  return ["run", "--standalone", "--format", "json", "-m", model, prompt];
+}
+
 export function parseCase(text) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(text);
   const front = match ? match[1] : "";
