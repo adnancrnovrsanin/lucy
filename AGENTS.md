@@ -25,5 +25,5 @@ This file is the single source of instructions for any agent working in this rep
 - .lucy/ is Lucy's working area in every project, this one included. It is git-ignored; nothing under it is committed, and only the promote flow moves material out of it.
 - Hooks are Node scripts with no dependencies and fail open; ADR-0015 lists every hook and event. After touching hooks/, scripts/install-dev-hooks.mjs, or skills/unlazy/scripts/, re-run `node scripts/install-dev-hooks.mjs` so this machine's settings point at the current hooks. The guard's rule list is closed (ADR-0020): a new rule, spelling, or exemption is an amendment with a test, and an exemption is a state the guard checks, never a word, comment, or flag in the command.
 - Renaming a craft heading that an inspect fix-by pointer names breaks the inspect tests; rename the pointer with it.
-- The dev machine is Windows. .gitattributes keeps every checkout at LF line endings, and scripts report paths with `/` on every platform.
+- Adnan works mostly on a Mac and sometimes on Windows; CI runs Ubuntu and Windows. .gitattributes keeps every checkout at LF line endings, and scripts report paths with `/` on every platform.
 - Skill text invokes another skill through the host's skill mechanism, naming one skill per invocation. It never invokes a user-invoked skill that way; it tells the user to invoke it instead.

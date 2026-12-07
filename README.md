@@ -115,5 +115,5 @@ The root `hooks.json` runs hooks/antigravity.mjs, which translates Antigravity's
 - skills/: shipped skills, flat, one directory each with SKILL.md, agents/openai.yaml, PROVENANCE.md, and LICENSE where vendored
 - drafts/: work in progress, never shipped
 - deprecated/: retired, neither linked nor shipped
-- scripts/: check-all.mjs (runs every repo check; run it before each commit), trigger-eval.mjs (the trigger suite on OpenCode, Codex, and Antigravity), skill-usage.mjs (Lucy skill use in Claude Code sessions, 30 and 90 days), link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, install-antigravity.mjs, install-opencode.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs, validate-antigravity-plugin.mjs
+- scripts/: check-all.mjs (runs every repo check; run it before each commit), trigger-eval.mjs (the trigger suite on OpenCode, Codex, and Antigravity), skill-usage.mjs (sessions that used each Lucy skill in Claude Code, OpenCode, Codex, and Antigravity, 30 and 90 days), link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, install-antigravity.mjs, install-opencode.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs, validate-antigravity-plugin.mjs
 - docs/: ADRs and design specs
