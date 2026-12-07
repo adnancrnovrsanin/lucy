@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { gradeCase, parseCase, removeQuietly, runError, skillsFromCodex, skillsFromOpenCode } from "../scripts/lib/trigger.mjs";
+import { gradeCase, parseCase, removeQuietly, runError, skillsFromAntigravity, skillsFromCodex, skillsFromOpenCode, userInvokedLoads } from "../scripts/lib/trigger.mjs";
+
+// Streams `agy -p --output-format stream-json --sandbox` printed on 2026-12-07,
+// cut to tool steps and the result (tests/fixtures/antigravity/).
+const agyStream = (name) => readFileSync(new URL(`./fixtures/antigravity/stream-${name}.jsonl`, import.meta.url), "utf8");
 
 const LUCY = ["diagnose", "tdd", "unslop", "verify"];
 
@@ -104,4 +109,35 @@ test("a run that measured nothing is an error, not a model that loaded nothing",
   assert.equal(runError({ code: 0, stdout: "", stderr: "" }, []), "no output");
   // Once a skill loaded, the run measured what it had to, whatever happened after.
   assert.equal(runError({ code: 1, stdout: dropped, stderr: "" }, ["grilling"]), null);
+});
+
+test("Antigravity skill loads are read_file steps on a SKILL.md that finished", () => {
+  assert.deepEqual(skillsFromAntigravity(agyStream("model-invoked")), ["diagnose"]);
+  assert.deepEqual(skillsFromAntigravity(agyStream("user-invoked")), ["idea", "grilling"]);
+  // --mode plan denies the read: the step ends in ERROR, so nothing loaded.
+  assert.deepEqual(skillsFromAntigravity(agyStream("denied-read")), []);
+});
+
+test("an Antigravity read counts once per finished step, with either path separator", () => {
+  const step = (state, path, name = "read_file") => JSON.stringify({ event: "step_update", step_update: { state, step_type: "tool", tool_name: name, tool_info: { name, parameters: { Path: path } } } });
+  const stream = [
+    step("ACTIVE", "/p/lucy/skills/tdd/SKILL.md"),
+    step("DONE", "/p/lucy/skills/tdd/SKILL.md"),
+    step("DONE", "C:\\Users\\x\\.gemini\\config\\plugins\\lucy\\skills\\verify\\SKILL.md"),
+    step("DONE", "/p/lucy/skills/tdd/references/notes.md"),
+    step("DONE", "/p/lucy/skills/diagnose/SKILL.md", "view_file"),
+  ].join("\n");
+  assert.deepEqual(skillsFromAntigravity(stream), ["tdd", "verify", "diagnose"]);
+});
+
+test("an Antigravity run whose result is not SUCCESS is a harness error", () => {
+  const failed = JSON.stringify({ event: "result", result: { status: "ERROR", error: "quota exhausted" } });
+  assert.equal(runError({ code: 1, stdout: failed, stderr: "" }, []), "quota exhausted");
+  assert.equal(runError({ code: 0, stdout: agyStream("denied-read"), stderr: "" }, []), null);
+});
+
+test("user-invoked loads are the loaded skills a model must not invoke", () => {
+  const skills = [{ name: "idea", modelInvoked: false }, { name: "grilling", modelInvoked: true }, { name: "plan", modelInvoked: false }];
+  assert.deepEqual(userInvokedLoads(["idea", "grilling", "idea"], skills), ["idea", "idea"]);
+  assert.deepEqual(userInvokedLoads(["grilling"], skills), []);
 });

@@ -31,6 +31,14 @@ node scripts/trigger-eval.mjs --harness opencode --model opencode-go/deepseek-v4
 node scripts/trigger-eval.mjs --harness codex --model gpt-5.6-luna -j 3
 ```
 
+Antigravity runs the same cases through the same runner. It has no skill tool, so a skill load is a `read_file` step on a skill's SKILL.md that finishes; a read the harness denies loaded nothing. Each run is `agy -p` with `--sandbox`, which restricts the terminal and still lets the model read skills. `--mode plan` would be stricter, but it denies reading a skill, because the plugin link resolves outside the run's directory. The runner checks `node scripts/install-antigravity.mjs --check` first and stops when Antigravity does not read this checkout. The SessionStart hook runs, so every run has the constitution.
+
+```bash
+node scripts/trigger-eval.mjs --harness antigravity --model gemini-4-neon-low -j 3
+```
+
+Every run also counts loads of user-invoked skills. A trigger prompt never asks for one, so each such load is the model invoking a skill it must not invoke on its own. Antigravity lists all of Lucy's skills, user-invoked ones included, and this count is how ADR-0023 measures what that costs; record it in baseline.md.
+
 Pass `--bin PATH` when the CLI is not on PATH, for example codex.exe inside an npm install under another Node version. Codex runs Lucy's hooks only after they are trusted through `/hooks`; without them a run measures descriptions without the constitution. Results land in evals/results/, which git ignores, with each run's full output so a changed grader can regrade it.
 
 Every run goes through the local CLI and its subscription sign-in, about 105 short sessions per harness. Run the suite by hand after changing a model-invoked skill's description or the constitution, and when a default model changes. Nothing in the repo runs it automatically.

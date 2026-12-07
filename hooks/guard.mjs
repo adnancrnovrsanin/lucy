@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// PreToolUse guard for Claude Code and Codex (ADR-0020). Reads the hook payload
-// on stdin, runs hooks/lib/guard.mjs on a Bash or PowerShell command, and prints
-// one JSON object or nothing. It always exits 0: Claude Code turns exit 2 into a
-// hard deny, and every failure must leave the command to the host's own flow.
+// PreToolUse guard for Claude Code, Codex, and Antigravity (ADR-0020, ADR-0023).
+// Reads the hook payload on stdin, runs hooks/lib/guard.mjs on a Bash or
+// PowerShell command, and prints one JSON object or nothing. It always exits 0:
+// Claude Code turns exit 2 into a hard deny, and every failure must leave the
+// command to the host's own flow.
 //
 // Mapping: Claude Code denies stage-lucy, asks on no-verify, and asks on the
 // other five rules except in auto mode, where its own classifier decides them.
-// Codex cannot ask from a hook, so every rule denies there. It never prints
-// "allow". Usage: node hooks/guard.mjs [--host=claude-code|--host=codex]
+// Codex cannot ask from a hook, so every rule denies there. Antigravity maps like
+// Claude Code without the auto-mode branch; hooks/antigravity.mjs calls respond()
+// with --host=antigravity and translates the result. It never prints "allow".
+// Usage: node hooks/guard.mjs [--host=claude-code|--host=codex|--host=antigravity]
 // (the dev-machine installer appends a marker argument, which is ignored).
 
 import { readFileSync, realpathSync } from "node:fs";
@@ -22,7 +25,7 @@ function failed(error) {
 
 function hostOf(payload, argv, env) {
   const flag = argv.find((a) => a.startsWith("--host="));
-  if (flag === "--host=codex" || flag === "--host=claude-code") return flag.slice(7);
+  if (flag === "--host=codex" || flag === "--host=claude-code" || flag === "--host=antigravity") return flag.slice(7);
   if (typeof payload.turn_id === "string" && typeof payload.model === "string") return "codex";
   return env.PLUGIN_ROOT ? "codex" : "claude-code";
 }

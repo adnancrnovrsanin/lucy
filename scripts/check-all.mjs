@@ -4,11 +4,12 @@
 // Exit 0 when no step fails (warnings allowed), 1 when one fails, 2 on usage error.
 
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { budgetFindings, evalFindings, failureExcerpt, linkFindings } from "./lib/checks.mjs";
+import { agyFindings, budgetFindings, evalFindings, failureExcerpt, linkFindings, readSkills } from "./lib/checks.mjs";
 
 // Budgets and their reasons live in docs/adr/0014-quality-pipeline.md.
 const LIMITS = { modelInvokedSkills: 16, descriptionChars: 3600, constitutionBytes: 2600, skillChars: 20000 };
@@ -68,11 +69,15 @@ function hookSmoke(root) {
   if (!context.startsWith("<LUCY>\nThis machine runs Lucy.") || parsed.systemMessage) {
     return { status: "fail", output: `session-start did not load the constitution:\n${start.stdout}` };
   }
+  // An empty temp project, never this checkout: its own .lucy/gates holds the
+  // ledger of whatever session runs check-all, and an unmet gate there blocks.
+  const project = mkdtempSync(join(tmpdir(), "lucy-check-all-stop-"));
   const stop = spawnSync(process.execPath, ["skills/unlazy/scripts/stop-hook.mjs"], {
     cwd: root,
-    input: '{"session_id":"abcdefabcdefabcdefabcdef"}',
+    input: JSON.stringify({ session_id: "abcdefabcdefabcdefabcdef", cwd: project }),
     encoding: "utf8",
   });
+  rmSync(project, { recursive: true, force: true });
   if (stop.status !== 0 || stop.stdout.trim() !== "") {
     return { status: "fail", output: `stop-hook should print nothing here:\n${stop.stdout}${stop.stderr}` };
   }
@@ -102,6 +107,23 @@ function guardSmoke(root) {
       return { status: "fail", output: `guard should print ${expected || "nothing"} for ${payload.tool_input.command}:\n${run.stdout}${run.stderr}` };
     }
   }
+  return antigravitySmoke(root);
+}
+
+// The Antigravity translator (ADR-0023), run as Antigravity runs it: from the
+// plugin directory with the event as its argument.
+function antigravitySmoke(root) {
+  const payload = { cwd: root, conversationId: "smoke", hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "git push --force origin main" } } };
+  const run = spawnSync(process.execPath, ["hooks/antigravity.mjs", "PreToolUse"], { cwd: root, input: JSON.stringify(payload), encoding: "utf8" });
+  let decision = "";
+  try {
+    decision = JSON.parse(run.stdout).decision;
+  } catch {
+    // Reported below.
+  }
+  if (run.status !== 0 || decision !== "ask") {
+    return { status: "fail", output: `antigravity translator should ask for a force push:\n${run.stdout}${run.stderr}` };
+  }
   return { status: "pass", output: "" };
 }
 
@@ -112,6 +134,23 @@ function pluginValidate(root) {
     if (result.status === "fail") return result;
   }
   return { status: "pass", output: "" };
+}
+
+// Antigravity's own validator (ADR-0023). CI has no agy, and CI fails a skip,
+// so a missing agy is a warning; the antigravity step still runs everywhere.
+function agyValidate(root) {
+  if (!hasCommand("agy")) return { status: "warn", output: "agy not found; Antigravity's own validator did not run" };
+  const result = spawnSync("agy", ["plugin", "validate", ".", "--json"], { cwd: root, encoding: "utf8", shell: process.platform === "win32" });
+  if (result.error) return { status: "fail", output: String(result.error.message) };
+  let report = null;
+  try {
+    report = JSON.parse(result.stdout);
+  } catch {
+    // agyFindings reports the missing report.
+  }
+  const findings = agyFindings(report, readSkills(root).length);
+  if (!report) findings.push({ level: "fail", message: `${result.stdout}${result.stderr}`.trim() });
+  return fromFindings(findings);
 }
 
 const STEPS = {
@@ -130,6 +169,7 @@ const STEPS = {
   evals: (root) => fromFindings(evalFindings(root)),
   codex: (root) => exec(root, process.execPath, ["scripts/validate-codex-plugin.mjs"]),
   opencode: (root) => exec(root, process.execPath, ["scripts/validate-opencode-plugin.mjs"]),
+  antigravity: (root) => exec(root, process.execPath, ["scripts/validate-antigravity-plugin.mjs", "--root", root]),
   // A glob, not a directory: Node 22 treats a directory argument as a file.
   tests: (root) => exec(root, process.execPath, ["--test", "tests/*.test.mjs"]),
   inspect: (root) => exec(root, process.execPath, ["--test", "skills/inspect/tests/*.test.mjs"]),
@@ -140,6 +180,7 @@ const STEPS = {
   },
   hooks: hookSmoke,
   "plugin-validate": pluginValidate,
+  "agy-validate": agyValidate,
 };
 
 const options = parseArgs(process.argv.slice(2));

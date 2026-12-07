@@ -7,6 +7,13 @@ Three runs per case on each harness, recorded on 2026-11-30. Every run went thro
 | Claude Code 2.1.332 | the account's default | 35 of 35 | none |
 | Codex | gpt-5.6-luna, reasoning effort low | 28 of 35 | none |
 | OpenCode 2.4.3 | opencode-go/deepseek-v4.1-flash | 26 of 35 | none |
+| Antigravity (agy) | not run yet | | |
+
+Loads of user-invoked skills, counted per run since 2026-12-07 (ADR-0023). A trigger prompt never asks for one, so every load counts against the harness:
+
+| Harness | Model | Runs | Loads of user-invoked skills |
+|---|---|---|---|
+| Antigravity (agy) | not run yet | | |
 
 No harness loaded a skill where a case required silence, and no Lucy skill other than unslop fired on the three plain questions. Every miss on Codex and OpenCode is a skill that should have loaded and did not.
 

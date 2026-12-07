@@ -1,20 +1,22 @@
 #!/usr/bin/env node
-// Runs the evals/trigger/ cases on OpenCode or Codex, the harnesses `claude plugin
-// eval` does not cover, and grades each run from the harness's JSON output.
-// Usage: node scripts/trigger-eval.mjs --harness opencode|codex --model M
+// Runs the evals/trigger/ cases on OpenCode, Codex, or Antigravity, the harnesses
+// `claude plugin eval` does not cover, and grades each run from the harness's JSON
+// output. Every run also counts loads of user-invoked skills, which a model must
+// not make on its own; Antigravity lists those skills too (ADR-0023).
+// Usage: node scripts/trigger-eval.mjs --harness opencode|codex|antigravity --model M
 //          [--runs N] [--case NAME[,NAME]] [-j N] [--bin PATH]
 // --bin runs that executable directly, for a CLI that is not on PATH (codex.exe
 // inside an npm install under another Node version, for example).
 // Runs go through the local CLI and its subscription sign-in; see evals/trigger/README.md.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readSkills } from "./lib/checks.mjs";
-import { gradeCase, parseCase, removeQuietly, runError, skillsFromCodex, skillsFromOpenCode } from "./lib/trigger.mjs";
+import { gradeCase, parseCase, removeQuietly, runError, skillsFromAntigravity, skillsFromCodex, skillsFromOpenCode, userInvokedLoads } from "./lib/trigger.mjs";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const TIMEOUT_MS = 300_000;
@@ -48,10 +50,27 @@ const HARNESSES = {
     shell: process.platform === "win32",
     skills: skillsFromCodex,
   },
+  // agy reads Lucy from the plugins/lucy link the installer makes, so a run checks
+  // it first. --mode plan would be read-only but denies reading a skill outside
+  // the workspace, which is where the link resolves; --sandbox allows the read
+  // and restricts the terminal. Each run is a fresh temp directory, and agy adds
+  // no project for it.
+  antigravity: {
+    command: "agy",
+    args: (model, prompt) => ["-p", prompt, "--output-format", "stream-json", "--model", model, "--sandbox", "--print-timeout", "280s"],
+    env: {},
+    stdin: () => null,
+    shell: false,
+    skills: skillsFromAntigravity,
+    precheck: () => {
+      const check = spawnSync(process.execPath, [join(ROOT, "scripts", "install-antigravity.mjs"), "--check"], { encoding: "utf8" });
+      return check.status === 0 ? null : `Antigravity does not read this checkout:\n${check.stdout}${check.stderr}Run node scripts/install-antigravity.mjs first.`;
+    },
+  },
 };
 
 function usage(message) {
-  process.stderr.write(`${message}\nusage: node scripts/trigger-eval.mjs --harness opencode|codex --model M [--runs N] [--case NAME[,NAME]] [-j N] [--bin PATH]\n`);
+  process.stderr.write(`${message}\nusage: node scripts/trigger-eval.mjs --harness opencode|codex|antigravity --model M [--runs N] [--case NAME[,NAME]] [-j N] [--bin PATH]\n`);
   process.exit(2);
 }
 
@@ -67,7 +86,7 @@ function parseArgs(argv) {
     else if (argv[i] === "--bin") options.bin = value, i++;
     else usage(`unknown argument: ${argv[i]}`);
   }
-  if (!HARNESSES[options.harness]) usage("--harness must be opencode or codex");
+  if (!HARNESSES[options.harness]) usage("--harness must be opencode, codex, or antigravity");
   if (!options.model) usage("--model is required; runs bill whatever account the model belongs to");
   if (!(options.runs >= 1) || !(options.jobs >= 1)) usage("--runs and -j take a positive number");
   return options;
@@ -137,9 +156,16 @@ async function pool(tasks, size) {
 
 const options = parseArgs(process.argv.slice(2));
 const harness = HARNESSES[options.harness];
-// Every shipped Lucy skill, user-invoked ones included: OpenCode and Codex can load
-// a skill the model is not meant to invoke, and silent:all-but-unslop must catch it.
-const lucySkills = readSkills(ROOT).map((skill) => skill.name);
+const problem = harness.precheck?.();
+if (problem) {
+  process.stderr.write(`${problem}\n`);
+  process.exit(1);
+}
+// Every shipped Lucy skill, user-invoked ones included: OpenCode, Codex, and
+// Antigravity can load a skill the model is not meant to invoke, and
+// silent:all-but-unslop must catch it.
+const skills = readSkills(ROOT);
+const lucySkills = skills.map((skill) => skill.name);
 const cases = loadCases(options.cases);
 if (!cases.length) usage("no trigger cases matched");
 
@@ -158,7 +184,7 @@ const tasks = cases.flatMap((c) => Array.from({ length: options.runs }, (_, run)
     }
     const grade = error ? { passed: null, failures: [] } : gradeCase(c.tags, loaded, lucySkills);
     process.stderr.write(`${error ? "ERROR" : grade.passed ? "pass" : "FAIL"} ${c.name} run ${run + 1}\n`);
-    return { case: c.name, run: run + 1, attempts: attempt, exitCode: result.code, error, loaded, ...grade, stdout: result.stdout, stderr: result.code === 0 ? undefined : result.stderr.slice(-2000) };
+    return { case: c.name, run: run + 1, attempts: attempt, exitCode: result.code, error, loaded, userInvokedLoads: userInvokedLoads(loaded, skills), ...grade, stdout: result.stdout, stderr: result.code === 0 ? undefined : result.stderr.slice(-2000) };
   }
 }));
 
@@ -178,6 +204,9 @@ for (const c of cases) {
 const retried = runs.filter((r) => r.attempts > 1).length;
 const errored = runs.filter((r) => r.error).length;
 console.log(`\n${perfect} of ${cases.length} cases passed every measured run`);
+const unasked = runs.filter((r) => !r.error).flatMap((r) => r.userInvokedLoads);
+const byName = [...new Set(unasked)].sort().map((name) => `${name} ${unasked.filter((n) => n === name).length}`);
+console.log(`${unasked.length} loads of user-invoked skills${byName.length ? ` (${byName.join(", ")})` : ""}`);
 if (retried || errored) console.log(`${retried} runs were retried after a harness error; ${errored} still failed and are not counted`);
 if (leftovers.length) console.log(`\n${leftovers.length} run directories were still locked and stay behind:\n${leftovers.map((dir) => `  ${dir}`).join("\n")}`);
 

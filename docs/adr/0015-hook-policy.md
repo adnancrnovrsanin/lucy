@@ -1,7 +1,7 @@
 # 0015: Hooks are Node scripts, fail open, and report open work at session start
 
 Date: 2026-11-30
-Status: accepted; amended by ADR-0020 (guard hook)
+Status: accepted; amended by ADR-0020 (guard hook) and ADR-0023 (Antigravity)
 
 ## Context
 
@@ -22,6 +22,9 @@ The 2026 harness research (Anthropic's long-running agent harness, the SessionSt
   | Claude Code | PreToolUse (Bash, PowerShell; Monitor commands arrive as Bash) | hooks/guard.mjs | fail open; a systemMessage names the failure |
   | Codex (not shipped: probe 2 measured about 1.3 s per guarded call, ADR-0020) | PreToolUse (Bash) | hooks/guard.mjs | fail open; a systemMessage names the failure; denies where Claude Code asks |
   | OpenCode | permission evaluate (action shell) | .opencode-plugin/index.js with hooks/lib/guard.mjs | fail open (catches its own errors; one line in the server log) |
+  | Antigravity | SessionStart | hooks/antigravity.mjs, which runs hooks/session-start.mjs | fail open; a missing constitution is a message only the user sees |
+  | Antigravity | PreToolUse (run_command) | hooks/antigravity.mjs, which calls the guard's respond() | fail open; prints nothing, the error goes to stderr; never prints allow |
+  | Antigravity | Stop (only when the turn ended with NO_TOOL_CALL) | hooks/antigravity.mjs, which runs skills/unlazy/scripts/stop-hook.mjs | fail open; continues only on unmet gates |
 
   A new hook adds a row here.
 - session-start.mjs prints the constitution and, when there is open work, a `<LUCY-STATE>` block for the session's cwd. A missing constitution is reported in additionalContext and in systemMessage, so the user sees it too.

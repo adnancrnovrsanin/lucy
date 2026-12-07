@@ -16,7 +16,7 @@ Adnan wanted every validator to pass.
 ## Decision
 
 - Lucy is licensed under Apache-2.0. The root holds LICENSE (the Apache-2.0 terms) and NOTICE (copyright, and a note that vendored or adapted material keeps the licence in its own LICENSE file). plugin.json sets `"license": "Apache-2.0"`. This supersedes the foundation spec's decision to add no root LICENSE.
-- plugin.json sets `"icon": ".claude-plugin/icon.png"`, a generated 1024 px square PNG. It can be replaced by any square PNG of 512 to 2048 px under 2 MB.
+- plugin.json sets `"icon": "assets/icon.png"`, a generated 1024 px square PNG. It can be replaced by any square PNG of 512 to 2048 px under 2 MB. It moved there from .claude-plugin/icon.png on 2026-12-07, so the Antigravity manifest can use the same file as its logo (ADR-0023).
 - The Claude pointer moves from the repo root to .claude/CLAUDE.md and imports `@../AGENTS.md`. Claude Code reads .claude/CLAUDE.md as project memory, so the rules still load. This amends ADR-0002 only on where the pointer lives; AGENTS.md stays the single source of rules.
 - Both validate commands in AGENTS.md now run with --strict and must pass with no warnings.
 

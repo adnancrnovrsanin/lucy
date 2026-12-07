@@ -1,0 +1,7 @@
+{
+  "name": "lucy",
+  "displayName": "Lucy",
+  "version": "0.6.0",
+  "description": "Adnan's personal plugin: his own skills and hooks, merged from superpowers, mattpocock/skills, and unlazy.",
+  "logo": "assets/icon.png"
+}

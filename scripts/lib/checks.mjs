@@ -136,3 +136,33 @@ export function failureExcerpt(output, tailLines) {
   const tail = lines.slice(-tailLines).join("\n");
   return blocks.length ? `${blocks.join("\n")}\n[...]\n${tail}` : tail;
 }
+
+// The two warnings `agy plugin validate` raises on any shared repo root: the
+// repo's AGENTS.md and Claude Code's hooks/hooks.json belong to other hosts and
+// are not Antigravity plugin parts. agy has no way to exclude a file, so these
+// two are named here and every other warning still fails (ADR-0023).
+const AGY_SHARED_ROOT_WARNINGS = [
+  { file: "AGENTS.md", message: /^never loaded: plugins load rules only from rules\// },
+  { file: "hooks/hooks.json", message: /^never loaded: plugin hooks are read only from hooks\.json at the plugin root/ },
+];
+
+// Findings for the check-all agy-validate step from `agy plugin validate . --json`.
+export function agyFindings(report, skillCount) {
+  if (!report || typeof report !== "object" || !report.components) {
+    return [{ level: "fail", message: "agy plugin validate did not print its JSON report" }];
+  }
+  const findings = [];
+  const fail = (message) => findings.push({ level: "fail", message });
+  if (report.manifest !== ".antigravity-plugin/plugin.json") fail(`agy read the manifest from ${report.manifest}, not .antigravity-plugin/plugin.json`);
+  const { hooks, rules, skills } = report.components;
+  if (hooks !== 1) fail(`agy loaded ${hooks} hook(s); hooks.json holds one named hook, lucy`);
+  if (rules !== 0) fail(`agy loaded ${rules} rule file(s); the constitution comes from the SessionStart hook, so a rules/ directory must not exist`);
+  if (skills !== skillCount) fail(`agy loaded ${skills} skills; skills/ holds ${skillCount} skills`);
+  for (const finding of report.findings ?? []) {
+    if (finding.severity === "note") continue;
+    const shared = finding.severity === "warning" &&
+      AGY_SHARED_ROOT_WARNINGS.some((known) => known.file === finding.file && known.message.test(finding.message));
+    if (!shared) fail(`agy ${finding.severity}: ${finding.file}: ${finding.message}`);
+  }
+  return findings;
+}

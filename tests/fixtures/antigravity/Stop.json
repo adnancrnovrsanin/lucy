@@ -1,0 +1,17 @@
+{
+  "artifactDirectoryPath": "/home/example/.gemini/antigravity-cli/brain/84d86b94-473e-462d-b5f0-92b32656feaa",
+  "continuationActive": false,
+  "conversationId": "84d86b94-473e-462d-b5f0-92b32656feaa",
+  "cwd": "/work/project",
+  "error": "",
+  "executionNum": 0,
+  "fullyIdle": true,
+  "hookEventName": "Stop",
+  "lastUserInput": "Run the shell command: echo probe-ok, then tell me its output.",
+  "modelName": "gemini-4-neon-low",
+  "terminationReason": "NO_TOOL_CALL",
+  "transcriptPath": "/home/example/.gemini/antigravity-cli/brain/84d86b94-473e-462d-b5f0-92b32656feaa/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/work/project"
+  ]
+}

@@ -1,7 +1,7 @@
 # 0014: One command runs every repo check
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted; amended by ADR-0023 (Antigravity steps)
 
 ## Context
 
@@ -13,7 +13,7 @@ The P4 baseline from the same day, measured with /skill-doctor and /context on C
 
 ## Decision
 
-- scripts/check-all.mjs runs every repo check in one command and exits 1 when any step fails. Its steps: skills (check-skill.sh over skills/), prose, budgets, links, evals, codex, opencode, tests, inspect, inspect-scan, unlazy, hooks, and plugin-validate (both `claude plugin validate --strict` runs, skipped when the claude CLI is missing). `--only` and `--skip` pick steps.
+- scripts/check-all.mjs runs every repo check in one command and exits 1 when any step fails. Its steps: skills (check-skill.sh over skills/), prose, budgets, links, evals, codex, opencode, antigravity, tests, inspect, inspect-scan, unlazy, hooks, plugin-validate (both `claude plugin validate --strict` runs, skipped when the claude CLI is missing), and agy-validate (`agy plugin validate . --json`, read as ADR-0023 says; it warns rather than skips when agy is missing, because CI has no agy). `--only` and `--skip` pick steps.
 - AGENTS.md replaces the per-area rules with one: run check-all before every commit.
 - Budgets, checked without a model. Numbers in brackets are the 2026-11-30 values.
 

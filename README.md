@@ -1,6 +1,6 @@
 # Lucy
 
-Lucy is my personal plugin system: the home of my own skills, hooks, and agents. It supports Claude Code, Codex, and OpenCode.
+Lucy is my personal plugin system: the home of my own skills, hooks, and agents. It supports Claude Code, Codex, OpenCode, and Antigravity.
 
 Lucy replaces the superpowers plugin. Its skills are merged from superpowers 6.3.0, mattpocock/skills, and Leonxlnx/unlazy (all MIT, provenance in every skill directory) and adapted to my workflow. The design is in docs/superpowers/specs/2026-08-27-lucy-skill-system-design.md and docs/adr/.
 
@@ -83,6 +83,18 @@ The unlazy Stop hook has no OpenCode equivalent. OpenCode V2 has no hook at the 
 
 The plugin also runs Lucy's guard on shell commands through OpenCode's permission hook: it asks before the commands listed above and refuses to stage `.lucy/`. The terminal shows the command but not the guard's reason, and `--auto` approves its asks.
 
+## Antigravity installation
+
+Antigravity reads plugins from a config home: ~/.gemini/config for the `agy` CLI and the Antigravity app, and one folder per profile under ~/.t3/userdata/providers/antigravity/ when T3 Code launches it. One command points every home it finds at this checkout:
+
+```sh
+node scripts/install-antigravity.mjs
+```
+
+It makes `plugins/lucy` in each home a symlink to the checkout (a junction on Windows), so a change to a skill or a hook reaches every Antigravity front end at once. A real directory already there, such as a hand-made copy, moves to `.lucy/backups/antigravity-<date>/` first, and a correct link is left alone. `node scripts/install-antigravity.mjs --check` reports each home as linked, missing, or drifted and exits 1 unless all are linked; run the installer again when T3 Code adds a profile.
+
+The root `hooks.json` runs hooks/antigravity.mjs, which translates Antigravity's hooks onto Lucy's: the constitution and the `<LUCY-STATE>` block at session start, the guard on `run_command`, and the unlazy Stop hook when a turn ends normally. In print mode (`agy -p`) Antigravity approves the guard's asks; only its refusal to stage `.lucy/` holds there. Antigravity lists every skill, user-invoked ones included; ask the agent to load one by name, for example "use the brainstorm skill".
+
 ## Layout
 
 - AGENTS.md: the rules for working in this repo, for any agent. .claude/CLAUDE.md only imports it.
@@ -90,10 +102,12 @@ The plugin also runs Lucy's guard on shell commands through OpenCode's permissio
 - .claude-plugin/: Claude Code plugin and marketplace manifests
 - .codex-plugin/: Codex plugin manifest
 - .opencode-plugin/: OpenCode plugin package, which injects the constitution and runs the guard
+- .antigravity-plugin/: Antigravity plugin manifest; hooks.json at the root is its hooks file
+- assets/: the plugin icon, shared by the Claude Code and Antigravity manifests
 - .agents/plugins/marketplace.json: Codex marketplace manifest
-- hooks/: hooks.json, codex-hooks.json (Codex, without the guard), session-start.mjs (constitution plus the <LUCY-STATE> block), guard.mjs (the PreToolUse guard), lib/ (shared with .opencode-plugin)
+- hooks/: hooks.json, codex-hooks.json (Codex, without the guard), session-start.mjs (constitution plus the <LUCY-STATE> block), guard.mjs (the PreToolUse guard), antigravity.mjs (Antigravity's hooks translated onto these), lib/ (shared with .opencode-plugin)
 - skills/: shipped skills, flat, one directory each with SKILL.md, agents/openai.yaml, PROVENANCE.md, and LICENSE where vendored
 - drafts/: work in progress, never shipped
 - deprecated/: retired, neither linked nor shipped
-- scripts/: check-all.mjs (runs every repo check; run it before each commit), trigger-eval.mjs (the trigger suite on OpenCode and Codex), skill-usage.mjs (Lucy skill use in Claude Code sessions, 30 and 90 days), link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs
+- scripts/: check-all.mjs (runs every repo check; run it before each commit), trigger-eval.mjs (the trigger suite on OpenCode, Codex, and Antigravity), skill-usage.mjs (Lucy skill use in Claude Code sessions, 30 and 90 days), link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, install-antigravity.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs, validate-antigravity-plugin.mjs
 - docs/: ADRs and design specs

@@ -55,13 +55,33 @@ export function skillsFromCodex(jsonl) {
   return names;
 }
 
-// A harness error that the run did not recover from: an OpenCode "error" event or a
-// Codex "error" or "turn.failed" event with no completed step or turn after it.
+// Antigravity `agy -p --output-format stream-json` has no skill tool: a skill
+// load is a read_file step on <plugin>/skills/<name>/SKILL.md that reached DONE.
+// A read the harness denied ends in ERROR and loaded nothing.
+export function skillsFromAntigravity(jsonl) {
+  return jsonLines(jsonl)
+    .map((event) => event.event === "step_update" ? event.step_update : null)
+    .filter((step) => step?.step_type === "tool" && step.state === "DONE" && ["read_file", "view_file"].includes(step.tool_name))
+    .map((step) => /[\\/]skills[\\/]+([\w-]+)[\\/]+SKILL\.md$/.exec(String(step.tool_info?.parameters?.Path ?? step.tool_info?.parameters?.AbsolutePath ?? ""))?.[1])
+    .filter(Boolean);
+}
+
+// The loads of skills a model must not invoke on its own (disable-model-invocation).
+// A trigger prompt never asks for one, so every such load is unasked.
+export function userInvokedLoads(loaded, skills) {
+  const userInvoked = new Set(skills.filter((skill) => !skill.modelInvoked).map((skill) => skill.name));
+  return loaded.filter((name) => userInvoked.has(name));
+}
+
+// A harness error that the run did not recover from: an OpenCode "error" event, a
+// Codex "error" or "turn.failed" event with no completed step or turn after it, or
+// an Antigravity result whose status is not SUCCESS.
 function harnessError(jsonl) {
   let error = null;
   for (const event of jsonLines(jsonl)) {
     if (event.type === "error" || event.type === "turn.failed") error = String(event.error?.message ?? event.message ?? "unknown harness error");
     else if (event.type === "turn.completed" || event.type === "step_finish") error = null;
+    else if (event.event === "result") error = event.result?.status === "SUCCESS" ? null : String(event.result?.error ?? event.result?.response ?? `result ${event.result?.status}`);
   }
   return error;
 }

@@ -1,6 +1,16 @@
 # Lucy
 
-Lucy is Adnan's personal plugin system of skills, hooks, and agents for Claude Code, Codex, and OpenCode. This glossary covers terms that are specific to Lucy.
+Lucy is Adnan's personal plugin system of skills, hooks, and agents for Claude Code, Codex, OpenCode, and Antigravity. This glossary covers terms that are specific to Lucy.
+
+## Hosts
+
+**Host**:
+An agent harness Lucy supports: Claude Code, Codex, OpenCode, or Antigravity. Each has its own package at the repo root, and all share skills/.
+_Avoid_: provider, platform, client
+
+**Front end**:
+An app that launches hosts and adds no skill layer of its own, such as T3 Code. Lucy support for a front end means support in each host it launches.
+_Avoid_: host (for T3 Code), wrapper
 
 ## Craft
 

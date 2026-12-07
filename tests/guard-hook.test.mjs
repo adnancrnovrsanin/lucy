@@ -174,6 +174,24 @@ test("--host overrides detection", () => {
   assert.equal(decision(hook(codexPayload("git push --force origin main"), { args: ["--host=claude-code"] })), "ask");
 });
 
+test("--host=antigravity: asks like Claude Code, denies stage-lucy, never takes the auto-mode branch", { skip: !hasGit && "git not found" }, () => {
+  const args = ["--host=antigravity"];
+  // Antigravity sets PLUGIN_ROOT, which alone would read as Codex; the flag wins.
+  const env = { PLUGIN_ROOT: root };
+  const push = hook(claudePayload("git push --force origin main"), { args, env });
+  assert.equal(decision(push), "ask");
+  assert.ok(!JSON.parse(push).hookSpecificOutput.permissionDecisionReason.includes("Codex"));
+  // In Claude Code auto mode a force push is left to the host's classifier; Antigravity sends no such field, so it still asks.
+  assert.equal(decision(hook(claudePayload("git push --force origin main", { permission_mode: "auto" }), { args, env })), "ask");
+  assert.equal(decision(hook(claudePayload("git status"), { args, env })), "silent");
+  const repo = scratchRepo(true);
+  try {
+    assert.equal(decision(hook(claudePayload("git add .lucy/x.md", { cwd: repo }), { args, env })), "deny");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test("stage-lucy with the real probe", { skip: !hasGit && "git not found" }, () => {
   const ignored = scratchRepo(true);
   const tracked = scratchRepo(false);
