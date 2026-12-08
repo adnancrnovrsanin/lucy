@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Runs every repo check that AGENTS.md requires, in one command.
-// Usage: node scripts/check-all.mjs [--only a,b] [--skip a,b] [--root DIR]
+// Usage: node scripts/check-all.mjs [--only a,b] [--skip a,b] [--full] [--root DIR]
+// unlazy-full, the slow unlazy suites, runs in CI, with --full, when --only names it,
+// or when skills/unlazy/ has uncommitted changes; otherwise it is skipped.
 // Exit 0 when no step fails (warnings allowed), 1 when one fails, 2 on usage error.
 
 import { spawnSync } from "node:child_process";
@@ -15,19 +17,20 @@ import { agyFindings, budgetFindings, evalFindings, failureExcerpt, linkFindings
 const LIMITS = { modelInvokedSkills: 16, descriptionChars: 3600, constitutionBytes: 2600, skillChars: 20000 };
 
 function parseArgs(argv) {
-  const options = { only: null, skip: [], root: resolve(fileURLToPath(new URL("..", import.meta.url))) };
+  const options = { only: null, skip: [], full: false, root: resolve(fileURLToPath(new URL("..", import.meta.url))) };
   for (let i = 0; i < argv.length; i++) {
     const value = argv[i + 1];
     if (argv[i] === "--only") options.only = value.split(","), i++;
     else if (argv[i] === "--skip") options.skip = value.split(","), i++;
     else if (argv[i] === "--root") options.root = resolve(value), i++;
+    else if (argv[i] === "--full") options.full = true;
     else usage(`unknown argument: ${argv[i]}`);
   }
   return options;
 }
 
 function usage(message) {
-  process.stderr.write(`${message}\nusage: node scripts/check-all.mjs [--only a,b] [--skip a,b] [--root DIR]\n`);
+  process.stderr.write(`${message}\nusage: node scripts/check-all.mjs [--only a,b] [--skip a,b] [--full] [--root DIR]\n`);
   process.exit(2);
 }
 
@@ -153,6 +156,17 @@ function agyValidate(root) {
   return fromFindings(findings);
 }
 
+function unlazySuites(root, name) {
+  const script = JSON.parse(readFileSync(join(root, "skills/unlazy/package.json"), "utf8")).scripts[name];
+  return exec(join(root, "skills/unlazy"), script, [], { shell: true });
+}
+
+// Uncommitted includes untracked files, so a new suite or script also counts.
+function unlazyChanged(root) {
+  const status = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", "skills/unlazy"], { cwd: root, encoding: "utf8" });
+  return status.status !== 0 || status.stdout.trim() !== "";
+}
+
 const STEPS = {
   skills: (root) => exec(root, "bash", ["scripts/check-skill.sh", ...list(root, "skills", (n) => !n.startsWith("."))]),
   prose: (root) =>
@@ -174,9 +188,13 @@ const STEPS = {
   tests: (root) => exec(root, process.execPath, ["--test", "tests/*.test.mjs"]),
   inspect: (root) => exec(root, process.execPath, ["--test", "skills/inspect/tests/*.test.mjs"]),
   "inspect-scan": (root) => exec(root, process.execPath, ["skills/inspect/scripts/scan.mjs", "--self-test"]),
-  unlazy: (root) => {
-    const script = JSON.parse(readFileSync(join(root, "skills/unlazy/package.json"), "utf8")).scripts.test;
-    return exec(join(root, "skills/unlazy"), script, [], { shell: true });
+  unlazy: (root) => unlazySuites(root, "test:fast"),
+  "unlazy-full": (root) => {
+    const asked = options.full || process.env.CI === "true" || options.only?.includes("unlazy-full");
+    if (!asked && !unlazyChanged(root)) {
+      return { status: "skip", output: "no uncommitted changes under skills/unlazy/; --full runs the integrity, stress, and hardening suites" };
+    }
+    return unlazySuites(root, "test:slow");
   },
   hooks: hookSmoke,
   "plugin-validate": pluginValidate,

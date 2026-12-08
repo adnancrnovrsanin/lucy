@@ -1,7 +1,7 @@
 # 0014: One command runs every repo check
 
 Date: 2026-11-30
-Status: accepted; amended by ADR-0023 (Antigravity steps)
+Status: accepted; amended by ADR-0023 (Antigravity steps) and on 2026-12-08 (unlazy-full step)
 
 ## Context
 
@@ -13,7 +13,7 @@ The P4 baseline from the same day, measured with /skill-doctor and /context on C
 
 ## Decision
 
-- scripts/check-all.mjs runs every repo check in one command and exits 1 when any step fails. Its steps: skills (check-skill.sh over skills/), prose, budgets, links, evals, codex, opencode, antigravity, tests, inspect, inspect-scan, unlazy, hooks, plugin-validate (both `claude plugin validate --strict` runs, skipped when the claude CLI is missing), and agy-validate (`agy plugin validate . --json`, read as ADR-0023 says; it warns rather than skips when agy is missing, because CI has no agy). `--only` and `--skip` pick steps.
+- scripts/check-all.mjs runs every repo check in one command and exits 1 when any step fails. Its steps: skills (check-skill.sh over skills/), prose, budgets, links, evals, codex, opencode, antigravity, tests, inspect, inspect-scan, unlazy (its fast suites), unlazy-full (the hardening, stress, and integrity suites), hooks, plugin-validate (both `claude plugin validate --strict` runs, skipped when the claude CLI is missing), and agy-validate (`agy plugin validate . --json`, read as ADR-0023 says; it warns rather than skips when agy is missing, because CI has no agy). `--only` and `--skip` pick steps. unlazy-full runs when CI=true, with `--full`, when `--only` names it, or when `git status` shows changes under skills/unlazy/; otherwise it is skipped, so a commit that touches unlazy runs it without anyone remembering to.
 - AGENTS.md replaces the per-area rules with one: run check-all before every commit.
 - Budgets, checked without a model. Numbers in brackets are the 2026-11-30 values.
 
@@ -32,6 +32,6 @@ The P4 baseline from the same day, measured with /skill-doctor and /context on C
 ## Consequences
 
 - A forgotten check no longer slips through. .github/workflows/check.yml runs check-all on every push to master and every pull request, on ubuntu-latest and windows-latest, with no secrets and no model. It installs the current Claude Code from npm, unpinned, so plugin-validate matches the Claude Code that loads the plugin; a new release can turn CI red with no change in the repo. With CI=true a skipped step fails, so a broken install cannot hide behind a skip.
-- A full run takes about four minutes, three of them in the unlazy suite, whose test integrity cases (ADR-0018) take about 100 seconds. `--only` keeps the inner loop fast.
+- A full run takes about five minutes on the Mac, about 235 seconds of them in unlazy's hardening, stress, and integrity suites; the integrity cases (ADR-0018) alone take about 200. Amended 2026-12-08: those three suites moved to the unlazy-full step, so a local run with no unlazy changes takes about 45 seconds, and CI still runs every suite on every push. `--only` keeps the inner loop fast.
 - Raising a budget is an edit to this ADR and to the limits in check-all.mjs, in the same commit.
 - The P4 numbers above are the baseline; re-measure with /skill-doctor when a plugin is added or the default model's context window changes.

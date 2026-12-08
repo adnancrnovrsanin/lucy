@@ -177,6 +177,72 @@ test("a skipped step fails in CI, where every check must run", () => {
   assert.match(result.stdout, /claude CLI not found/);
 });
 
+// A repository whose slow unlazy suite always fails, so FAIL means it ran and SKIP means it did not.
+function slowSuiteRepo() {
+  const root = repo({
+    "skills/unlazy/package.json": JSON.stringify({ scripts: { "test:slow": "node -e \"process.exit(1)\"" } }),
+    "README.md": "Readme.\n",
+  });
+  const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
+  return root;
+}
+
+// Every other step is skipped, so unlazy-full runs as part of a full run rather than as a step named in --only.
+const OTHER_STEPS = "skills,prose,budgets,links,evals,codex,opencode,antigravity,tests,inspect,inspect-scan,unlazy,hooks,plugin-validate,agy-validate";
+
+function runSlowSuite(root, { ci = "", args = [] } = {}) {
+  const env = { ...process.env, CI: ci };
+  return spawnSync(process.execPath, [checkAll, "--root", root, "--skip", OTHER_STEPS, ...args], { encoding: "utf8", env });
+}
+
+test("the slow unlazy suites are skipped locally when skills/unlazy/ has no changes", () => {
+  const root = slowSuiteRepo();
+  writeFileSync(join(root, "README.md"), "Changed outside unlazy.\n");
+
+  const result = runSlowSuite(root);
+
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /SKIP\s+unlazy-full/);
+  assert.match(result.stdout, /--full/);
+});
+
+test("the slow unlazy suites run when skills/unlazy/ has uncommitted changes", () => {
+  const root = slowSuiteRepo();
+  writeFileSync(join(root, "skills/unlazy/new.mjs"), "export {};\n");
+
+  const result = runSlowSuite(root);
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /FAIL\s+unlazy-full/);
+});
+
+test("the slow unlazy suites run with --full", () => {
+  const result = runSlowSuite(slowSuiteRepo(), { args: ["--full"] });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /FAIL\s+unlazy-full/);
+});
+
+test("the slow unlazy suites always run in CI", () => {
+  const result = runSlowSuite(slowSuiteRepo(), { ci: "true" });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /FAIL\s+unlazy-full/);
+});
+
+test("--only unlazy-full alone runs the slow unlazy suites", () => {
+  const root = slowSuiteRepo();
+  const env = { ...process.env, CI: "" };
+
+  const result = spawnSync(process.execPath, [checkAll, "--root", root, "--only", "unlazy-full"], { encoding: "utf8", env });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /FAIL\s+unlazy-full/);
+});
+
 test("a failure excerpt keeps every not ok block, not just the tail", () => {
   const passing = Array.from({ length: 40 }, (_, i) => `ok ${i + 2} - passes ${i}`);
   const output = [
