@@ -204,3 +204,23 @@ _Avoid_: error, warning, noise
 **Verdict**:
 The model's judgment of one look run: pass, fail, or not verifiable for each expectation, each with a reason drawn from its screenshot.
 _Avoid_: report, result, review
+
+**Compare check**:
+One judgment of a Candidate against its Baseline under a Rubric, made when Recast asks whether a screen of the new implementation matches the original.
+_Avoid_: parity check (Recast's name for the whole check), visual diff
+
+**Baseline**:
+The screenshot a Candidate is compared against, usually of the original app.
+_Avoid_: golden, expected image
+
+**Candidate**:
+The screenshot of the new implementation that a compare check judges.
+_Avoid_: actual image, output
+
+**Rubric**:
+The gates one compare check applies to its Candidate: pixel thresholds with the regions to ignore, and the expectations the Judge grades.
+_Avoid_: criteria, config, spec
+
+**Judge**:
+A model session separate from the one that made the work, shown only the Baseline, the Candidate, and the Rubric's expectations, and asked only to grade them.
+_Avoid_: grader, critic, reviewer (inspect's word)
