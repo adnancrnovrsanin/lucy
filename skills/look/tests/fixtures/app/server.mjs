@@ -6,8 +6,8 @@
 //   node server.mjs [port]   prints "fixture app listening on http://127.0.0.1:<port>"
 
 import { createServer } from "node:http";
-import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
+
+import { isEntry } from "../../../scripts/lib/entry.mjs";
 
 const layout = (title, body, script = "") => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -58,7 +58,7 @@ export function startFixtureServer(port = 0) {
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isEntry(import.meta.url)) {
   const { url } = await startFixtureServer(Number(process.argv[2] ?? 0));
   console.log(`fixture app listening on ${url}`);
 }

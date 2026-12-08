@@ -19,6 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { ELECTRON_MISSING, electronLaunchOptions, parseAppProfile, resolveElectron, startApp, viewportsFor } from "./lib/app.mjs";
+import { isEntry } from "./lib/entry.mjs";
 import { computeFingerprint, projectRoot } from "./lib/fingerprint.mjs";
 import { loadPlaywright, resolvePlaywright } from "./lib/playwright.mjs";
 import { RECORD_VERSION, writeRecord } from "./lib/record.mjs";
@@ -260,7 +261,7 @@ function usage() {
   return 2;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isEntry(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (error) => {

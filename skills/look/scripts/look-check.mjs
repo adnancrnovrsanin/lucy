@@ -19,8 +19,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-
+import { isEntry } from "./lib/entry.mjs";
 import { computeFingerprint, sameFingerprint } from "./lib/fingerprint.mjs";
 import { coverageFailures, describeSignal, readRecord, RECORD_VERSION, unexpectedSignals, WEB_VIEWPORTS, writeRecord } from "./lib/record.mjs";
 import { newestJudgedRun, newestRun, pruneRuns } from "./lib/runs.mjs";
@@ -171,7 +170,7 @@ export async function runChecks(argv, { print = console.log, runScenario = defau
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isEntry(import.meta.url)) {
   runChecks(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (error) => {
