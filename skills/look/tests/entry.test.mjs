@@ -31,6 +31,13 @@ test('look-check.mjs prints its usage when started through a linked skill direct
   assert.match(result.stderr, /usage: node look-check\.mjs/);
 });
 
+test('look-compare.mjs prints its usage and a failing response when started through a linked skill directory', (t) => {
+  const result = spawnSync(process.execPath, [join(linkedSkill(t), 'scripts/look-compare.mjs')], { encoding: 'utf8' });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /usage: node look-compare\.mjs/);
+  assert.equal(JSON.parse(result.stdout).passed, false);
+});
+
 test('the fixture app listens when started through a linked skill directory', async (t) => {
   const child = spawn(process.execPath, [join(linkedSkill(t), 'tests/fixtures/app/server.mjs'), '0']);
   t.after(() => child.kill());
