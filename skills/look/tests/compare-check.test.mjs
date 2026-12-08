@@ -132,6 +132,13 @@ test('a Judge that cannot run is exit 2 with its reason, keeping the findings fo
   assert.deepEqual([result.record.judge.error, result.record.reason, result.record.exit], ['judge timed out after 90 s', 'judge timed out after 90 s', 2]);
 });
 
+test('a Judge that cannot run after the diff ran still returns the diff image its finding names', async () => {
+  const result = await setup({ differing: 4198, judgeError: 'judge timed out after 90 s' }).run();
+  assert.equal(result.exit, 2);
+  assert.equal(String(result.diffImage), 'DIFF');
+  assert.deepEqual(ids(result), ['error:pixel-diff']);
+});
+
 test('a step that cannot run ends the check with exit 2 and its reason, before any Judge call', async () => {
   for (const [options, pattern] of [
     [{ request: { schema_version: 2 } }, /^request: schema_version must be 1$/],

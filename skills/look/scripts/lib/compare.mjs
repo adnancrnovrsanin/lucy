@@ -59,15 +59,16 @@ function diffStep(pixels, images, rubric, checkId, state) {
   const result = pixels.diff(images.baseline, images.candidate, { threshold: rubric.pixel.threshold, ignore: rubric.pixel.ignore });
   const ratio = result.total > 0 ? result.differing / result.total : 0;
   const gate = rubric.pixel.max_diff_ratio;
+  state.diffImage = result.png;
   state.pixel = { ratio, differing: result.differing, total: result.total, diff_image: `${checkId}-diff.png` };
   const actual = `${percent(ratio)} of pixels differ (${result.differing} of ${result.total})`;
   const hint = `diff image: ${state.pixel.diff_image}`;
   if (gate === null) {
     state.findings.push({ id: "pixel-diff", severity: "info", actual, hint });
-    return { png: result.png, part: `pixel diff ${percent(ratio)}` };
+    return { part: `pixel diff ${percent(ratio)}` };
   }
   if (ratio > gate) state.findings.push({ id: "pixel-diff", severity: "error", expected: `at most ${percent(gate)} of pixels differ`, actual, hint });
-  return { png: result.png, part: `pixel diff ${percent(ratio)} (gate ${percent(gate)})` };
+  return { part: `pixel diff ${percent(ratio)} (gate ${percent(gate)})` };
 }
 
 async function judgeStep(deps, rubric, buffers, state) {
@@ -140,9 +141,8 @@ async function runChecks(request, root, deps, state) {
   state.findings.push(...sizeGates);
 
   let pixelPart;
-  let diffImage = null;
   if (images.baseline.width === images.candidate.width && images.baseline.height === images.candidate.height) {
-    ({ png: diffImage, part: pixelPart } = diffStep(pixels, images, rubric, request.check_id, state));
+    ({ part: pixelPart } = diffStep(pixels, images, rubric, request.check_id, state));
   } else {
     if (rubric.pixel.max_diff_ratio === null) {
       state.findings.push({ id: "pixel-diff", severity: "info", actual: `diff skipped: the Candidate is ${images.candidate.width}x${images.candidate.height}, the Baseline ${images.baseline.width}x${images.baseline.height}` });
@@ -156,7 +156,6 @@ async function runChecks(request, root, deps, state) {
   return {
     exit: state.findings.some((finding) => finding.severity === "error") ? 1 : 0,
     summary: [expectationPart, pixelPart, sizePart].filter(Boolean).join("; "),
-    diffImage,
   };
 }
 
@@ -168,6 +167,7 @@ export async function compareCheck(request, root, deps) {
     rubric: null,
     pixel: null,
     judge: null,
+    diffImage: null,
     findings: [],
   };
   let outcome;
@@ -178,7 +178,7 @@ export async function compareCheck(request, root, deps) {
     reason = error.message;
     outcome = { exit: 2, summary: reason };
   }
-  const { exit, summary, diffImage = null } = outcome;
+  const { exit, summary } = outcome;
 
   const response = { schema_version: 1, passed: exit === 0, summary, findings: state.findings };
   const record = checkId === null ? null : {
@@ -196,5 +196,5 @@ export async function compareCheck(request, root, deps) {
     exit,
     reason,
   };
-  return { exit, response, record, diffImage };
+  return { exit, response, record, diffImage: state.diffImage };
 }
