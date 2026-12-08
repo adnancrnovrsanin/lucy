@@ -26,3 +26,7 @@ Lucy proves work with commands: verify wants a command's output before any compl
 - The Playwright pin in look.mjs and check.yml moves together; a look test fails when they differ. The quarterly upstream diff (docs/model-release-audit.md, part 3) reviews it.
 - Everything look writes stays under `.lucy/look/`. A scenario or script reaches the project's own e2e tests only through promote.
 - What only a live host can show is left to the e2e checklist: each host's real run with the model seeing the PNGs, Claude in Chrome's saved screenshot (taken here from its tool schema; the extension was not connected while this was built), and one Electron run.
+
+## Amendment, 2026-12-08
+
+The live Claude in Chrome run confirmed that `save_to_disk` saves a screenshot `look-check --record` can record, and showed three limits the tool schema did not. The saved file is a JPEG, so `--record` also counts `S<n>.jpg` and `S<n>.jpeg`. The window does not shrink below a 606 px viewport, so on Chrome the mobile expectations that need 375 px are not verifiable, which keeps Playwright the driver for phone layouts. Console and network tracking start at the first read, so the driver reads both once before opening the app. references/drivers.md carries the procedure.

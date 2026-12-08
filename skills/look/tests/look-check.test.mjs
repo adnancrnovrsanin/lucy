@@ -252,6 +252,20 @@ test('record with captured console signals keeps them and their expected flag', 
   ]);
 });
 
+test('record from a host browser that saves JPEG counts .jpg screenshots as captured', async () => {
+  const { dir } = lookProject();
+  const runDir = join(dir, 'runs', '2026-12-08T12-00-00-000Z');
+  const JPEG = Buffer.from('ffd8ffe0', 'hex');
+  writeFiles(runDir, { 'desktop/S1.jpg': JPEG, 'desktop/S2.jpg': JPEG, 'mobile/S1.jpg': JPEG, 'mobile/S2.jpeg': JPEG });
+
+  const { code, out } = await check(['--record', runDir, '--driver', 'claude-in-chrome', '--coverage']);
+  const record = JSON.parse(readFileSync(join(runDir, 'record.json'), 'utf8'));
+
+  assert.equal(code, 0, out);
+  assert.deepEqual(record.steps.S1.desktop, { status: 'captured', screenshot: 'desktop/S1.jpg' });
+  assert.deepEqual(record.steps.S2.mobile, { status: 'captured', screenshot: 'mobile/S2.jpeg' });
+});
+
 test('record of a run with a missing screenshot leaves coverage failing', async () => {
   const { dir } = lookProject();
   const runDir = join(dir, 'runs', '2026-12-08T12-00-00-000Z');

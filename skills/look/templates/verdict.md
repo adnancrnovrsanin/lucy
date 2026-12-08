@@ -1,6 +1,6 @@
 # Verdict: <slug>, run <run name>
 
-Driver: <playwright or host tool>. Viewports: <desktop, mobile or window>. Every PNG in this run was opened.
+Driver: <playwright or host tool>. Viewports: <desktop, mobile or window>. Every screenshot in this run was opened.
 
 ## Expectations
 

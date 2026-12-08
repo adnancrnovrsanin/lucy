@@ -4,8 +4,9 @@
 //   node look-check.mjs [--rerun] [--coverage] [--fresh] <scenario dir>
 //   node look-check.mjs --record <run dir> --driver <name> [--signals <file.json>] [--coverage] [--fresh]
 //
-// --record    write record.json for a host browser run from the PNGs saved under
-//             <run dir>/desktop and <run dir>/mobile; console, page errors, and
+// --record    write record.json for a host browser run from the screenshots
+//             (S<n>.png, .jpg, or .jpeg) saved under <run dir>/desktop and
+//             <run dir>/mobile; console, page errors, and
 //             requests are listed as not captured unless --signals gives them
 // --rerun     run the scenario's script.mjs through the helper, then check
 //             coverage and unexpected hard signals on the new run
@@ -70,7 +71,7 @@ function recordHostRun(options) {
     const folder = join(options.record, viewport);
     if (!existsSync(folder)) continue;
     for (const file of readdirSync(folder).sort()) {
-      const match = file.match(/^(S\d+)\.png$/);
+      const match = file.match(/^(S\d+)\.(png|jpe?g)$/);
       if (!match) continue;
       steps[match[1]] ??= {};
       steps[match[1]][viewport] = { status: "captured", screenshot: `${viewport}/${file}` };

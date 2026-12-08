@@ -44,15 +44,15 @@ An Electron app also reads [references/electron.md](references/electron.md).
 
 **Playwright.** Write `.lucy/look/<slug>/script.mjs` as [references/scenario.md](references/scenario.md) shows, one `step()` per scenario step, then run `node "<skill-dir>/scripts/look.mjs" .lucy/look/<slug>`. It prints `LOOK-RAN <run dir>`, then each step's status per viewport and every hard signal, marked expected or unexpected. `LOOK-NOT-VERIFIED <reason>` means nothing was observed; take the reason to step 7.
 
-**Host browser.** Follow [references/drivers.md](references/drivers.md): save each step's screenshot as `desktop/S<n>.png` and `mobile/S<n>.png` under a new `runs/<time>/` directory, write what the browser let you capture of console and network to a signals file, then run `node "<skill-dir>/scripts/look-check.mjs" --record <run dir> --driver <tool> [--signals <file>] --coverage`.
+**Host browser.** Follow [references/drivers.md](references/drivers.md): save each step's screenshot as `desktop/S<n>.png` and `mobile/S<n>.png` (`.jpg` if the browser saves JPEG) under a new `runs/<time>/` directory, write what the browser let you capture of console and network to a signals file, then run `node "<skill-dir>/scripts/look-check.mjs" --record <run dir> --driver <tool> [--signals <file>] --coverage`.
 
 Done when the run directory holds `record.json`. A step that timed out or threw is a failure with its screenshot; the run is never repeated to make it pass.
 
 ## 6. Verdict
 
-Open every PNG in the run directory with the host's image tool, one at a time, and judge each expectation against the screenshots of its step at every viewport. Write `<run dir>/verdict.md` from [templates/verdict.md](templates/verdict.md): per expectation, pass, fail, or not verifiable, a one-sentence reason drawn from what the screenshot shows, and the screenshot paths. Then the hard signals: every unexpected one is a failure, and every field `record.json` lists under `notCaptured` is Not verified. A host that cannot show an image file to you makes every expectation not verifiable.
+Open every screenshot in the run directory with the host's image tool, one at a time, and judge each expectation against the screenshots of its step at every viewport. Write `<run dir>/verdict.md` from [templates/verdict.md](templates/verdict.md): per expectation, pass, fail, or not verifiable, a one-sentence reason drawn from what the screenshot shows, and the screenshot paths. Then the hard signals: every unexpected one is a failure, and every field `record.json` lists under `notCaptured` is Not verified. A host that cannot show an image file to you makes every expectation not verifiable.
 
-Done when every expectation has a line, every PNG was opened, and `node "<skill-dir>/scripts/look-check.mjs" --coverage --fresh .lucy/look/<slug>` has been run and its output read.
+Done when every expectation has a line, every screenshot was opened, and `node "<skill-dir>/scripts/look-check.mjs" --coverage --fresh .lucy/look/<slug>` has been run and its output read.
 
 ## 7. Report
 
