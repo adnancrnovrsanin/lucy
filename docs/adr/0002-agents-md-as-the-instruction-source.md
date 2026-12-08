@@ -1,7 +1,7 @@
 # 0002: AGENTS.md is the single source of agent instructions
 
 Date: 2026-08-26
-Status: accepted; amended by ADR-0010 (the pointer moved to .claude/CLAUDE.md)
+Status: accepted; amended by ADR-0010 (the pointer moved to .claude/CLAUDE.md) and the 2026-12-08 amendment below (Antigravity reads AGENTS.md natively)
 
 ## Context
 
@@ -23,3 +23,7 @@ A probe in a scratch clone showed that claude plugin validate warns about CLAUDE
 - Claude Code depends on that import line. Deleting or renaming AGENTS.md would silently strip every rule from Claude's context, and nothing would fail loudly. Treat the pair as one unit.
 - The plugin validator keeps warning about CLAUDE.md at the plugin root, because the file exists at all, even at two lines. That warning stays accepted for the reason recorded in AGENTS.md.
 - The foundation spec (docs/specs/2026-08-26-lucy-claude-plugin-foundation-design.md) describes CLAUDE.md as the rules file. It stays as written, a record of what was decided on the day. This ADR supersedes it on that point.
+
+## Amendment, 2026-12-08
+
+Antigravity became the fourth host (ADR-0023), and it reads AGENTS.md natively. The documentation built into agy, read on 2026-12-07, says it loads GEMINI.md and AGENTS.md from every directory between the session's working directory and the repository root as always-on rules. It needs no pointer file, so the repo adds none, and no GEMINI.md, which would be a second rules file. Lucy's constitution reaches Antigravity through its SessionStart hook, not through a rules file (ADR-0023).

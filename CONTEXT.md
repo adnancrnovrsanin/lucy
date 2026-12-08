@@ -192,3 +192,15 @@ _Avoid_: engine, runner, backend
 **App profile**:
 The record of how to start the project's app, where it listens, when it is ready, and how to reach a test state such as a signed-in test user.
 _Avoid_: launch config, environment
+
+**Host browser**:
+The driver in which the agent walks a scenario by hand in the host's own browser tools, such as Claude in Chrome. It counts only when it saves each screenshot to a file.
+_Avoid_: manual run, browser extension
+
+**Hard signal**:
+A console error, an uncaught page error, or a failed request seen during a look run. One its step does not declare fails the run whatever the screens show.
+_Avoid_: error, warning, noise
+
+**Verdict**:
+The model's judgment of one look run: pass, fail, or not verifiable for each expectation, each with a reason drawn from its screenshot.
+_Avoid_: report, result, review

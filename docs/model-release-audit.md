@@ -6,12 +6,12 @@ Lucy's process text is a bet on how models behave. This document is the recipe f
 
 Adnan owns both triggers and keeps a calendar or scheduled reminder for them outside the repo. No agent can detect either.
 
-- A model release on any harness Adnan uses (Claude Code, Codex, OpenCode) starts a model-release audit (part 2).
+- A model release on any harness Adnan uses (Claude Code, Codex, OpenCode, Antigravity) starts a model-release audit (part 2).
 - Each quarter starts an upstream diff (part 3).
 
 Adnan reads the plan usage view in Claude Code between sessions, since an agent cannot see it. Runs draw on the subscription, and `costUsd` is a notional list price, not a bill.
 
-A Codex or OpenCode model release runs only the trigger suite on that harness; paragraph ablation runs on Claude Code alone. For Codex, when the model Adnan uses fails in the CLI (gpt-5.6-sol fails with a ChatGPT sign-in today), use the nearest model that runs and say so in [baseline.md](../evals/trigger/baseline.md). [scripts/trigger-eval.mjs](../scripts/trigger-eval.mjs) fixes Codex reasoning effort at low, so a Codex row measures that effort whatever the interactive default is.
+A Codex, OpenCode, or Antigravity model release runs only the trigger suite on that harness; paragraph ablation runs on Claude Code alone. For Codex, when the model Adnan uses fails in the CLI (gpt-5.6-sol fails with a ChatGPT sign-in today), use the nearest model that runs and say so in [baseline.md](../evals/trigger/baseline.md). [scripts/trigger-eval.mjs](../scripts/trigger-eval.mjs) fixes Codex reasoning effort at low, so a Codex row measures that effort whatever the interactive default is.
 
 ## 2. Model-release audit
 

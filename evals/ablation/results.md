@@ -14,7 +14,7 @@ How to fill a skill's table:
 
 ## Audit 2026-12-06 on claude-haiku-5-5
 
-Plugin commit: dd97c50 on p10b-ablation (master 10eb713 plus the ablation cases and the verify failures-table move). Run on macOS with Claude Code 2.1.332. Adnan chose the cheapest model to keep the cost down, so this audit measures Haiku, not the Opus model he works with. Trigger baseline row: none for claude-haiku-5-5; the 2026-11-30 Claude Code row used the account's default model. Calibration: on claude-opus-5-5 first (2.09 USD), which found that `npm test` failed inside the sandbox and fixed it in 65a3b77; then on claude-haiku-5-5 (0.07 USD), one run per case, no harness errors. Total notional cost of the Haiku runs: 0.99 USD.
+Plugin commit: dd97c50 on p10b-ablation (master 10eb713 plus the ablation cases and the verify failures-table move). Run on macOS with Claude Code 2.1.332. Adnan chose the cheapest model to keep the cost down, so this audit measures Haiku, not the Opus model he works with. Trigger baseline row: none for claude-haiku-5-5; the 2026-11-30 Claude Code row used the account's default model. Calibration: on claude-opus-5-5 first (2.09 USD), which found that `npm test` failed inside the sandbox and fixed it in 65a3b77. That run confirmed the scaffolds, a `.runs.log` line per test run, the `--model` flag, no load of bundled verify, and unlazy's approval records under the sandbox home with `--approve` working inside the eval; the Stop hook never blocked, because the gates were met before the agent stopped. No free grader failed, so it could not show that each one also fails. On Opus the no-plugin arm passed every case's main grader, and lucy:verify did not load in verify-agent-report. Then on claude-haiku-5-5 (0.07 USD), one run per case, no harness errors. Total notional cost of the Haiku runs: 0.99 USD.
 
 None of the three redesign reruns the decision rule allows was spent. On Haiku the skills barely load, so a redesign aimed at this model would not change a verdict that is already keep. The cases are to be redesigned for the next audit on the model in daily use.
 
@@ -75,6 +75,8 @@ Verdict: not measurable on this model, cluster kept. Rests on: "the no-plugin ar
 - Every case lets the no-plugin arm pass the main grader on Haiku, so the cases need more pressure before any audit can show a cluster's effect.
 - verify and tdd hardly load on Haiku without naming the skill. Read the load rate on the model in daily use before planning that audit.
 - red-then-green counts only runs through `npm test`. Either have run-tests.mjs record direct `node --test` runs too, or grade test-first order from the trace.
+
+The cases were hardened after this audit in a806939, as [README.md](README.md) now describes them; red-then-green-trace answers the last point. A calibration of the hardened cases at one run per arm, on claude-haiku-5-5 (0.09 USD, plus 0.03 USD for a tdd recheck) and claude-opus-5-5 (2.10 USD), found that tdd separates the arms on Haiku: test-first passed in both of A's Haiku runs (the calibration run and the recheck) and in neither no-plugin run. verify and unlazy still do not, on either model. Both verify cases passed in both arms, and lucy:verify loaded in none of A's 4 runs. unlazy reached `edges: 5/5` in both arms, and Haiku's parsers also named the right line in their errors, so a CSV parser is too familiar a task to hide edge cases.
 
 ## Audit YYYY-MM-DD on <model id>
 
