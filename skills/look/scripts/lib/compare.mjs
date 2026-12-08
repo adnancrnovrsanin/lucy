@@ -175,7 +175,7 @@ export async function compareCheck(request, root, deps) {
   try {
     outcome = await runChecks(request, root, deps, state);
   } catch (error) {
-    reason = error.message;
+    reason = slash(error.message);
     outcome = { exit: 2, summary: reason };
   }
   const { exit, summary } = outcome;

@@ -124,7 +124,9 @@ test('error: an artifact that cannot be written exits 2 with a valid response', 
   mkdirSync(join(w.runs, 'c1-look.json')); // a directory where the record goes
   const result = compare(w);
   assert.equal(result.status, 2);
-  assert.match(assertContract(result).summary, /^could not write .*c1-look\.json/);
+  const { summary } = assertContract(result);
+  assert.match(summary, /^could not write .*c1-look\.json/);
+  assert.ok(!summary.includes('\\'), summary);
 });
 
 test('malformed: a request that is not JSON exits 2 with a valid response and no record', (t) => {

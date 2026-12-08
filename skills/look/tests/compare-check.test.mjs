@@ -150,12 +150,14 @@ test('a step that cannot run ends the check with exit 2 and its reason, before a
     [{ files: { 'shots/cand.png': 'C' } }, /^baseline image not found: .*\/ws\/shots\/base\.png$/],
     [{ images: { B: image(1280, 800) } }, /^candidate image is not a PNG look-compare can decode: .*\/ws\/shots\/cand\.png/],
     [{ pixelsError: 'npm could not fetch pngjs@7.0.0 and pixelmatch@8.0.0' }, /^npm could not fetch pngjs@7\.0\.0 and pixelmatch@8\.0\.0$/],
+    [{ pixelsError: 'could not open C:\\tmp\\x.png' }, /^could not open C:\/tmp\/x\.png$/],
     [{ rubric: { pixel: { max_diff_ratio: 0, ignore: [{ x: 1200, y: 0, width: 100, height: 40, reason: 'badge' }] } } }, /is not inside the 1280x800 Baseline$/],
   ]) {
     const s = setup(options);
     const result = await s.run();
     assert.deepEqual([result.exit, result.response.passed], [2, false], String(pattern));
     assert.match(result.response.summary, pattern);
+    assert.ok(!result.response.summary.includes('\\'), result.response.summary);
     assert.ok(!s.calls.some((c) => c.judge), String(pattern));
   }
 });

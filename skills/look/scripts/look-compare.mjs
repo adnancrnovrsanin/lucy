@@ -124,12 +124,12 @@ function readRequest(inputPath) {
   try {
     text = readFileSync(inputPath, "utf8");
   } catch (error) {
-    return { error: `could not read the request ${slash(inputPath)}: ${error.message}` };
+    return { error: `could not read the request ${slash(inputPath)}: ${slash(error.message)}` };
   }
   try {
     return { request: JSON.parse(text) };
   } catch (error) {
-    return { error: `the request ${slash(inputPath)} is not JSON: ${error.message}` };
+    return { error: `the request ${slash(inputPath)} is not JSON: ${slash(error.message)}` };
   }
 }
 
@@ -145,7 +145,7 @@ function writeArtifacts(dir, result) {
     try {
       writeFileSync(path, content());
     } catch (error) {
-      const reason = `could not write ${slash(path)}: ${error.message}`;
+      const reason = `could not write ${slash(path)}: ${slash(error.message)}`;
       result.exit = 2;
       result.response.passed = false;
       result.response.summary = reason;
@@ -192,8 +192,8 @@ export async function main(argv) {
   try {
     return await run(argv);
   } catch (error) {
-    process.stderr.write(`look-compare: ${error.message}\n`);
-    process.stdout.write(`${JSON.stringify(failureResponse(`look-compare failed: ${error.message}`))}\n`);
+    process.stderr.write(`look-compare: ${slash(error.message)}\n`);
+    process.stdout.write(`${JSON.stringify(failureResponse(`look-compare failed: ${slash(error.message)}`))}\n`);
     return 2;
   }
 }
