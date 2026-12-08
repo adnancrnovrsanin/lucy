@@ -234,7 +234,7 @@ export async function runJudge({ adapter, cliPath, model, expectations, baseline
       result.error = error.message;
       return result;
     }
-    result.cli = cli.path;
+    result.cli = slashed(cli.path);
 
     dir = mkdtempSync(path.join(tmpdir(), "look-judge-"));
     const call = adapter.buildCall({ model, prompt, schema: ANSWER_SCHEMA, baseline, candidate, dir, env, judgeHome, timeoutSeconds: Math.ceil(timeoutMs / 1000) });

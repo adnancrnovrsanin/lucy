@@ -114,6 +114,11 @@ test('a preflight reason or an unresolvable CLI ends the call before anything ru
   assert.equal(missing.error, 'fake CLI not found on PATH; pass --fake <path>');
 });
 
+test('the recorded CLI path uses / even when the resolved path has backslashes', async () => {
+  const result = await run(fake('pass'), { resolve: () => ({ command: process.execPath, args: [], path: 'C:\\x\\node.exe' }) });
+  assert.equal(result.cli, 'C:/x/node.exe');
+});
+
 test('a temp directory that cannot be deleted does not change the result', async () => {
   const result = await run(fake('pass'), { removeDir: () => { throw new Error('EBUSY'); } });
   assert.equal(result.error, null);
