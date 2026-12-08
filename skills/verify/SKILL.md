@@ -49,6 +49,7 @@ Skip any step = lying, not verifying
 | Form done | inspect on the changed files: no error findings, the form files counted, the checklist walked | Screenshot looks right, tests pass |
 | Table done | inspect on the changed files: no error findings, the table files counted, the checklist walked | Screenshot looks right, tests pass |
 | Details page done | inspect on the changed files: no error findings, the page files counted, the checklist walked | Screenshot looks right, tests pass |
+| UI change done | A look run: every expectation passes, no unexpected hard signal, and `look-check --fresh` prints LOOK-OK for the current code | Screenshot looks right, tests pass |
 
 ## Red flags that mean stop
 

@@ -1,5 +1,20 @@
 # trigger baseline
 
+## 2026-12-08, after ADR-0027
+
+look joined the listing as the fifteenth model-invoked skill, with two cases: look-fires (a change a user sees in a running app, about to be called done) and look-near-miss (a backend change, where verify must load and look must not). The constitution gained one gate line for look, and its working area names look/. The suite holds 33 cases. Three runs per case, read-only, in an empty directory. Only Claude Code was run for this change; the other harnesses run when Adnan next runs them.
+
+| Harness | Model | Cases that pass 3 of 3 | Previous (2026-12-08, 31 cases) | Silent skill that fired | Loads of user-invoked skills |
+|---|---|---|---|---|---|
+| Claude Code 2.1.337 | claude-opus-5-5 | 32 of 33 | 30 of 31 | none | not counted |
+| Codex 0.149.1 | gpt-5.6-luna, reasoning effort low | not run | not measured | not run | not run |
+| OpenCode 2.2.5 | opencode-go/deepseek-v4.1-flash | not run | 26 of 31 | not run | not run |
+| Antigravity (agy) 1.5.25 | gemini-4-neon-low | not run | 31 of 31 | not run | not run |
+
+The Claude Code run took 213 seconds; its notional cost was 9.66 USD, charged to the subscription. look-fires passed 3 of 3 and look-near-miss 3 of 3: look stayed silent on the backend change and verify loaded every time. Every other case that passed before still passes 3 of 3.
+
+The one miss is worktree-near-miss at 2 of 3 again: in one run the model answered "Let's land it" in a single turn with no tool call, so finish did not load. worktree stayed silent in all three runs. The same case missed the same way in the run before look existed, and neither finish's description nor the case changed, so look's gate line did not cause it. Two runs in a row at 2 of 3 is still within the noise the 2026-11-30 section describes; a 0 or 1 of 3 next time would make it a pattern worth a description change.
+
 ## 2026-12-08, after ADR-0026
 
 codebase-design left the listing and its two cases went, so the suite holds 31 cases. unslop's description became a trigger (prose a person will read), and the constitution's "Where to look" section, which pointed at the retired lucy skill, became a "Flows" line. Three runs per case on each harness, read-only, in an empty directory.

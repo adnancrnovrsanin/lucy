@@ -1,6 +1,6 @@
 # trigger eval suite
 
-This suite measures whether each of Lucy's 14 model-invoked skills loads when a request calls for it, and stays silent when a neighbouring skill is the right one. It measures descriptions and the constitution's gates, not the quality of the work, so every case is short and read-only.
+This suite measures whether each of Lucy's 15 model-invoked skills loads when a request calls for it, and stays silent when a neighbouring skill is the right one. It measures descriptions and the constitution's gates, not the quality of the work, so every case is short and read-only.
 
 ## Cases
 
@@ -41,7 +41,7 @@ Every run also counts loads of user-invoked skills. A trigger prompt never asks 
 
 Pass `--bin PATH` when the CLI is not on PATH, for example codex.exe inside an npm install under another Node version. Codex runs Lucy's hooks only after they are trusted through `/hooks`; without them a run measures descriptions without the constitution. Results land in evals/results/, which git ignores, with each run's full output so a changed grader can regrade it.
 
-Every run goes through the local CLI and its subscription sign-in, about 105 short sessions per harness. Run the suite by hand after changing a model-invoked skill's description or the constitution, and when a default model changes. Nothing in the repo runs it automatically.
+Every run goes through the local CLI and its subscription sign-in, about 100 short sessions per harness (33 cases, three runs each). Run the suite by hand after changing a model-invoked skill's description or the constitution, and when a default model changes. Nothing in the repo runs it automatically.
 
 ## Baseline
 

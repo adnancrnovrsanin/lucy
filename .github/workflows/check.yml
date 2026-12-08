@@ -34,5 +34,10 @@ jobs:
       # Unpinned on purpose: plugin-validate should match the Claude Code that loads the plugin.
       - name: Install Claude Code for plugin-validate
         run: npm install -g @anthropic-ai/claude-code
+      # look-browser runs on Linux only (ADR-0027); the version matches PLAYWRIGHT_VERSION in
+      # skills/look/scripts/look.mjs, which a look test checks.
+      - name: Install Chromium for look-browser
+        if: runner.os == 'Linux'
+        run: npx -y playwright@1.61.1 install --with-deps chromium
       - name: Run every repo check
         run: node scripts/check-all.mjs

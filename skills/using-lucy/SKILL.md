@@ -15,6 +15,7 @@ Lucy is this machine's skill system. Before you respond or act, check whether on
 - Building or changing a form, a data table, or a details page: apply craft.
 - Something is broken, failing, flaky, or slow: apply diagnose before proposing a fix.
 - About to say complete, fixed, passing, or ready: apply verify first.
+- About to say a change a user sees in a running web or Electron app is complete: apply look.
 - Substantial multi-part autonomous work: apply unlazy and write the gate ledger before the work.
 - Dispatching a subagent, or writing a skill, AGENTS.md, or CLAUDE.md: apply writing-for-agents.
 - Review feedback arrives: apply review-feedback before acting on it.
@@ -29,7 +30,7 @@ Development is the default. Two modes change what a session is for; the user ent
 
 ## Working area
 
-Flows write their artifacts under .lucy/ in the project: specs/, plans/, runs/, notes/, handoffs/, ideas/, gates/, inspections/. Only the `promote` skill moves anything from .lucy/ into the project's own files.
+Flows write their artifacts under .lucy/ in the project: specs/, plans/, runs/, notes/, handoffs/, ideas/, gates/, inspections/, look/. Only the `promote` skill moves anything from .lucy/ into the project's own files.
 
 ## Flows
 

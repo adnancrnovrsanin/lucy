@@ -1,7 +1,7 @@
 # 0003: Lucy replaces superpowers with a three-tier skill system
 
 Date: 2026-08-27
-Status: accepted; amended by ADR-0006, ADR-0008, and ADR-0009 (the tier 2 ceiling is now 16), by ADR-0024 (resolve-conflicts folds into the constitution, so tier 2 holds 15), by ADR-0026 (codebase-design leaves the listing, so tier 2 holds 14), by ADR-0013 (verify keeps its name over the bundled /verify), by ADR-0015 (a missing constitution is reported), by ADR-0019 (later local changes and later upstream passages are recorded in PROVENANCE) and ADR-0025 (as an undated summary), and by ADR-0021 (the upstream diff runs each quarter)
+Status: accepted; amended by ADR-0006, ADR-0008, and ADR-0009 (the tier 2 ceiling is now 16), by ADR-0024 (resolve-conflicts folds into the constitution, so tier 2 holds 15), by ADR-0026 (codebase-design leaves the listing, so tier 2 holds 14), by ADR-0027 (look joins the listing, so tier 2 holds 15), by ADR-0013 (verify keeps its name over the bundled /verify), by ADR-0015 (a missing constitution is reported), by ADR-0019 (later local changes and later upstream passages are recorded in PROVENANCE) and ADR-0025 (as an undated summary), and by ADR-0021 (the upstream diff runs each quarter)
 
 ## Context
 

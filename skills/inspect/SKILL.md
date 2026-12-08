@@ -33,7 +33,13 @@ A scan exit of 1 means it found error findings, which you report; it is not a to
 
 Done when the scan has covered the whole scope and every listed item has a review result or a "not inspected" entry.
 
-## 3. Report
+## 3. Browser checks
+
+Every reviewer lists its item's [browser] checks with their ids and fix-by pointers. When the project has `.lucy/look/app.md`, collect every browser check of the inspection into one look scenario, one step per screen with each check as an expectation carrying its inspect id and fix-by pointer, and invoke `look` through the host's skill mechanism. Map look's verdict back by id: a fail is a finding with its screenshot path, a pass closes the item, and a not verifiable item stays "Not verified" with look's reason. Without an app profile, every browser check is "Not verified".
+
+Done when every browser check has a look verdict or a "Not verified" entry.
+
+## 4. Report
 
 Each finding gives: the id (a scan rule id or a checklist item id), `file:line`, severity (error, warning, or info), the problem in one sentence, and "fix by", the craft section that fixes it. The scan prints its pointer; checklist items carry theirs. A checklist failure the scan already reported on the same line is listed once, under the scan rule. After the findings, list every checklist item marked "Not verified".
 

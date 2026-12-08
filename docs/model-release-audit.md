@@ -71,7 +71,8 @@ No script reads these lines and no check enforces their form. A missed pin shows
 5. Classify every change as already in Lucy, irrelevant (with the reason), or a port candidate with its bar verdict under ADR-0021. A deterministic defect counts as observed only once it reproduces on Lucy's own files in a scratch directory; write the inputs and outputs down. A measured gain transfers only when Lucy's text at the insertion point matches upstream's and the measured model tier is one Lucy runs at that step. A candidate that fails either test joins the standing candidates (part 4). Write the classification to `.lucy/notes/<date>-upstream-diff.md`.
 6. Port each candidate that meets the bar as its own commit: test first for code, with a test that fails before the port, and the skill's PROVENANCE.md Changed summary updated (ADR-0025). Add a `Pin:` line for the new commit the section now takes from.
 7. Move every reviewed section's `Reviewed:` line to the upstream head the diff covered, with the date. Pin and Reviewed corrections are metadata, recorded once in the log row and never as Changed entries.
-8. Add the diff's row to the log (part 5).
+8. Check Playwright's latest release against `PLAYWRIGHT_VERSION` in skills/look/scripts/look.mjs. To move the pin, change it and the `npx -y playwright@<version>` line in .github/workflows/check.yml in one commit (a look test fails when they differ), run `node scripts/check-all.mjs --only look,look-browser`, and name the move in the log row.
+9. Add the diff's row to the log (part 5).
 
 ## 4. Standing candidates
 

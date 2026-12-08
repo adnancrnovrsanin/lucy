@@ -1,7 +1,7 @@
 # 0014: One command runs every repo check
 
 Date: 2026-11-30
-Status: accepted; amended by ADR-0023 (Antigravity steps) and on 2026-12-08 (unlazy-full step)
+Status: accepted; amended by ADR-0023 (Antigravity steps), on 2026-12-08 (unlazy-full step), and by ADR-0027 (look and look-browser steps, constitution budget)
 
 ## Context
 
@@ -13,7 +13,7 @@ The P4 baseline from the same day, measured with /skill-doctor and /context on C
 
 ## Decision
 
-- scripts/check-all.mjs runs every repo check in one command and exits 1 when any step fails. Its steps: skills (check-skill.sh over skills/), prose, budgets, links, evals, codex, opencode, antigravity, tests, inspect, inspect-scan, unlazy (its fast suites), unlazy-full (the hardening, stress, and integrity suites), hooks, plugin-validate (both `claude plugin validate --strict` runs, skipped when the claude CLI is missing), and agy-validate (`agy plugin validate . --json`, read as ADR-0023 says; it warns rather than skips when agy is missing, because CI has no agy). `--only` and `--skip` pick steps. unlazy-full runs when CI=true, with `--full`, when `--only` names it, or when `git status` shows changes under skills/unlazy/; otherwise it is skipped, so a commit that touches unlazy runs it without anyone remembering to.
+- scripts/check-all.mjs runs every repo check in one command and exits 1 when any step fails. Its steps: skills (check-skill.sh over skills/), prose, budgets, links, evals, codex, opencode, antigravity, tests, inspect, inspect-scan, unlazy (its fast suites), unlazy-full (the hardening, stress, and integrity suites), look (its browserless suite), look-browser (its real-browser suite), hooks, plugin-validate (both `claude plugin validate --strict` runs, skipped when the claude CLI is missing), and agy-validate (`agy plugin validate . --json`, read as ADR-0023 says; it warns rather than skips when agy is missing, because CI has no agy). `--only` and `--skip` pick steps. unlazy-full runs when CI=true, with `--full`, when `--only` names it, or when `git status` shows changes under skills/unlazy/; otherwise it is skipped, so a commit that touches unlazy runs it without anyone remembering to. look-browser follows the same rule for skills/look/, warns on Windows CI, which installs no browser, and skips with the probe's reason when no browser can launch, a skip CI turns into a failure on Linux (ADR-0027).
 - AGENTS.md replaces the per-area rules with one: run check-all before every commit.
 - Budgets, checked without a model. Numbers in brackets are the 2026-11-30 values.
 
@@ -21,7 +21,7 @@ The P4 baseline from the same day, measured with /skill-doctor and /context on C
   |---|---|---|
   | Model-invoked skills | 16 [16] | fail |
   | Model-invoked description text | 3,600 characters [2,888] | fail |
-  | Constitution, skills/using-lucy/SKILL.md | 2,600 bytes [2,253] | fail |
+  | Constitution, skills/using-lucy/SKILL.md | 2,700 bytes [2,253; 2,630 after look's gate line, ADR-0027] | fail |
   | Any SKILL.md | 20,000 characters [largest: execute 19,852 after P7; 19,961 after P6a; 19,688 after P3; was 28,539] | fail |
   | Relative Markdown links outside frontmatter and code blocks | must resolve [0 broken] | fail |
   | Model-invoked skills with neither an eval suite nor a fires and a silent case in evals/trigger | none [14 of 16; 0 after the trigger suite] | fail |

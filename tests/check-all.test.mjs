@@ -191,7 +191,7 @@ function slowSuiteRepo() {
 }
 
 // Every other step is skipped, so unlazy-full runs as part of a full run rather than as a step named in --only.
-const OTHER_STEPS = "skills,prose,budgets,links,evals,codex,opencode,antigravity,tests,inspect,inspect-scan,unlazy,hooks,plugin-validate,agy-validate";
+const OTHER_STEPS = "skills,prose,budgets,links,evals,codex,opencode,antigravity,tests,inspect,inspect-scan,unlazy,look,look-browser,hooks,plugin-validate,agy-validate";
 
 function runSlowSuite(root, { ci = "", args = [] } = {}) {
   const env = { ...process.env, CI: ci };
@@ -241,6 +241,103 @@ test("--only unlazy-full alone runs the slow unlazy suites", () => {
 
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, /FAIL\s+unlazy-full/);
+});
+
+// A repository whose look browser suite always fails, so FAIL means it ran and SKIP means it did not.
+// The probe is a stub that answers as the real one does.
+function browserSuiteRepo({ probe = 'console.log("LOOK-READY playwright 1.61.1 npx")' } = {}) {
+  const root = repo({
+    "skills/look/scripts/look.mjs": `${probe}\n`,
+    "skills/look/tests/browser/walk.test.mjs": 'import { test } from "node:test";\ntest("walks the fixture app", () => { throw new Error("browser suite ran"); });\n',
+    "README.md": "Readme.\n",
+  });
+  const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
+  return root;
+}
+
+const NOT_BROWSER = OTHER_STEPS.split(",").filter((step) => step !== "look-browser").join(",") + ",unlazy-full";
+
+function runBrowserSuite(root, { ci = "", runnerOs = "", args = [] } = {}) {
+  const env = { ...process.env, CI: ci, RUNNER_OS: runnerOs };
+  return spawnSync(process.execPath, [checkAll, "--root", root, "--skip", NOT_BROWSER, ...args], { encoding: "utf8", env });
+}
+
+test("the look browser suite is skipped locally when skills/look/ has no changes", () => {
+  const root = browserSuiteRepo();
+  writeFileSync(join(root, "README.md"), "Changed outside look.\n");
+
+  const result = runBrowserSuite(root);
+
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /SKIP\s+look-browser/);
+  assert.match(result.stdout, /--full/);
+});
+
+test("the look browser suite runs when skills/look/ has uncommitted changes", () => {
+  const root = browserSuiteRepo();
+  writeFileSync(join(root, "skills/look/new.mjs"), "export {};\n");
+
+  const result = runBrowserSuite(root);
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /FAIL\s+look-browser/);
+  assert.match(result.stdout, /browser suite ran/);
+});
+
+test("the look browser suite runs with --full", () => {
+  const result = runBrowserSuite(browserSuiteRepo(), { args: ["--full"] });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /FAIL\s+look-browser/);
+});
+
+test("the look browser suite always runs in CI on Linux", () => {
+  const result = runBrowserSuite(browserSuiteRepo(), { ci: "true", runnerOs: "Linux" });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /FAIL\s+look-browser/);
+  assert.match(result.stdout, /browser suite ran/);
+});
+
+test("--only look-browser alone runs the look browser suite", () => {
+  const root = browserSuiteRepo();
+  const env = { ...process.env, CI: "" };
+
+  const result = spawnSync(process.execPath, [checkAll, "--root", root, "--only", "look-browser"], { encoding: "utf8", env });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /FAIL\s+look-browser/);
+});
+
+test("the look browser suite warns on Windows CI, where no browser is installed", () => {
+  const result = runBrowserSuite(browserSuiteRepo(), { ci: "true", runnerOs: "Windows" });
+
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /WARN\s+look-browser/);
+  assert.doesNotMatch(result.stdout, /browser suite ran/);
+});
+
+test("the look browser suite is skipped with the probe's reason when no browser can launch", () => {
+  const probe = 'console.log("LOOK-NOT-VERIFIED browser download needed: Chromium is not installed"); process.exit(3)';
+
+  const result = runBrowserSuite(browserSuiteRepo({ probe }), { args: ["--full"] });
+
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /SKIP\s+look-browser/);
+  assert.match(result.stdout, /browser download needed/);
+  assert.doesNotMatch(result.stdout, /browser suite ran/);
+});
+
+test("a look browser suite that cannot launch a browser fails in CI on Linux", () => {
+  const probe = 'console.log("LOOK-NOT-VERIFIED browser download needed"); process.exit(3)';
+
+  const result = runBrowserSuite(browserSuiteRepo({ probe }), { ci: "true", runnerOs: "Linux" });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /FAIL\s+look-browser/);
 });
 
 test("a failure excerpt keeps every not ok block, not just the tail", () => {

@@ -140,6 +140,8 @@ Blocked by names the tasks whose outputs this task consumes; execute works the f
 
 A task that builds or changes a form, a data table, or a details page says so in its title, tells the implementer to apply the `craft` skill, carries craft's plan artifact (the field table, table plan, or page plan) as decisions in its own section so the plan's approval covers it, and makes an inspect run on its changed files part of its check. Work the artifact out while planning: invoke `craft` through the host's skill mechanism and follow it up to its playbook's plan step. The task carries every item that plan step lists, plus the proposed schema or data model when the project has none; an artifact missing an item is a gap.
 
+A task that changes what a user sees in a running web or Electron app carries the look gate pair in its Gates ledger, filled in for the flow it changes: the runnable gate re-runs the flow's look script and checks it is fresh, and the manual gate holds the look verdict. The `look` skill's step 8 gives both.
+
 ## What a step contains
 
 A step is done when the implementer can write exactly one reasonable thing from it: unambiguous, not complete. Each kind of step carries what makes it unambiguous and nothing more:

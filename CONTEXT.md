@@ -166,3 +166,29 @@ A checklist item an inspection could not decide, such as a browser item when the
 
 **Not inspected**:
 A file the scan could not read, or an item whose review never came back; it is reported, never counted as a pass.
+
+## Look
+
+**Look skill**:
+The model-invoked skill that runs an app with a user interface, captures its screens, and judges them against expectations written before the first capture.
+_Avoid_: UI gate, visual QA, screenshot skill
+
+**Scenario**:
+The steps of one end-to-end flow through the running app, with the expectations each captured screen must meet, written before the run.
+_Avoid_: test plan, script, checklist
+
+**Expectation**:
+One statement a captured screen must satisfy, judged pass or fail against the screenshot.
+_Avoid_: assertion, criterion
+
+**Look run**:
+One execution of a scenario, leaving screenshots, the console and network record, and a verdict per expectation under .lucy/.
+_Avoid_: visual test, screenshot pass
+
+**Driver**:
+What moves the browser during a look run: a Playwright script, or the host's own browser tools. Both leave the same look run record.
+_Avoid_: engine, runner, backend
+
+**App profile**:
+The record of how to start the project's app, where it listens, when it is ready, and how to reach a test state such as a signed-in test user.
+_Avoid_: launch config, environment

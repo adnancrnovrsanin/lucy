@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Runs every repo check that AGENTS.md requires, in one command.
 // Usage: node scripts/check-all.mjs [--only a,b] [--skip a,b] [--full] [--root DIR]
-// unlazy-full, the slow unlazy suites, runs in CI, with --full, when --only names it,
-// or when skills/unlazy/ has uncommitted changes; otherwise it is skipped.
+// unlazy-full, the slow unlazy suites, and look-browser, look's real-browser suite,
+// run in CI, with --full, when --only names them, or when their skill has
+// uncommitted changes; otherwise they are skipped. look-browser warns on Windows
+// CI, which installs no browser, and skips with the probe's reason when no
+// browser can launch (CI turns that skip into a failure on Linux).
 // Exit 0 when no step fails (warnings allowed), 1 when one fails, 2 on usage error.
 
 import { spawnSync } from "node:child_process";
@@ -14,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { agyFindings, budgetFindings, evalFindings, failureExcerpt, linkFindings, readSkills } from "./lib/checks.mjs";
 
 // Budgets and their reasons live in docs/adr/0014-quality-pipeline.md.
-const LIMITS = { modelInvokedSkills: 16, descriptionChars: 3600, constitutionBytes: 2600, skillChars: 20000 };
+const LIMITS = { modelInvokedSkills: 16, descriptionChars: 3600, constitutionBytes: 2700, skillChars: 20000 };
 
 function parseArgs(argv) {
   const options = { only: null, skip: [], full: false, root: resolve(fileURLToPath(new URL("..", import.meta.url))) };
@@ -162,9 +165,27 @@ function unlazySuites(root, name) {
 }
 
 // Uncommitted includes untracked files, so a new suite or script also counts.
-function unlazyChanged(root) {
-  const status = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", "skills/unlazy"], { cwd: root, encoding: "utf8" });
+function skillChanged(root, name) {
+  const status = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", `skills/${name}`], { cwd: root, encoding: "utf8" });
   return status.status !== 0 || status.stdout.trim() !== "";
+}
+
+function slowStepAsked(name) {
+  return options.full || process.env.CI === "true" || options.only?.includes(name);
+}
+
+// The real-browser suite. CI installs Chromium on Linux only (ADR-0027).
+function lookBrowser(root) {
+  if (process.env.CI === "true" && (process.env.RUNNER_OS === "Windows" || (!process.env.RUNNER_OS && process.platform === "win32"))) {
+    return { status: "warn", output: "Windows CI installs no browser; look-browser runs on the Linux leg" };
+  }
+  if (!slowStepAsked("look-browser") && !skillChanged(root, "look")) {
+    return { status: "skip", output: "no uncommitted changes under skills/look/; --full runs the browser suite" };
+  }
+  const probe = exec(root, process.execPath, ["skills/look/scripts/look.mjs", "--probe"]);
+  if (probe.status === "fail") return { status: "skip", output: probe.output.trim() };
+  // A glob, not a directory: Node 22 treats a directory argument as a file.
+  return exec(root, process.execPath, ["--test", "skills/look/tests/browser/*.test.mjs"]);
 }
 
 const STEPS = {
@@ -190,16 +211,22 @@ const STEPS = {
   "inspect-scan": (root) => exec(root, process.execPath, ["skills/inspect/scripts/scan.mjs", "--self-test"]),
   unlazy: (root) => unlazySuites(root, "test:fast"),
   "unlazy-full": (root) => {
-    const asked = options.full || process.env.CI === "true" || options.only?.includes("unlazy-full");
-    if (!asked && !unlazyChanged(root)) {
+    if (!slowStepAsked("unlazy-full") && !skillChanged(root, "unlazy")) {
       return { status: "skip", output: "no uncommitted changes under skills/unlazy/; --full runs the integrity, stress, and hardening suites" };
     }
     return unlazySuites(root, "test:slow");
   },
+  look: (root) => exec(root, process.execPath, ["--test", "skills/look/tests/*.test.mjs"]),
+  "look-browser": lookBrowser,
   hooks: hookSmoke,
   "plugin-validate": pluginValidate,
   "agy-validate": agyValidate,
 };
+
+// check-all's suites are top-level runs. When check-all itself runs under
+// node --test, an inherited NODE_TEST_CONTEXT makes a child node --test report
+// to that runner and exit 0 whatever its tests did.
+delete process.env.NODE_TEST_CONTEXT;
 
 const options = parseArgs(process.argv.slice(2));
 for (const name of [...(options.only ?? []), ...options.skip]) {

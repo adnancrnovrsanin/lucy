@@ -169,6 +169,20 @@ The gate is opt-in. Add it when the work changes code that has tests and nothing
 
 Fill in `<skill-dir>` with this skill's absolute directory and `<base-branch>` with the branch the work forked from when you write the ledger, as `origin/<base-branch>` when no local branch of that name exists or the local one is behind it. Some legitimate test work fails this gate: a test file deleted, or merged into another file under new test names, while the code it covered stays; a test file renamed so its name no longer marks it as a test; an inspect fixture deleted; a skip the task asked for; an existing test moved under a platform guard or gate, even for a real platform split; a running test deleted while a new conditionally skipped test is added in the same file, which reads as a retitle. Warnings do not fail it: a snapshot update, a removed test declaration, fewer assertions, or a test deleted with its source prints `INTEGRITY CLEAN (<N> warning(s))` and passes unless the CHECK adds `--strict`. When legitimate work fails the gate, keep the gate and close it with `ABANDON: G1 <reason>`, a visible handoff. Never edit the command's flags, its base, or the expectation to make it pass. Approval binds the exact command, absolute path included: when a plugin update moves the skill directory, change only the script path in the CHECK to the new directory, then approve the gate again.
 
+### Prove a UI change with look
+
+When the work changes what a user sees in a running web or Electron app, add the look gate pair. The runnable gate re-runs the flow's Playwright script, checks that every step was captured at every viewport with no unexpected hard signal, and checks that the newest judged run matches the current code and scenario. Only a model can judge a screenshot, so the verdict sits in a manual gate whose evidence is the verdict file's path:
+
+- [ ] G1: the look run for <slug> covers every step on the current code with no unexpected hard signal
+  CHECK: node "<skill-dir>/../look/scripts/look-check.mjs" --rerun --fresh .lucy/look/<slug>
+  EXPECT: LOOK-OK
+  EVIDENCE: pending
+
+- [ ] G2: The look verdict for <slug> passes every expectation
+  EVIDENCE: pending
+
+Fill in `<skill-dir>` with this skill's absolute directory and `<slug>` with the flow's directory under `.lucy/look/`. A run driven by a host browser has no script to re-run, so it carries only the manual gate. After a fix, the runnable gate stays red until look has run and judged again: an edited file changes the fingerprint, and an edited expectation changes the scenario digest.
+
 ## Abandonment
 
 Use abandonment only when a required outcome is genuinely impossible within the authorized task. Keep the original gate, add one non-empty reason, and name the abandonment in the final report. An abandonment is a terminal visible handoff, not a passing check: `gate-check` prints `HANDOFF REQUIRED` and exits `1` even when every non-abandoned gate is met. The Stop hook allows the session to end but emits a bounded handoff message containing qualified ids, not free-form reasons. Never promote an abandoned child through a parent `ALL MET` oracle or describe the task as fully complete.
