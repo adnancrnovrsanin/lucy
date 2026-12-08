@@ -1,6 +1,6 @@
 ---
-description: "A codebase-design request: codebase-design fires and domain-modeling stays silent."
-tags: [trigger, fires:codebase-design, silent:domain-modeling]
+description: "An interface redesign request: domain-modeling stays silent."
+tags: [trigger, silent:domain-modeling]
 runs: 3
 max_turns: 3
 timeout_seconds: 300

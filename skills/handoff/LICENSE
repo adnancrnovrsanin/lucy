@@ -1,5 +1,5 @@
 Vendored from https://github.com/mattpocock/skills
-commit 6654f6b60cd9d5be8b54c6fafe44346dabeb3b76, path skills/productivity/handoff and skills/in-progress/claude-handoff.
+commit 6654f6b60cd9d5be8b54c6fafe44346dabeb3b76, path skills/productivity/handoff and skills/in-progress/claude-handoff, and PHASE-BOUNDARIES.md from skills/engineering/ask-matt/PHASE-BOUNDARIES.md at the same commit.
 Adapted for Lucy: the two upstream skills are rewritten as one skill that calls writing-for-agents first, saves the document under .lucy/handoffs/ inside a repository, and ends with a question about spawning a background agent.
 The license below is LICENSE from that commit, verbatim.
 

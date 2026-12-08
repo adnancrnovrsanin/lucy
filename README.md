@@ -7,12 +7,22 @@ Lucy replaces the superpowers plugin. Its skills are merged from superpowers 6.3
 ## How it is organised
 
 - The constitution (skills/using-lucy) is injected into every session by a SessionStart hook: the skills-first rule, the gates, the mode map. When the project's .lucy/ area has open work, a short <LUCY-STATE> block follows it: unmet gates, the latest execute run, and a recent handoff.
-- Fifteen model-invoked skills are the only ones in the model's listing: tdd, diagnose, verify, writing-for-agents, review-feedback, grilling, domain-modeling, codebase-design, review-changes, worktree, finish, unslop, unlazy, craft, inspect. A merge or rebase that stops on conflicts is handled by a gate in the constitution, not a skill.
+- Fourteen model-invoked skills are the only ones in the model's listing: tdd, diagnose, verify, writing-for-agents, review-feedback, grilling, domain-modeling, review-changes, worktree, finish, unslop, unlazy, craft, inspect. A merge or rebase that stops on conflicts is handled by a gate in the constitution, not a skill.
 - craft holds playbooks for implementation areas where agents cut corners: forms, data tables, and details pages. A playbook ends by invoking inspect.
 - inspect holds reviewers that judge an implementation against quality factors for forms, data tables, and details pages, on the current diff by default or a named scope such as all forms, all tables, or all details pages. Its scan, skills/inspect/scripts/scan.mjs, exits non-zero on error findings, and every finding names the craft section that fixes it.
-- The remaining user-invoked skills are brainstorm, plan, execute, promote, handoff, wizard, explore, teach, and lucy. brainstorm's Idea path sharpens an idea before a repository exists.
+- The remaining user-invoked skills are brainstorm, plan, execute, promote, handoff, wizard, explore, teach, and codebase-design. brainstorm's Idea path sharpens an idea before a repository exists. codebase-design is a vocabulary that tdd, brainstorm, and explore read by path.
 - Flows write under .lucy/ in the project (specs, plans, runs, notes, handoffs, ideas, gates, inspections). Only promote moves anything into the project's own files. unlazy's Stop hook keeps a session from ending while gates are unmet.
 - A PreToolUse guard asks before force pushes to main or master, `git reset --hard`, forced `git clean`, `git worktree remove --force`, `--no-verify`, and recursive deletes of a root, a home directory, a `.git` directory, or a `..` path, and refuses to stage `.lucy/`. It is a belt, not a sandbox: it reads only literal spellings and literal variables the same command assigns, and ADR-0020 lists what it does not see.
+
+## The main flow
+
+1. brainstorm sharpens an idea into an approved design: a short one in chat for a small change, a spec in .lucy/specs/ for a large one, or an idea brief before a repository exists.
+2. plan turns the approved spec into bite-sized tasks in .lucy/plans/, with a contract inventory that maps every required outcome to a task and a check.
+3. execute runs the plan task by task, in subagents or natively, with a ledger in .lucy/runs/ and unlazy gates where the plan declares them.
+4. finish runs the suite, re-verifies the ledgers, then merges, opens a PR, or keeps the branch, and cleans up the worktree.
+5. promote turns the spec and notes into project documentation, corrected against what was built.
+
+Keep steps 1 and 2 in one context window; each execute run starts fresh from the plan. At a session boundary, handoff writes the document for the next session, and skills/handoff/PHASE-BOUNDARIES.md says when a handoff is the right move.
 
 ## Claude Code development machine
 
@@ -23,7 +33,7 @@ scripts/link-skills.sh
 node scripts/install-dev-hooks.mjs
 ```
 
-A git pull keeps skills current. New skills start in drafts/ (linked locally, not shipped) and pass scripts/check-skill.sh before moving into skills/. Retired skills go to deprecated/. List everything with scripts/list-skills.sh. Remove the hooks with `node scripts/install-dev-hooks.mjs --uninstall`. Do not also install the Claude Code plugin on this machine, because the symlinks would load every skill twice.
+A git pull keeps skills current. New skills start in drafts/ (linked locally, not shipped) and pass scripts/check-skill.sh before moving into skills/. Retired skills go to deprecated/. Remove the hooks with `node scripts/install-dev-hooks.mjs --uninstall`. Do not also install the Claude Code plugin on this machine, because the symlinks would load every skill twice.
 
 ## Claude Code installation
 
@@ -115,5 +125,5 @@ The root `hooks.json` runs hooks/antigravity.mjs, which translates Antigravity's
 - skills/: shipped skills, flat, one directory each with SKILL.md, agents/openai.yaml, PROVENANCE.md, and LICENSE where vendored
 - drafts/: work in progress, never shipped
 - deprecated/: retired, neither linked nor shipped
-- scripts/: check-all.mjs (runs every repo check; run it before each commit), trigger-eval.mjs (the trigger suite on OpenCode, Codex, and Antigravity), skill-usage.mjs (sessions that used each Lucy skill in Claude Code, OpenCode, Codex, and Antigravity, 30 and 90 days), link-skills.sh, list-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, install-antigravity.mjs, install-opencode.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs, validate-antigravity-plugin.mjs
+- scripts/: check-all.mjs (runs every repo check; run it before each commit), trigger-eval.mjs (the trigger suite on OpenCode, Codex, and Antigravity), skill-usage.mjs (sessions that used each Lucy skill in Claude Code, OpenCode, Codex, and Antigravity, 30 and 90 days), link-skills.sh, check-prose.sh, check-skill.sh, install-dev-hooks.mjs, install-antigravity.mjs, install-opencode.mjs, validate-codex-plugin.mjs, validate-opencode-plugin.mjs, validate-antigravity-plugin.mjs
 - docs/: ADRs and design specs

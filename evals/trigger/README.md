@@ -1,6 +1,6 @@
 # trigger eval suite
 
-This suite measures whether each of Lucy's 15 model-invoked skills loads when a request calls for it, and stays silent when a neighbouring skill is the right one. It measures descriptions and the constitution's gates, not the quality of the work, so every case is short and read-only.
+This suite measures whether each of Lucy's 14 model-invoked skills loads when a request calls for it, and stays silent when a neighbouring skill is the right one. It measures descriptions and the constitution's gates, not the quality of the work, so every case is short and read-only.
 
 ## Cases
 

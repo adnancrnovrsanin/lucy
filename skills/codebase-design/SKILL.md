@@ -1,6 +1,7 @@
 ---
 name: codebase-design
 description: "Use when designing or restructuring a module's interface, deciding where a seam goes, or making code testable: the deep-module vocabulary (module, interface, depth, seam, adapter) and its principles."
+disable-model-invocation: true
 ---
 
 # Codebase design

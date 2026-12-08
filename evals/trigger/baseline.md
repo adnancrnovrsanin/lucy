@@ -1,5 +1,24 @@
 # trigger baseline
 
+## 2026-12-08, after ADR-0026
+
+codebase-design left the listing and its two cases went, so the suite holds 31 cases. unslop's description became a trigger (prose a person will read), and the constitution's "Where to look" section, which pointed at the retired lucy skill, became a "Flows" line. Three runs per case on each harness, read-only, in an empty directory.
+
+| Harness | Model | Cases that pass 3 of 3 | Previous (2026-12-07, 33 cases) | Silent skill that fired | Loads of user-invoked skills |
+|---|---|---|---|---|---|
+| Claude Code 2.1.337 | claude-opus-5-5 | 30 of 31 | 33 of 33 | none | not counted |
+| Codex 0.149.1 | gpt-5.6-luna, reasoning effort low | not measured | not measured | not measured | not measured |
+| OpenCode 2.2.5 | opencode-go/deepseek-v4.1-flash | 26 of 31 | 28 of 33 | none | 0 in 93 runs |
+| Antigravity (agy) 1.5.25 | gemini-4-neon-low | 31 of 31 | 33 of 33 | none | 0 in 93 runs |
+
+The Claude Code run took 203 seconds; its notional cost was 9.12 USD, charged to the subscription. Its one miss is worktree-near-miss at 2 of 3: finish did not load in one run. finish's description did not change, and the case passed 3 of 3 the day before, so it reads as the noise described under 2026-11-30.
+
+unslop passed both its cases on all three harnesses: it fired on the release-note rewrite and stayed silent on the regex request. On OpenCode and Antigravity none of the nine plain-question runs loaded any skill. The no-skill graders do not list unslop and the Claude Code report keeps no tool calls, so whether Claude Code loads it on a plain question is not measured.
+
+OpenCode's misses are on skills whose descriptions did not change, and they follow the pattern the 2026-11-30 run explains, DeepSeek acting before it checks for a skill: unlazy-fires 0 of 3 (1 of 3 before), craft-fires 1 of 3, review-feedback-fires 1 of 3, finish-fires 2 of 3, and review-feedback-near-miss 2 of 3 (review-changes did not load). Two of yesterday's misses, craft-near-miss and inspect-near-miss, passed 3 of 3. Between two runs a day apart, which cases miss moves while the count stays near 26 to 28.
+
+Codex was not run. On 2026-12-08 its Lucy plugin was refreshed from 0.2.0 to 0.6.0, but its hooks are not yet trusted through `/hooks`, and a run through `--dangerously-bypass-hook-trust` stopped after three cases on the account's usage limit, which lasts until 2026-12-30. The next Codex baseline runs after that.
+
 ## 2026-12-07, after ADR-0024
 
 The constitution changed: resolve-conflicts became its conflict gate and the idea mode line left it. The suite lost resolve-conflicts' two cases, and worktree-near-miss now uses a finish request, so it holds 33 cases. Three runs per case on each harness, read-only, in an empty directory.

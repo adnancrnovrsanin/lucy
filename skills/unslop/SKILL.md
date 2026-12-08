@@ -1,6 +1,6 @@
 ---
 name: unslop
-description: "Cut AI tells from any writing. Must always apply."
+description: "Use when writing or editing prose a person will read (docs, READMEs, release notes, PR descriptions, commit messages, emails, posts): cut the patterns that make text read as machine-written."
 ---
 
 # Unslop

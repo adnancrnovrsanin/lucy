@@ -103,7 +103,7 @@ Architectural:
 - Cover architecture, components, data flow, error handling, and testing.
 - Be ready to go back and clarify if something does not make sense.
 
-For module shape, seams, and testability, invoke `codebase-design` through the host's skill mechanism and use its vocabulary in the design.
+For module shape, seams, and testability, read `codebase-design/SKILL.md` in the skills directory that holds this skill and use its vocabulary in the design.
 
 ## Working in existing codebases
 

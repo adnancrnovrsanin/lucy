@@ -31,6 +31,6 @@ Development is the default. Two modes change what a session is for; the user ent
 
 Flows write their artifacts under .lucy/ in the project: specs/, plans/, runs/, notes/, handoffs/, ideas/, gates/, inspections/. Only the `promote` skill moves anything from .lucy/ into the project's own files.
 
-## Where to look
+## Flows
 
-The `lucy` skill maps every flow and mode to the situation it fits. Flows: brainstorm, plan, execute, finish, promote, handoff, wizard.
+The user starts these through the host's skill syntax; suggest the one that fits: brainstorm, plan, execute, finish, promote, handoff, wizard.

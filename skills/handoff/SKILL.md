@@ -9,6 +9,8 @@ disable-model-invocation: true
 
 Write a handoff document so a fresh session can continue this work without the conversation. Invoke `writing-for-agents` through the host's skill mechanism first: the document is a brief for an agent.
 
+When it is not clear that this boundary needs a handoff at all, read PHASE-BOUNDARIES.md in this skill's directory: the ordered choice between continuing, clearing the context, a handoff, a subagent, and compaction.
+
 ## Write
 
 Include: the goal and where the work stands; what was decided and why, one line each; what comes next, as an ordered list; the exact files, commits, specs, plans, and ledgers to read, by path or URL, without repeating their content; open questions for the user; and a "suggested skills" list naming the Lucy skills the next session should call. If the user passed an argument, treat it as the next session's focus and shape the document around it.

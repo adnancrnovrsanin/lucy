@@ -2,7 +2,7 @@
 
 Authored for Lucy on 2026-09-02.
 
-SKILL.md is Lucy's own text. PHASE-BOUNDARIES.md is vendored from the source named below.
+SKILL.md is Lucy's own text. PHASE-BOUNDARIES.md was vendored from the source named below; it moved to skills/handoff/ when this skill retired.
 
 ## https://github.com/mattpocock/skills, commit 6654f6b60cd9d5be8b54c6fafe44346dabeb3b76, path skills/engineering/ask-matt/PHASE-BOUNDARIES.md
 
@@ -20,3 +20,7 @@ mattpocock/skills ask-matt (https://github.com/mattpocock/skills, commit 6654f6b
 ## Tier
 
 user-invoked (tier 3): typed by the user when unsure which flow fits.
+
+## Retired
+
+2026-12-08: no use on any host (typed 0 times in Claude Code and OpenCode, while using-lucy was typed 20 and 22 times); its map repeated the constitution and README (audit decision, ADR-0026). The main flow moved to README, PHASE-BOUNDARIES.md to skills/handoff/. This directory keeps the skill as it last shipped.

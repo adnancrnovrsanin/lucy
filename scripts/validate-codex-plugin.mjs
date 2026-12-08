@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const flows = [
   "brainstorm", "plan", "execute", "finish", "promote", "handoff",
-  "wizard", "explore", "teach", "lucy", "using-lucy",
+  "wizard", "explore", "teach", "codebase-design", "using-lucy",
 ];
 
 function fail(message) {
@@ -103,7 +103,7 @@ function validateSkills() {
 
 function validateSupportDocuments() {
   for (const relativePath of [
-    "skills/lucy/PHASE-BOUNDARIES.md",
+    "skills/handoff/PHASE-BOUNDARIES.md",
     "skills/brainstorm/spec-template.md",
     "skills/unlazy/SECURITY.md",
   ]) {

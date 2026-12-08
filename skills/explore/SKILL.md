@@ -19,7 +19,7 @@ Before the first write under .lucy/ in a project, run `git check-ignore -q .lucy
 
 1. Name the question the tour answers: how does X flow, where does Y live, what would Z touch.
 2. When graphify-out/ exists in the project, query it first; otherwise dispatch sub-agents for the legwork and keep your own context for the synthesis. Invoke `writing-for-agents` through the host's skill mechanism before dispatching.
-3. Write the map to .lucy/notes/<YYYY-MM-DD>-<slug>.md: the entry points, the modules and their seams (invoke `codebase-design` through the host's skill mechanism for the vocabulary), the data flow for the question asked, and the surprises. Cite file paths with line numbers for every claim.
+3. Write the map to .lucy/notes/<YYYY-MM-DD>-<slug>.md: the entry points, the modules and their seams (read `codebase-design/SKILL.md` in the skills directory that holds this skill for the vocabulary), the data flow for the question asked, and the surprises. Cite file paths with line numbers for every claim.
 
 ## Investigation
 

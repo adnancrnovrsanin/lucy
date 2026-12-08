@@ -19,7 +19,7 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const flowNames = [
   "brainstorm", "plan", "execute", "finish", "promote", "handoff",
-  "wizard", "explore", "teach", "lucy", "using-lucy",
+  "wizard", "explore", "teach", "codebase-design", "using-lucy",
 ];
 
 function assertPortable(body, label) {
@@ -168,7 +168,7 @@ try {
 }
 
 for (const relativePath of [
-  "skills/lucy/PHASE-BOUNDARIES.md",
+  "skills/handoff/PHASE-BOUNDARIES.md",
   "skills/brainstorm/spec-template.md",
   "skills/unlazy/SECURITY.md",
 ]) {
@@ -186,7 +186,7 @@ try {
     resolve(portabilityFixture, "scripts/validate-codex-plugin.mjs"),
   );
 
-  const phaseBoundaries = resolve(portabilityFixture, "skills/lucy/PHASE-BOUNDARIES.md");
+  const phaseBoundaries = resolve(portabilityFixture, "skills/handoff/PHASE-BOUNDARIES.md");
   writeFileSync(
     phaseBoundaries,
     readFileSync(phaseBoundaries, "utf8") + "\nUse /clear before the next phase.\n",
