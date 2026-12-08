@@ -2,7 +2,7 @@
 
 Lucy is my personal plugin system: the home of my own skills, hooks, and agents. It supports Claude Code, Codex, OpenCode, and Antigravity.
 
-Lucy replaces the superpowers plugin. Its skills are merged from superpowers 6.3.0, mattpocock/skills, and Leonxlnx/unlazy (all MIT, provenance in every skill directory) and adapted to my workflow. The design is in docs/superpowers/specs/2026-08-27-lucy-skill-system-design.md and docs/adr/.
+Lucy replaces the superpowers plugin. Its skills are merged from superpowers 6.3.0, mattpocock/skills, and Leonxlnx/unlazy (all MIT, provenance in every skill directory) and adapted to my workflow. The design is in docs/specs/2026-08-27-lucy-skill-system-design.md and docs/adr/.
 
 ## How it is organised
 

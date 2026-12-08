@@ -45,5 +45,5 @@ Lucy differs from upstream where the choice is made and how the native lane ends
 - Every run with a subagent tool opens with a question, resumed runs included, before any work starts.
 - The ledger records which lane ran, so a resumed run and the final reviewer know it, and native completion lines carry the test command and its last output line instead of a review result.
 - The native lane keeps the scoped re-review that upstream dropped, so both lanes end the same way at the cost of one more reviewer per run.
-- Inline mode no longer exists by that name. Links point to native-lane.md; ADR-0016 and docs/superpowers/specs keep their wording as history.
+- Inline mode no longer exists by that name. Links point to native-lane.md; ADR-0016 and docs/specs keep their wording as history.
 - Upstream changes to executing-plans after v7.0.2 are ported by hand, as ADR-0003 already accepts for superpowers.

@@ -1,6 +1,6 @@
 # Forms playbook: research synthesis
 
-Date: 2026-10-27. Input for the brainstorm and spec of Lucy's `craft` skill, first playbook forms. This synthesis is the kept record of that research; the per-source reports and the brief were working notes and were not kept. What was built is in [the craft forms spec](../superpowers/specs/2026-10-27-craft-forms-playbook-design.md); each skill's PROVENANCE.md names the sources it took text from.
+Date: 2026-10-27. Input for the brainstorm and spec of Lucy's `craft` skill, first playbook forms. This synthesis is the kept record of that research; the per-source reports and the brief were working notes and were not kept. What was built is in [the craft forms spec](../specs/2026-10-27-craft-forms-playbook-design.md); each skill's PROVENANCE.md names the sources it took text from.
 
 ## Decisions already made by Adnan
 

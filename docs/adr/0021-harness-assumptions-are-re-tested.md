@@ -1,7 +1,7 @@
 # 0021: Harness assumptions are re-tested
 
 Date: 2026-12-04
-Status: accepted
+Status: accepted; amended by ADR-0025 (PROVENANCE summaries)
 
 ## Context
 
@@ -24,7 +24,7 @@ The eval mechanics constrain how a paragraph can be measured. `claude plugin eva
   - A case is at the ceiling when the no-plugin arm passes the main grader in at least n-1 runs. It is redesigned once with more pressure and A rerun; if still at the ceiling the result is "not measurable on this model" and the cluster stays.
   - With d as A's passes minus B's passes per outcome grader, read only at 9 or more valid runs per arm: keep when d is 3 or more on any outcome grader; delete when d is at most 1 on every outcome grader and B's median costUsd is at most 1.1 times A's; when d is 2, run one more batch of each arm and delete only if pooled d is at most 2 on every outcome grader and the cost condition holds; otherwise keep.
   - Each skill gets one extra invocation per audit, a redesign rerun or a d-of-2 batch. A second need stops that skill and goes to Adnan. A kept cluster stays whole; bisecting it waits.
-- A deletion is its own commit with a dated PROVENANCE.md Changed entry that cites the results row and lists the scenarios it rests on. A kept cluster changes no file.
+- A deletion is its own commit that updates the skill's PROVENANCE.md Changed summary (ADR-0025) and whose message cites the results row and lists the scenarios it rests on. A kept cluster changes no file.
 - Claude Code is the measuring harness; conclusions apply to the shared skills tree. Every model run goes through a subscription CLI and its sign-in, never an API key, and every Claude Code invocation in an audit carries `--model` and `--max-cost-usd`. Classifying upstream changes and reviewing a spec run on the strongest model tier.
 - Pins are hand-written lines in PROVENANCE.md. Each section that takes from obra/superpowers, mattpocock/skills, or Leonxlnx/unlazy carries `Pin: <owner>/<repo> <full commit> <paths>`, one line per commit the section took from, or `Pin: none (shape only)` when nothing was copied, plus `Reviewed: <full commit> <date>` for the upstream head the last diff covered. A shape-only section carries no Reviewed line, because it pins no path for the diff to read. The quarterly recipe greps them. No script reads them and no check enforces their form; enforcement follows only if a quarter misses a pin.
 - The diff's record is committed. The audit log in docs/model-release-audit.md gets one row per audit or diff, because the classification note lives under the git-ignored `.lucy/`.

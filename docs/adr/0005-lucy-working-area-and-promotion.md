@@ -13,7 +13,7 @@ Lucy's flows produce artifacts: specs from brainstorm, plans from plan, ledgers 
 - .lucy/ is git-ignored in full. Before the first write in a project, Lucy checks git check-ignore and, if needed, appends .lucy/ to .gitignore and proposes that one-line commit.
 - The only path from .lucy/ into the project is the promote flow, user-invoked: inventory the promotable artifacts (specs, notes, and ideas always; plans only on request; runs and handoffs never); map each to the project's documentation conventions, or to docs/specs/, docs/adr/, docs/notes/, and CONTEXT.md when it has none; correct a spec against what was built, using the execute ledger's rulings as the list of departures; merge decisions into ADRs, terminology into CONTEXT.md, behavior into README or docs, and agent pointers into AGENTS.md; move the artifact out of .lucy/ and propose one commit.
 - Promotion happens after finish, as-built. brainstorm leaves the approved spec in .lucy/specs/ through the build. finish counts unpromoted artifacts and tells the user to run /promote; it cannot invoke promote itself, because a user-invoked skill is reachable only by the human.
-- Lucy's own repo follows the same rule from now on. The specs and plans already under docs/superpowers/ stay where they are, records of the days they were written.
+- Lucy's own repo follows the same rule from now on. The specs and plans already under docs/superpowers/ stay where they are, records of the days they were written. (2026-12-08: the specs moved to docs/specs/ and the two executed plans were deleted; git keeps them.)
 
 ## Consequences
 

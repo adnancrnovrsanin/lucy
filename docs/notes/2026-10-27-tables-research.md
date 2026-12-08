@@ -1,6 +1,6 @@
 # Tables research synthesis
 
-Five studies on 2026-10-27 (existing skills, implementations, virtualization, filtering, UX and accessibility) and two more on 2026-10-28 (other engines, modern UI). This synthesis is the kept record of that research; the per-study reports, the brief, and the source clones were working notes and were not kept. What was built is in [the craft tables spec](../superpowers/specs/2026-10-28-craft-tables-playbook-design.md); each skill's PROVENANCE.md names the sources it took text from.
+Five studies on 2026-10-27 (existing skills, implementations, virtualization, filtering, UX and accessibility) and two more on 2026-10-28 (other engines, modern UI). This synthesis is the kept record of that research; the per-study reports, the brief, and the source clones were working notes and were not kept. What was built is in [the craft tables spec](../specs/2026-10-28-craft-tables-playbook-design.md); each skill's PROVENANCE.md names the sources it took text from.
 
 ## Headline findings
 

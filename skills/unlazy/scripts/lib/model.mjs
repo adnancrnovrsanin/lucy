@@ -368,7 +368,7 @@ const STATEMENTS = [
 const DATA_KEY = /(?<![\w$.?:])(skip|only|todo)\s*:\s*true\b/g;
 // Struct and object literals whose `skip: true` reads as a row key: JS, Go,
 // Ruby, CoffeeScript, and Rust (fix round, stage 8). Python dicts, PHP arrays,
-// C# initializers, and named arguments spell the key otherwise (ADR-0018).
+// C# initializers, and named arguments spell the key otherwise (ADR-0018 rules note).
 const DATA_LANGS = new Set(["js", "go", "ruby", "coffee", "rust", null]);
 // Calls whose arguments are expected values: an object literal passed to one,
 // directly or nested in other literals, is data the test compares, not options.

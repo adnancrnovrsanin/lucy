@@ -1,7 +1,7 @@
 # 0003: Lucy replaces superpowers with a three-tier skill system
 
 Date: 2026-08-27
-Status: accepted; amended by ADR-0006, ADR-0008, and ADR-0009 (the tier 2 ceiling is now 16), by ADR-0024 (resolve-conflicts folds into the constitution, so tier 2 holds 15), by ADR-0013 (verify keeps its name over the bundled /verify), by ADR-0015 (a missing constitution is reported), by ADR-0019 (later local changes and later upstream passages are dated in PROVENANCE), and by ADR-0021 (the upstream diff runs each quarter)
+Status: accepted; amended by ADR-0006, ADR-0008, and ADR-0009 (the tier 2 ceiling is now 16), by ADR-0024 (resolve-conflicts folds into the constitution, so tier 2 holds 15), by ADR-0013 (verify keeps its name over the bundled /verify), by ADR-0015 (a missing constitution is reported), by ADR-0019 (later local changes and later upstream passages are recorded in PROVENANCE) and ADR-0025 (as an undated summary), and by ADR-0021 (the upstream diff runs each quarter)
 
 ## Context
 
@@ -19,12 +19,12 @@ Three facts, verified against the Claude Code skills documentation on 2026-08-27
 - Every skill ships agents/openai.yaml beside SKILL.md, kept in sync with disable-model-invocation, for the Codex track.
 - Vendored and merged skills keep every applicable license; a merged skill also carries PROVENANCE.md naming each source's repo, path, and commit or version.
 
-The full skill map and the merge notes are in docs/superpowers/specs/2026-08-27-lucy-skill-system-design.md.
+The full skill map and the merge notes are in docs/specs/2026-08-27-lucy-skill-system-design.md.
 
 ## Consequences
 
 - Standing context cost has a ceiling: one short injection plus 13 descriptions, measured with the Skills row of /context against the superpowers baseline recorded before the build.
 - The model can only reach tier 2 skills on its own. A flow the user forgets to type does not run; the constitution's gates exist to suggest it.
 - Lucy owns its process text. Upstream improvements arrive only when someone diffs against upstream and ports them by hand.
-- Every later local change to a vendored or merged skill's files, and every later passage taken from its upstream, gets a dated entry in that skill's PROVENANCE.md Changed line.
+- Every later local change to a vendored or merged skill's files, and every later passage taken from its upstream, updates that skill's PROVENANCE.md Changed line, an undated summary of how it differs from upstream now; git log carries the history (ADR-0025).
 - If the SessionStart hook fails, no constitution loads and nothing fails loudly; /using-lucy reloads it by hand.

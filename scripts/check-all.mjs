@@ -176,7 +176,7 @@ const STEPS = {
       "AGENTS.md",
       "CONTEXT.md",
       ...list(root, "docs/adr", (n) => n.endsWith(".md")),
-      ...list(root, "docs/superpowers/specs", (n) => n.endsWith(".md")),
+      ...list(root, "docs/specs", (n) => n.endsWith(".md")),
     ]),
   budgets: (root) => fromFindings(budgetFindings(root, LIMITS)),
   links: (root) => fromFindings(linkFindings(root, markdownFiles(root))),

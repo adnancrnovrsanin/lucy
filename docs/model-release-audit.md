@@ -18,7 +18,7 @@ A Codex or OpenCode model release runs only the trigger suite on that harness; p
 1. On the harness whose model changed, run the trigger suite as [evals/trigger/README.md](../evals/trigger/README.md) shows, with `--model <exact id>`, and add a row to baseline.md naming that id. On Claude Code the eval child runs its own default model unless `--model` names one, whatever model your sessions use.
 2. On Claude Code, then run the ablation recipe for each listed cluster, one session per skill so a rate-limit stall cannot cut a batch. The cases, clusters, commands, and caps arrive with the first audit.
 3. Read each cluster under ADR-0021's decision rule. Record per arm the skill load rate, cap hits, pass counts per grader, median turns, and median cost, and the verdict: deleted, kept, broken, or not measurable on this model.
-4. A deletion is its own commit with a dated PROVENANCE.md Changed entry that cites the results row and lists the scenarios it rests on. A kept cluster changes no file.
+4. A deletion is its own commit that updates the skill's PROVENANCE.md Changed summary and whose message cites the results row and lists the scenarios it rests on. A kept cluster changes no file.
 5. Add the audit's row to the log (part 5).
 
 Every Claude Code invocation carries `--max-cost-usd`. After the first skill's session, Adnan compares the plan usage view with its reading before the session; if the share of the weekly limit it used projects past what the remaining skills can afford, stop and ask before running them. In the first audit that line is verify using more than 10 percent of the weekly limit, since verify holds about a quarter of the ablation caps.
@@ -69,7 +69,7 @@ No script reads these lines and no check enforces their form. A missed pin shows
 
    New skills that overlap Lucy are reading for a later phase, not ports.
 5. Classify every change as already in Lucy, irrelevant (with the reason), or a port candidate with its bar verdict under ADR-0021. A deterministic defect counts as observed only once it reproduces on Lucy's own files in a scratch directory; write the inputs and outputs down. A measured gain transfers only when Lucy's text at the insertion point matches upstream's and the measured model tier is one Lucy runs at that step. A candidate that fails either test joins the standing candidates (part 4). Write the classification to `.lucy/notes/<date>-upstream-diff.md`.
-6. Port each candidate that meets the bar as its own commit: test first for code, with a test that fails before the port, and a dated Changed entry in that skill's PROVENANCE.md. Add a `Pin:` line for the new commit the section now takes from.
+6. Port each candidate that meets the bar as its own commit: test first for code, with a test that fails before the port, and the skill's PROVENANCE.md Changed summary updated (ADR-0025). Add a `Pin:` line for the new commit the section now takes from.
 7. Move every reviewed section's `Reviewed:` line to the upstream head the diff covered, with the date. Pin and Reviewed corrections are metadata, recorded once in the log row and never as Changed entries.
 8. Add the diff's row to the log (part 5).
 

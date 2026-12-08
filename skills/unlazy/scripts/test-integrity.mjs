@@ -57,10 +57,10 @@ a reason. An empty range is UNKNOWN, never clean. A working-tree run with HEAD
 at the merge base reads only the uncommitted changes, and warns.
 
 The check recognizes a named vocabulary of frameworks and forms; a form outside
-it is a known gap, not a bug. Lucy's ADR-0018
-(docs/adr/0018-test-integrity-check.md in the Lucy repository) lists that
-vocabulary and, under "Vocabulary not yet recognized", the forms it does not
-read yet.
+it is a known gap, not a bug. Lucy's test integrity notes
+(docs/notes/2026-12-01-test-integrity-rules.md in the Lucy repository) list
+that vocabulary and, under "Vocabulary not yet recognized", the forms it does
+not read yet.
 
 A test file is read by name: a basename that follows a test-file naming
 convention of any language (*.test.*, *_test.*, *-spec.*, test_*, *Test.*,

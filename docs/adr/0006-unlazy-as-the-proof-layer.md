@@ -1,7 +1,7 @@
 # 0006: unlazy is vendored as Lucy's proof layer
 
 Date: 2026-09-02
-Status: accepted; amended by ADR-0015, ADR-0019, and ADR-0021 (the upstream diff runs each quarter; the freeze point moved to 16671491)
+Status: accepted; amended by ADR-0015, ADR-0019, ADR-0021, and ADR-0025 (the upstream diff runs each quarter; the freeze point moved to 16671491)
 
 ## Context
 
@@ -25,6 +25,6 @@ Quality was checked rather than assumed: `npm test` passed on the dev machine (N
 - Completion of substantial work is decided by a ledger and runnable checks, and a session cannot end quietly with unmet gates.
 - Lucy gains a Node dependency (16 or newer) for the checker and the Stop hook. A machine without Node loses the proof layer and nothing else.
 - The fork freezes unlazy at 473d4b8; upstream fixes are ported by hand, the same cost accepted for superpowers in ADR-0003.
-- Local changes to vendored unlazy code are recorded in skills/unlazy/PROVENANCE.md's Changed line with a date and an ADR. ADR-0019's gate-lint change is the first local change to a vendored file under scripts/.
+- Local changes to vendored unlazy code are recorded in skills/unlazy/PROVENANCE.md's Changed summary, with its ADR (ADR-0025). ADR-0019's gate-lint change is the first local change to a vendored file under scripts/.
 - The tier 2 ceiling moves from 13 to 14 descriptions; the context budget criterion in the spec keeps its form and is measured the same way.
 - Gate ledgers are process state under `.lucy/` and are never promoted.

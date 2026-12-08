@@ -178,7 +178,7 @@ The research synthesis is in docs/notes/2026-10-27-tables-research.md; the sourc
 
 ## Details playbook sources, studied 2026-10-28
 
-The details playbook (details.md and details/) was written for Lucy from a research model that was not published; the design as built is in docs/superpowers/specs/2026-10-28-craft-details-playbook-design.md. Each entry below names what was adapted and where. Text is restated in our words; no code is copied.
+The details playbook (details.md and details/) was written for Lucy from a research model that was not published; the design as built is in docs/specs/2026-10-28-craft-details-playbook-design.md. Each entry below names what was adapted and where. Text is restated in our words; no code is copied.
 
 ## https://github.com/patternfly/patternfly-org, commit 8e08661e4e3f58644570bc9a4db75eb7884f3947 (MIT)
 

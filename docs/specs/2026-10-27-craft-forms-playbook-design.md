@@ -3,7 +3,7 @@
 Date: 2026-10-27
 Status: built; this document describes the code as it stands on master on 2026-12-06
 
-Research: [docs/notes/2026-10-27-forms-research.md](../../notes/2026-10-27-forms-research.md). Decision records: ADR-0008 (craft), ADR-0009 (inspect), ADR-0011 (value kinds). Glossary: CONTEXT.md.
+Research: [docs/notes/2026-10-27-forms-research.md](../notes/2026-10-27-forms-research.md). Decision records: ADR-0008 (craft), ADR-0009 (inspect), ADR-0011 (value kinds). Glossary: CONTEXT.md.
 
 ## Problem statement
 

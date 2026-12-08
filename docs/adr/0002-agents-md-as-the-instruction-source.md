@@ -22,4 +22,4 @@ A probe in a scratch clone showed that claude plugin validate warns about CLAUDE
 - One file to edit, and no drift between harnesses. Adding a harness means adding a pointer, not a second copy of the rules.
 - Claude Code depends on that import line. Deleting or renaming AGENTS.md would silently strip every rule from Claude's context, and nothing would fail loudly. Treat the pair as one unit.
 - The plugin validator keeps warning about CLAUDE.md at the plugin root, because the file exists at all, even at two lines. That warning stays accepted for the reason recorded in AGENTS.md.
-- The foundation spec (docs/superpowers/specs/2026-08-26-lucy-claude-plugin-foundation-design.md) describes CLAUDE.md as the rules file. It stays as written, a record of what was decided on the day. This ADR supersedes it on that point.
+- The foundation spec (docs/specs/2026-08-26-lucy-claude-plugin-foundation-design.md) describes CLAUDE.md as the rules file. It stays as written, a record of what was decided on the day. This ADR supersedes it on that point.
