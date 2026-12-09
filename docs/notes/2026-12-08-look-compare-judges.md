@@ -65,7 +65,33 @@ Screen: look's fixture app `/` captured with Playwright at 640x400. Two plain ca
 | antigravity | gemini-4-neon-medium | 0, 0, 0 | 1, 1, 1 (E2 each time) | 18.3 s |
 | opencode | opencode/deepseek-v4.1-flash-free | 0, 0, 0 | 1, 1, 1 (E2 each time) | 5.0 s |
 
-18 of 18 correct, one stdout line every time, from a workspace path with a space in it. Adnan chose 3 and 3 instead of the planned 10 and 10; the full run on a denser real screen is still required before a Judge gates a real Slice.
+18 of 18 correct, one stdout line every time, from a workspace path with a space in it. Adnan chose 3 and 3 instead of the planned 10 and 10; the full run below followed on a denser screen.
+
+### Flakiness run (full)
+
+Screen: shadcn/ui's public dashboard block, `https://ui.shadcn.com/view/new-york-v4/dashboard-01`, captured with Playwright 1.61.1 through look's pinned helper at 1280x800, light mode, reduced motion, CSS animations and transitions off. The viewport shows a sidebar of 13 items, four KPI cards, and the top of an area chart with its range buttons, all placeholder data. The examples page (`/examples/dashboard`) was dropped because at 1280x800 its marketing hero fills the top half.
+
+The matching Candidate is a second capture, byte-identical to the Baseline and therefore re-encoded through pngjs (0 differing pixels). The mismatch Candidate swaps two digits of the Total Revenue value in the DOM, `$1,250.00` to `$1,520.00`: 174 differing pixels, 0.017% at pixelmatch's default threshold. The Rubric held expectations only, saved before either Candidate was captured:
+
+- E1 The left sidebar shows Acme Inc. at the top, a Quick Create button, then these five items in order: Dashboard, Lifecycle, Analytics, Projects, Team
+- E2 The Total Revenue card, top left of the main area, shows the value $1,250.00 with a +12.5% badge
+- E3 The New Customers card, top right, shows the value 1,234 with a -20% badge, and its footer line reads: Down 20% this period
+- E4 The second row of cards shows Active Accounts with the value 45,678 on the left and Growth Rate with the value 4.5% on the right
+- E5 The Total Visitors card shows three range buttons in this order: Last 3 months, Last 30 days, Last 7 days, and Last 3 months is the selected one
+
+60 calls on look-compare 1.0.0, run one after another, none retried:
+
+| Judge | Model | Matching pair, exit 0 | Mismatch, exit 1 naming only E2 | Exit 2 | Median wall time |
+|---|---|---|---|---|---|
+| claude | sonnet | 10 of 10 | 10 of 10 | 0 | 7.5 s |
+| antigravity | gemini-4-neon-medium | 10 of 10 | 10 of 10 | 0 | 22.0 s |
+| opencode | opencode/deepseek-v4.1-flash-free | 9 of 10 | 6 of 10 | 5 | 10.9 s |
+
+No Judge gave a wrong verdict: no exit 1 on the matching pair, no exit 0 on the mismatch, no finding other than E2. stdout was one JSON line on all 60 calls.
+
+All five exit 2s came from OpenCode, and in each the raw answer judged every expectation correctly. The answer's shape failed: four left out `summary` ("judge answer: summary must be a string"), and one closed the object after `answers` and wrote `summary` on the next line, which no longer parses. OpenCode enforces no schema, while the claude and antigravity calls pass one. Under Recast an exit 2 halts the check and counts nothing, so this model would cost a rerun about one check in four. Its median wall time also doubled against the reduced run, and one call took 35.9 s.
+
+Conclusion: claude on sonnet and antigravity can gate a real Slice. OpenCode on this free model does not gate one until its answer format holds. The run tested a text change only; spacing, font weight, and 1 px shifts remain untested.
 
 ### agy and tools
 

@@ -19,7 +19,7 @@ Recast moves a Slice from build to check by running its Parity Checks. For a `ki
 
 ## Consequences
 
-- A flakiness run (10 calls per Judge on a matching pair of real screenshots, 10 on a subtle mismatch) gates real use. A wrong fail on the matching pair reopens the one-call decision.
+- A flakiness run (10 calls per Judge on a matching pair of real screenshots, 10 on a subtle mismatch) gates real use. A wrong fail on the matching pair reopens the one-call decision. The full run on 2026-12-09 gave no wrong verdict, so the one-call decision stands: claude on sonnet and antigravity passed 20 of 20 and may gate real Slices. OpenCode's free model exited 2 on 5 of 20 calls with correct verdicts in malformed answers, and does not gate a real Slice until its answer format holds.
 - Codex becomes a fourth adapter after its limit resets on 2026-12-30.
 - OpenCode on a Go plan model stays unverified until its limit resets.
 - The claude Judge's init line still lists four Claude Code builtin plugins; skills, MCP servers, slash commands, and hooks are empty.

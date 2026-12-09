@@ -123,7 +123,7 @@ pngjs 7.0.0 and pixelmatch 8.0.0 load at run time from the npx cache at those ex
 
 ## Known limits
 
-- The flakiness check so far is 3 matching and 3 mismatching runs per Judge on one simple real screen, look's fixture app, and all were correct. A denser real screen and subtle differences (spacing, a font weight, a 1 px shift) are untested. Run 10 matching and 10 mismatching calls per Judge on a denser real screen before a Judge gates a real Slice.
+- The full flakiness run, 10 matching and 10 mismatching calls per Judge on a dense dashboard with a two-digit swap in one value, gave no wrong verdict. claude on sonnet and antigravity were right 20 of 20 and can gate a real Slice. OpenCode on `opencode/deepseek-v4.1-flash-free` returned exit 2 on 5 of 20 calls, each a correct verdict in an answer without a valid `summary`, because OpenCode enforces no schema; it does not gate a real Slice until that is fixed. Spacing, font weight, and 1 px shifts are untested. docs/notes/2026-12-08-look-compare-judges.md has the numbers.
 - A Judge downsizes large images, so a tall full-page capture loses small text. An image beyond the host's size limit fails the call, which is exit 2.
 - OpenCode was checked on a free model under `--standalone`. A Go plan model is untested until the Go limit resets, about 2026-12-20.
 - In print mode agy denies tool calls itself and lists them as `denied_actions` while the run still reports one turn. look-compare treats any denied tool attempt, or a run of more than one turn, as exit 2.
