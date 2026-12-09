@@ -1,6 +1,6 @@
 # Lucy repo rules
 
-Lucy is Adnan's personal plugin system: his own skills, commands, hooks, and agents. It supports Claude Code, Codex, OpenCode, and Antigravity. The repo root contains provider-specific packages that share one skills tree. Design specs live in docs/specs/, one per area: foundation, skill system, Codex, Antigravity, craft forms, craft tables, craft details pages, inspect reviewers, and look. docs/notes/ holds the research behind craft's playbooks and the 2026-12-07 component audit, whose probations run to 2027-01-31. Structural decisions live in docs/adr/.
+Lucy is Adnan's personal plugin system: his own skills, commands, hooks, and agents. It supports Claude Code, Codex, OpenCode, and Antigravity. The repo root contains provider-specific packages that share one skills tree. Design specs live in docs/specs/, one per area: foundation, skill system, Codex, Antigravity, craft forms, craft tables, craft details pages, inspect reviewers, look, and look-compare (Recast's ui_check_cmd). docs/notes/ holds the research behind craft's playbooks, the 2026-12-07 component audit, whose probations run to 2027-01-31, and the evidence behind look-compare's Judges. Structural decisions live in docs/adr/.
 
 This file is the single source of instructions for any agent working in this repo. Provider files, meaning .claude/CLAUDE.md today plus any Codex or OpenCode equivalent added later, only point here and carry no rules of their own. Why, and what each harness reads, is recorded in docs/adr/0002-agents-md-as-the-instruction-source.md.
 

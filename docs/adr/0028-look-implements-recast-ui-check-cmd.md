@@ -5,7 +5,7 @@ Status: accepted; extends ADR-0027
 
 ## Context
 
-Recast moves a Slice from build to check by running its Parity Checks. For a `kind: ui` check it calls an external command, `ui_check_cmd`, with a request that names a Baseline screenshot, a Candidate screenshot, and a Rubric, and reads one JSON response and an exit code: 0 match, 1 mismatch, 2 tool error. The contract is frozen at `schema_version: 1`, and Recast's ADR-0003 names Lucy as the side that implements it. Nothing did. Without it a UI Slice skips its visual check or is judged by the Builder that drew the Candidate. The look-compare spec (approved 2026-12-08; promote moves it from .lucy/specs/ to docs/specs/) has the user stories.
+Recast moves a Slice from build to check by running its Parity Checks. For a `kind: ui` check it calls an external command, `ui_check_cmd`, with a request that names a Baseline screenshot, a Candidate screenshot, and a Rubric, and reads one JSON response and an exit code: 0 match, 1 mismatch, 2 tool error. The contract is frozen at `schema_version: 1`, and Recast's ADR-0003 names Lucy as the side that implements it. Nothing did. Without it a UI Slice skips its visual check or is judged by the Builder that drew the Candidate. The look-compare spec, docs/specs/2026-12-08-look-compare-design.md, has the user stories; docs/notes/2026-12-08-look-compare-judges.md has the spike and end-to-end evidence behind the Judge decisions.
 
 ## Decision
 
