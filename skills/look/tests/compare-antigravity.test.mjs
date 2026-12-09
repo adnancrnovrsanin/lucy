@@ -40,6 +40,18 @@ test('a run that took more than one turn used a tool and is refused', () => {
   assert.throws(() => antigravity.extractAnswer(twoTurns), /^Error: antigravity took 2 turns, so the Judge used a tool$/);
 });
 
+test('a denied tool attempt in a one-turn run is refused and names the tool', () => {
+  const denied = JSON.stringify({ ...JSON.parse(recorded()), denied_actions: [{ action: 'command', display_name: 'Bash' }] });
+  assert.throws(() => antigravity.extractAnswer(denied), /^Error: antigravity tried to use a tool \(Bash\), so the Judge did not judge from the images alone$/);
+  const none = JSON.stringify({ ...JSON.parse(recorded()), denied_actions: [] });
+  assert.ok(antigravity.extractAnswer(none));
+});
+
+test('an error value that is not a string is shown as JSON', () => {
+  const failed = JSON.stringify({ status: 'ERROR', error: { code: 7, message: 'quota' } });
+  assert.throws(() => antigravity.extractAnswer(failed), /^Error: antigravity reported an error: \{"code":7,"message":"quota"\}$/);
+});
+
 test('a result without structured_output cannot be read', () => {
   const { structured_output, ...rest } = JSON.parse(recorded());
   assert.throws(() => antigravity.extractAnswer(JSON.stringify(rest)), /no structured_output in the antigravity result/);

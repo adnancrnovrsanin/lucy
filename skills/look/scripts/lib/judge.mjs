@@ -211,7 +211,11 @@ function execute({ command, args, cwd, env, stdin, timeoutMs }) {
       out.timedOut = true;
       killTree(child);
       // Report even if a stray holder keeps the pipes open after the kill.
-      backstop = setTimeout(finish, 5000);
+      backstop = setTimeout(() => {
+        // Open pipes would keep look-compare's event loop alive after it reports.
+        for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
+        finish();
+      }, 5000);
     }, timeoutMs);
   });
 }
@@ -249,7 +253,7 @@ export async function runJudge({ adapter, cliPath, model, expectations, baseline
     if (ran.timedOut) {
       result.error = `judge timed out after ${timeoutMs / 1000} s`;
     } else if (ran.startError !== null) {
-      result.error = `could not start ${slashed(cli.path)}: ${ran.startError}`;
+      result.error = `could not start ${slashed(cli.path)}: ${slashed(ran.startError)}`;
     } else if (ran.status !== 0) {
       result.error = `judge exited with status ${ran.status}`;
     } else {

@@ -38,7 +38,15 @@ function extractAnswer(stdout) {
     throw new Error("no JSON result in the antigravity output");
   }
   if (result === null || typeof result !== "object") throw new Error("no JSON result in the antigravity output");
-  if (result.status !== undefined && result.status !== "SUCCESS") throw new Error(`antigravity reported an error: ${result.error ?? result.response ?? result.status}`);
+  if (result.status !== undefined && result.status !== "SUCCESS") {
+    const reported = result.error ?? result.response ?? result.status;
+    throw new Error(`antigravity reported an error: ${typeof reported === "string" ? reported : JSON.stringify(reported)}`);
+  }
+  // In print mode agy denies tool calls itself, so a run that tried one still reports one turn.
+  if (Array.isArray(result.denied_actions) && result.denied_actions.length > 0) {
+    const tools = result.denied_actions.map((action) => action?.display_name ?? action?.action ?? "unknown").join(", ");
+    throw new Error(`antigravity tried to use a tool (${tools}), so the Judge did not judge from the images alone`);
+  }
   if (typeof result.num_turns === "number" && result.num_turns > 1) throw new Error(`antigravity took ${result.num_turns} turns, so the Judge used a tool`);
   if (result.structured_output === undefined || result.structured_output === null) throw new Error("no structured_output in the antigravity result");
   return result.structured_output;

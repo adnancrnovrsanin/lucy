@@ -9,7 +9,8 @@
 // --input          the request Recast wrote; image paths resolve from the working directory
 // --judge          the Judge host (default claude)
 // --model          the Judge model (claude: sonnet, antigravity: gemini-4-neon-medium; opencode needs one)
-// --claude, --opencode, --agy   the Judge CLI by path, instead of the one on PATH
+// --claude, --opencode   the Judge CLI by path, overriding the lookup on PATH
+// --agy            the antigravity Judge's CLI by path; required, agy is never looked up on PATH
 // --judge-home     the antigravity Judge's home (default ~/.lucy-judge/antigravity)
 // --judge-timeout  seconds the Judge may take (default 90)
 //
@@ -20,7 +21,7 @@
 // See skills/look/references/compare.md.
 
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { compareCheck, LOOK_COMPARE_VERSION } from "./lib/compare.mjs";
 import { isEntry } from "./lib/entry.mjs";
@@ -139,11 +140,15 @@ function writeArtifacts(dir, result) {
   const { record, diffImage } = result;
   const id = record.check_id;
   const steps = [];
-  if (diffImage) steps.push([join(dir, `${id}-diff.png`), () => diffImage]);
-  steps.push([join(dir, `${id}-look.json`), () => `${JSON.stringify(record, null, 2)}\n`]);
-  for (const [path, content] of steps) {
+  const diffPath = join(dir, `${id}-diff.png`);
+  // Without a diff this run, an image from an earlier run would sit beside a record that names none.
+  if (diffImage) steps.push([diffPath, () => writeFileSync(diffPath, diffImage)]);
+  else steps.push([diffPath, () => rmSync(diffPath, { force: true })]);
+  const recordPath = join(dir, `${id}-look.json`);
+  steps.push([recordPath, () => writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`)]);
+  for (const [path, action] of steps) {
     try {
-      writeFileSync(path, content());
+      action();
     } catch (error) {
       const reason = `could not write ${slash(path)}: ${slash(error.message)}`;
       result.exit = 2;

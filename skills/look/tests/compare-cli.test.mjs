@@ -90,6 +90,17 @@ test('mismatch: a pixel diff over the gate exits 1 and names the diff image', (t
   assert.equal(response.findings[0].hint, 'diff image: c1-diff.png');
 });
 
+test('a later run without a diff removes the diff image an earlier run left', (t) => {
+  const w = workspace(t, { rubric: GATED, candidate: 'moved' });
+  assert.equal(compare(w).status, 1);
+  const diff = join(w.runs, 'c1-diff.png');
+  assert.ok(existsSync(diff));
+  writeFileSync(join(w.ws, 'shots/candidate.png'), px.encode({ width: 32, height: 32, data: new Uint8Array(32 * 32 * 4).fill(255) }));
+  const result = compare(w);
+  assert.equal(result.status, 1);
+  assert.equal(existsSync(diff), false);
+});
+
 test('mismatch: a byte copy of the Baseline exits 1', (t) => {
   const result = compare(workspace(t, { rubric: GATED, candidate: 'copy' }));
   assert.deepEqual(assertContract(result).findings.map((f) => f.id), ['candidate-is-baseline']);

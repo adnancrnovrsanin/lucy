@@ -6,7 +6,7 @@ look-compare is the command Recast runs as its `ui_check_cmd`. It judges one Can
 
 One check applies three gates to the Candidate:
 
-1. Size. Its width must equal the request's viewport width, and its height must equal the viewport height, or be at least that tall when the Rubric sets `full_page`.
+1. Size, when the request sets a viewport (Recast's request makes it optional). The Candidate's width must equal the viewport width, and its height must equal the viewport height, or be at least that tall when the Rubric sets `full_page`.
 2. Pixels. A pixel diff against the Baseline, with a perceptual threshold and ignore rectangles. It is a gate when the Rubric sets `max_diff_ratio` and information otherwise.
 3. Expectations. A Judge, a fresh headless model session, sees only the two images and the expectations and says which hold. It has no Lucy, no tools, and nothing from the Builder's session.
 
@@ -34,7 +34,7 @@ node look-compare.mjs --input <request.json> [--judge claude|opencode|antigravit
        [--claude <path>] [--opencode <path>] [--agy <path>] [--judge-home <dir>] [--judge-timeout <seconds>]
 ```
 
-Recast appends `--input` and runs the command from the workspace root, which is where the request's image paths resolve. A CLI is found on PATH unless its path flag names it. A path ending in `.js` or `.mjs` runs with node. A `.cmd` or `.bat` shim is exit 2: pass the real executable or its script.
+Recast appends `--input` and runs the command from the workspace root, which is where the request's image paths resolve. A CLI is found on PATH unless its path flag names it. A path ending in `.js`, `.mjs`, or `.cjs` runs with node. A `.cmd` or `.bat` shim is exit 2: pass the real executable or its script.
 
 ## Rubric
 
@@ -58,7 +58,7 @@ The request's `rubric` object, which Recast reads from the Rubric file:
 - `full_page`: boolean, default false.
 - `pixel.max_diff_ratio`: a number from 0 to 1. Present means the pixel gate is on. Leave it out on an `improve` Decision, where differing from the original is the point.
 - `pixel.threshold`: a number from 0 to 1, default 0.1, passed to pixelmatch.
-- `pixel.ignore`: rectangles in Baseline pixels with integer `x`, `y`, `width`, `height` and a non-empty `reason`. A rectangle outside the Baseline's bounds is exit 2.
+- `pixel.ignore`: rectangles in Baseline pixels with integer `x` and `y` of at least 0, integer `width` and `height` of at least 1, and a non-empty `reason`. A rectangle outside the Baseline's bounds is exit 2.
 - `expectations`: objects with `id` and `text`, both non-empty strings. Ids are unique, made of letters, digits, `.`, `_`, and `-`, and never one of the fixed finding ids below.
 - An unknown key at any level, or a value of the wrong type, is exit 2, so a typo never turns a gate off.
 
@@ -106,7 +106,7 @@ An expectation finding carries `expected` (the expectation text), and `actual` a
 - 1: a mismatch, at least one error finding. Recast sends the Slice back to the Builder.
 - 2: a step could not run. 2 wins over 1. Recast halts the check and counts nothing.
 
-Exit 2 covers: a bad command line; an unreadable request, a wrong `schema_version`, or a missing contract field; a missing image, a file that is not a decodable PNG, or a Rubric the parser rejects; pngjs and pixelmatch that cannot be fetched; a Judge CLI that is not found, exits non-zero, times out, or returns an invalid answer; an Antigravity run of more than one turn, which means the Judge used a tool; an artifact that cannot be written.
+Exit 2 covers: a bad command line; an unreadable request, a wrong `schema_version`, or a missing contract field; a missing image, a file that is not a decodable PNG, or a Rubric the parser rejects; pngjs and pixelmatch that cannot be fetched; a Judge CLI that is not found, exits non-zero, times out, or returns an invalid answer; an Antigravity run that tried a tool or took more than one turn; an artifact that cannot be written.
 
 Every exit 2 still prints one valid response with `passed: false` and the reason as `summary`. stdout holds that one JSON line and nothing else. Diagnostics go to stderr, and every path in a summary, reason, or record uses `/`.
 
@@ -119,14 +119,14 @@ Beside the request file, overwritten on every run:
 
 The record holds the request's ids, `isolation_mode` and viewport, both images' resolved paths with sha256 and dimensions, the parsed Rubric, the diff ratio and the diff image's file name, the Judge (host, model, CLI path, the prompt, the raw answer, exit status, wall time), each finding, the exit code, the reason on exit 2, and `look_compare_version` (`LOOK_COMPARE_VERSION` in `scripts/lib/compare.mjs`).
 
-pngjs 7.0.0 and pixelmatch 8.0.0 load at run time from the npx cache at those exact versions, never from a project. The first run on a machine needs the network. On Windows each first-run npm fetch prints a Node DEP0190 deprecation warning to stderr; stdout is unaffected.
+pngjs 7.0.0 and pixelmatch 8.0.0 load at run time from the npx cache at those exact versions, never from a project. The first run on a machine needs the network. On Windows every run prints a Node DEP0190 deprecation warning to stderr, because each check resolves the pinned packages through npm. stdout is unaffected.
 
 ## Known limits
 
-- Only drawn screenshots have been judged. Real app screens and subtle differences (spacing, a font weight, a 1 px shift) are untested until the flakiness run: 10 calls per Judge on a matching pair of real screenshots and 10 on a subtle mismatch. Run it before a Judge gates a real Slice.
+- The flakiness check so far is 3 matching and 3 mismatching runs per Judge on one simple real screen, look's fixture app, and all were correct. A denser real screen and subtle differences (spacing, a font weight, a 1 px shift) are untested. Run 10 matching and 10 mismatching calls per Judge on a denser real screen before a Judge gates a real Slice.
 - A Judge downsizes large images, so a tall full-page capture loses small text. An image beyond the host's size limit fails the call, which is exit 2.
-- OpenCode on a Go plan model under `--standalone` is untested until the Go limit resets, about 2026-12-20.
-- Antigravity tool use is detected after the fact, by turn count, not prevented.
+- OpenCode was checked on a free model under `--standalone`. A Go plan model is untested until the Go limit resets, about 2026-12-20.
+- In print mode agy denies tool calls itself and lists them as `denied_actions` while the run still reports one turn. look-compare treats any denied tool attempt, or a run of more than one turn, as exit 2.
 - The claude Judge's init line still lists four Claude Code builtin plugins (`"path":"builtin"`). Skills, MCP servers, slash commands, and hooks are empty.
 - A stale Candidate that is not a byte copy of the Baseline is judged as given. Only its hash in the record shows which file was judged.
 - No Codex Judge yet. It becomes a fourth adapter after its usage limit resets on 2026-12-30.

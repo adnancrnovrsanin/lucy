@@ -119,6 +119,13 @@ test('the recorded CLI path uses / even when the resolved path has backslashes',
   assert.equal(result.cli, 'C:/x/node.exe');
 });
 
+test('a Judge that cannot start is an error whose text uses / for paths', async () => {
+  const missing = 'C:\\no\\such\\judge.exe';
+  const result = await run(fake('pass'), { resolve: () => ({ command: missing, args: [], path: missing }) });
+  assert.match(result.error, /^could not start C:\/no\/such\/judge\.exe: /);
+  assert.ok(!result.error.includes('\\'), result.error);
+});
+
 test('a temp directory that cannot be deleted does not change the result', async () => {
   const result = await run(fake('pass'), { removeDir: () => { throw new Error('EBUSY'); } });
   assert.equal(result.error, null);
