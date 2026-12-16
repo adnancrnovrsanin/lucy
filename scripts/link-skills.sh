@@ -13,6 +13,14 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$HOME/.claude/skills"
 
+# Git Bash and MSYS2 make a deep copy for `ln -s` by default, and `ln -sfn`
+# onto an existing native link then fails with "Not a directory". Ask for
+# native Windows symlinks, which fail loudly when the account cannot create
+# them (Developer Mode or the symlink privilege is needed).
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) export MSYS="${MSYS:+$MSYS }winsymlinks:nativestrict" ;;
+esac
+
 names=()
 srcs=()
 
